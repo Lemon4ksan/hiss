@@ -1,0 +1,34 @@
+# Binaries for programs and plugins
+bin/
+build/
+*.tmp
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.o
+*.wasm
+*.sock
+
+# Byte-compiled Python
+__pycache__/
+*.py[codz]
+*$py.class
+.ruff_cache/
+
+# Lean
+lean/.lake/
+
+# Agentic and local tooling
+vendor/
+.worktrees/
+reports/
+.lit/cache/
+.agents/scratch/
+.agents/audit_reports/
+.agents/goose_audit/
+scratch/
+.gemini/
+*.gcrap-*
+.clutch-last-build.json

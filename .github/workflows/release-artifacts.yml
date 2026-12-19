@@ -1,0 +1,171 @@
+name: Release Artifacts
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag_name:
+        description: Release tag name (e.g. v0.1.0)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Release tag name (e.g. v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Release Binary (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG_NAME: ${{ inputs.tag_name || github.event.release.tag_name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact-name: release-linux
+          - os: macos-latest
+            artifact-name: release-macos
+          - os: windows-latest
+            artifact-name: release-windows
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG_NAME }}
+
+      - name: Cache Goose toolchain
+        id: cache-goose
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.goose
+            /opt/goose-v2026.4-linux-x64
+          key: ${{ runner.os }}-goose-v2026.4
+
+      - name: Install build tools and C compiler (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential gcc clang make curl ca-certificates
+
+      - name: Bootstrap Goose compiler (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -f /opt/goose-v2026.4-linux-x64/goose ]; then
+            sudo mkdir -p /opt
+            curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz | sudo tar -xz -C /opt
+          fi
+          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
+
+      - name: Bootstrap Goose compiler (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          GOOSE_DIR="$HOME/.goose/goose-v2026.4-macos-arm64"
+          if [ ! -f "$GOOSE_DIR/goose" ]; then
+            mkdir -p "$HOME/.goose"
+            curl -sSL --retry 5 --retry-delay 2 --retry-connrefused https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-macos-arm64.tar.gz | tar -xz -C "$HOME/.goose"
+          fi
+          echo "$GOOSE_DIR" >> "$GITHUB_PATH"
+
+      - name: Bootstrap Goose compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gooseDir = "$HOME\.goose\goose-v2026.4-windows-x64"
+          if (-not (Test-Path "$gooseDir\goose.exe")) {
+            New-Item -ItemType Directory -Force -Path "$HOME\.goose" | Out-Null
+            $zipPath = "$HOME\.goose\goose.zip"
+            $url = "https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-windows-x64.zip"
+            for ($i = 1; $i -le 5; $i++) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $zipPath
+                break
+              } catch {
+                if ($i -eq 5) { throw }
+                Start-Sleep -Seconds 2
+              }
+            }
+            Expand-Archive -Path $zipPath -DestinationPath "$HOME\.goose" -Force
+            Remove-Item $zipPath -Force
+            if (-not (Test-Path "$gooseDir\goose.exe")) {
+              New-Item -ItemType Directory -Force -Path $gooseDir | Out-Null
+              Move-Item "$HOME\.goose\*" "$gooseDir\" -Exclude "goose-v2026.4-windows-x64" -Force
+            }
+          }
+          "$gooseDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build binary (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p bin
+          goose build -O2 -o bin/hiss cli/main.goose
+
+      - name: Archive binary (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          tar -czvf "hiss-${TAG_NAME}-linux-x64.tar.gz" -C bin hiss
+
+      - name: Build binary (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p bin
+          goose build -O2 -o bin/hiss cli/main.goose
+
+      - name: Archive binary (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          tar -czvf "hiss-${TAG_NAME}-macos-arm64.tar.gz" -C bin hiss
+
+      - name: Build binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path bin)) { New-Item -ItemType Directory -Path bin | Out-Null }
+          goose build --cc gcc -O2 -o bin/hiss.exe cli/main.goose
+
+      - name: Archive binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path bin/hiss.exe -DestinationPath "hiss-$env:TAG_NAME-windows-x64.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact-name }}
+          path: |
+            hiss-*.tar.gz
+            hiss-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release Artifacts
+    runs-on: ubuntu-latest
+    needs: [build]
+    env:
+      TAG_NAME: ${{ inputs.tag_name || github.event.release.tag_name }}
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Compute SHA-256 checksums
+        run: |
+          sha256sum hiss-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$TAG_NAME" hiss-*.tar.gz hiss-*.zip SHA256SUMS.txt --repo "${{ github.repository }}" --clobber

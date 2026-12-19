@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Copyright (c) 2026 Lemon4ksan
+
+-- Root module for generated fixture tests and handwritten Lean properties.
+import Hiss.Tests
+import HissTests.Gen.Basic
+import HissTests.Props

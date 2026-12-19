@@ -1,0 +1,8 @@
+name = "hiss"
+defaultTargets = ["Hiss"]
+
+[[lean_lib]]
+name = "Hiss"
+
+[[lean_lib]]
+name = "HissTests"

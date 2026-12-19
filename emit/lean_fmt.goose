@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Lean 4 formatting helpers: scalar types, keywords, literals, and namespaces.
+
+import std;
+import model.db;
+
+fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
+    let t = trim_ascii_ws(raw);
+    if t == "bool" { return "Bool"; }
+    if t == "i8" { return "Int8"; }
+    if t == "i16" { return "Int16"; }
+    if t == "i32" { return "Int32"; }
+    if t == "i64" { return "Int64"; }
+    if t == "u8" { return "UInt8"; }
+    if t == "u16" { return "UInt16"; }
+    if t == "u32" { return "UInt32"; }
+    if t == "u64" { return "UInt64"; }
+    return "";
+}
+
+fn lean_val_type(vt: ValType) -> const u8[:] {
+    return match vt {
+        Bool => "Bool",
+        I8 => "Int8",
+        I16 => "Int16",
+        I32 => "Int32",
+        I64 => "Int64",
+        U8 => "UInt8",
+        U16 => "UInt16",
+        U32 => "UInt32",
+        U64 => "UInt64",
+        _ => "",
+    };
+}
+
+fn is_lean_kw_part1(s: const u8[:]) -> bool {
+    if s == "def" || s == "fun" || s == "end" || s == "at" || s == "from" { return true; }
+    if s == "have" || s == "show" || s == "by" || s == "do" || s == "then" { return true; }
+    if s == "else" || s == "if" || s == "match" || s == "with" || s == "let" { return true; }
+    if s == "in" || s == "open" || s == "namespace" || s == "section" || s == "theorem" { return true; }
+    if s == "where" || s == "structure" || s == "inductive" || s == "instance" { return true; }
+    return s == "class" || s == "deriving" || s == "mut" || s == "return" || s == "for";
+}
+
+fn is_lean_kw_part2(s: const u8[:]) -> bool {
+    if s == "unless" || s == "try" || s == "catch" || s == "finally" || s == "break" { return true; }
+    if s == "continue" || s == "repeat" || s == "macro" || s == "syntax" || s == "local" { return true; }
+    if s == "private" || s == "protected" || s == "variable" || s == "universe" { return true; }
+    if s == "example" || s == "abbrev" || s == "axiom" || s == "import" || s == "export" { return true; }
+    return s == "Type" || s == "Prop" || s == "Sort" || s == "true" || s == "false";
+}
+
+fn is_lean_keyword(s: const u8[:]) -> bool {
+    return is_lean_kw_part1(s) || is_lean_kw_part2(s);
+}
+
+fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
+    let t = trim_ascii_ws(name);
+    if is_lean_keyword(t) {
+        out.append("«");
+        out.append(t);
+        out.append("»");
+        return;
+    }
+    out.append(t);
+}
+
+fn write_lean_int_lit(out: u8[>..]&, raw: const u8[:]) {
+    let t = trim_ascii_ws(raw);
+    for b in t {
+        if b != '_' {
+            out.push(b);
+        }
+    }
+}
+
+fn hex_nibble(b: u8) -> i32 {
+    if b >= '0' && b <= '9' { return b - '0'; }
+    if b >= 'a' && b <= 'f' { return 10 + (b - 'a') as i32; }
+    if b >= 'A' && b <= 'F' { return 10 + (b - 'A') as i32; }
+    return 0;
+}
+
+fn decode_char_literal(raw: const u8[:]) -> i64 {
+    let t = trim_ascii_ws(raw);
+    guard t.len >= 3 && t[0] == '\'' else { return 0; }
+    if t[1] != '\\' {
+        return t[1];
+    }
+    guard t.len >= 4 else { return 0; }
+    let esc = t[2];
+    if esc == 'n' { return 10; }
+    if esc == 'r' { return 13; }
+    if esc == 't' { return 9; }
+    if esc == '0' { return 0; }
+    if esc == '\\' { return 92; }
+    if esc == '\'' { return 39; }
+    if esc == '"' { return 34; }
+    if esc == 'x' && t.len >= 6 {
+        return hex_nibble(t[3]) * 16 + hex_nibble(t[4]);
+    }
+    return esc;
+}
+
+fn write_lean_bin_op(out: u8[>..]&, op: u8) {
+    if op == TOK_PLUS { out.append(" + "); return; }
+    if op == TOK_MINUS { out.append(" - "); return; }
+    if op == TOK_MUL { out.append(" * "); return; }
+    if op == TOK_EQ { out.append(" == "); return; }
+    if op == TOK_NE { out.append(" != "); return; }
+    if op == TOK_LT { out.append(" < "); return; }
+    if op == TOK_LE { out.append(" <= "); return; }
+    if op == TOK_GT { out.append(" > "); return; }
+    if op == TOK_GE { out.append(" >= "); return; }
+    if op == TOK_ANDAND { out.append(" && "); return; }
+    if op == TOK_OROR { out.append(" || "); return; }
+    if op == TOK_AMP { out.append(" &&& "); return; }
+    if op == TOK_PIPE { out.append(" ||| "); return; }
+    if op == TOK_CARET { out.append(" ^^^ "); return; }
+    out.append(" + ");
+}
+
+fn compound_to_bin_op(op: u8) -> u8 {
+    if op == TOK_PLUSEQ || op == TOK_INC { return TOK_PLUS; }
+    if op == TOK_MINUSEQ || op == TOK_DEC { return TOK_MINUS; }
+    if op == TOK_MULEQ { return TOK_MUL; }
+    if op == TOK_DIVEQ { return TOK_DIV; }
+    if op == TOK_MODEQ { return TOK_MOD; }
+    if op == TOK_ANDEQ { return TOK_AMP; }
+    if op == TOK_OREQ { return TOK_PIPE; }
+    if op == TOK_XOREQ { return TOK_CARET; }
+    if op == TOK_SHLEQ { return TOK_SHL; }
+    if op == TOK_SHREQ { return TOK_SHR; }
+    return 0;
+}
+
+fn write_indent(out: u8[>..]&, depth: i32) {
+    for i in depth {
+        out.append("  ");
+    }
+}
+
+fn stem_of_path(path: const u8[:]) -> const u8[:] {
+    var start: i64 = 0;
+    for i in path.len {
+        if path[i] == '/' || path[i] == '\\' {
+            start = inc_i64(i);
+        }
+    }
+    let file = if start <= path.len { path[start..] } else { path };
+    var dot: i64 = -1;
+    for i in file.len {
+        if file[i] == '.' {
+            dot = i;
+        }
+    }
+    return if dot > 0 && dot <= file.len { file[..dot] } else { file };
+}
+
+fn write_pascal_case(out: u8[>..]&, s: const u8[:]) {
+    var cap_next = true;
+    for b in s {
+        if b == '_' || b == '-' || b == ' ' || b == '.' {
+            cap_next = true;
+            continue;
+        }
+        let is_lower = b >= 'a' && b <= 'z';
+        if cap_next && is_lower {
+            out.push(b - 32);
+        } else {
+            out.push(b);
+        }
+        cap_next = false;
+    }
+}
+
+fn write_lean_namespace(db: const CompilerDb&, path: const u8[:], ns_override: const u8[:], out: u8[>..]&) {
+    let ov = trim_ascii_ws(ns_override);
+    if ov.len > 0 {
+        out.append(ov);
+        return;
+    }
+    if db.files.len > 0 {
+        let decl_ns = trim_ascii_ws(text_of(db, db.files[0].ns_span));
+        if decl_ns.len > 0 {
+            out.append(decl_ns);
+            return;
+        }
+    }
+    let stem = stem_of_path(path);
+    if stem.len == 0 {
+        out.append("GooseModule");
+        return;
+    }
+    write_pascal_case(out, stem);
+}

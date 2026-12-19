@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-licensing:
+    name: Lint and license check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ruff
+        run: |
+          pip install ruff
+
+      - name: Check license headers
+        run: |
+          python tools/licensing.py --check
+
+      - name: Run ruff
+        run: |
+          ruff check tools/
+
+  goose:
+    name: Goose check, format, and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates
+
+      - name: Cache Goose toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.goose
+            /opt/goose-v2026.4-linux-x64
+          key: ${{ runner.os }}-goose-v2026.4
+
+      - name: Bootstrap Goose compiler
+        run: |
+          if [ ! -f /opt/goose-v2026.4-linux-x64/goose ]; then
+            sudo mkdir -p /opt
+            curl -sSL --retry 5 --retry-delay 2 --retry-connrefused \
+              https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz \
+              | sudo tar -xz -C /opt
+          fi
+          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
+
+      - name: Bootstrap goose-lit
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSL --retry 5 --retry-delay 2 --retry-connrefused \
+            https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-linux-x64.tar.gz \
+            | tar -xz -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify code formatting
+        run: goose format --check .
+
+      - name: Run goose-lit check
+        run: goose-lit check .
+
+      - name: Run LIT tests
+        run: goose-lit tests
+
+      - name: Build hiss CLI
+        run: |
+          mkdir -p bin
+          goose build -O2 -o bin/hiss cli/main.goose
+
+      - name: Verify golden generated Lean files
+        run: python tools/lean_gen.py --check
+
+  lean:
+    name: Lean build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Hiss and HissTests
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: lean
+          build: Hiss HissTests

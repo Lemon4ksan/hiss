@@ -1,0 +1,28 @@
+exclude = [
+    "vendor/",
+    "worktrees/",
+    "scratch/",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    ".agents/",
+    ".github/",
+    "tools/goosemarklint/",
+    "lean/"
+]
+disable = [
+    "ste-passive",
+    "ste-ing",
+    "ste-semicolon",
+    "ste-sentence-length",
+    "repeated-fact"
+]
+allow = [
+    "via",
+    "terminate",
+    "terminates",
+    "terminated",
+    "upon",
+    "usage",
+    "attempt",
+    "attempts"
+]

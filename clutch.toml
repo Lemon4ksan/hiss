@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Lemon4ksan
+
+# clutch compiler-driver configuration for hiss.
+# Leave default_profile unset so per-test `-O2` / default `-O0` RUN flags in
+# `tests/*.goose` remain authoritative.
+
+[build]
+max_shard_mb = 4
+coalesce_kb = 64
+jobs = "auto"
+lto = "none"
+keep_shards = false
+cache_max_gb = 8
+cache_max_days = 14
+
+[toolchain]
+cc = "auto"
+
+[profile.dev]
+"*" = { opt = "O0", debug = true }
+
+[profile.ubsan]
+"*" = { opt = "O1", debug = true, sanitize = ["undefined"] }
+
+[profile.asan]
+"*" = { opt = "O1", debug = true, sanitize = ["address", "undefined"] }

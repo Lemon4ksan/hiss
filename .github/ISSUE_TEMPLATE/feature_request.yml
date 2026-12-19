@@ -1,0 +1,31 @@
+name: "Feature Request"
+description: "Suggest a new Goose construct, proof helper, or Lean integration feature for hiss"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting an improvement for hiss.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: Describe the Goose construct or proof workflow you need.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the proposed Lean encoding and any `Hiss.Prelude` helpers.
+      render: goose
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Describe any alternative encodings or existing workarounds.
+    validations:
+      required: false

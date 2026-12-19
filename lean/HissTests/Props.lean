@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Copyright (c) 2026 Lemon4ksan
+
+-- Handwritten `#guard` checks and theorems over `HissTests.Gen.Basic`.
+import HissTests.Gen.Basic
+
+namespace HissTests.Props
+
+open HissTests.Gen.Basic
+
+#guard Gen.Basic.emod (-7) 3 == .ok 2
+#guard tdiv (-7) 3 == .ok (-2)
+#guard gcd 12 18 == .ok 6
+#guard divmod 7 0 == .error .divByZero
+#guard divmod 7 3 == .ok (2, 1)
+#guard add 2147483647 1 == (-2147483648)
+#guard abs_diff 3 10 == 7
+#guard clamp 250 10 100 == 100
+#guard clamp 5 20 10 == 20
+#guard widen (-1) == (-1)
+#guard trunc 300 == 44
+#guard mix 0x12345678 0x0f0f0f0f == 3923430328
+
+theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
+  simp [Gen.Basic.emod, Hiss.emod]
+  rfl
+
+theorem clamp_inverted_bounds (x lo hi : UInt8) (h : ¬ (lo <= hi)) : clamp x lo hi = lo := by
+  simp [clamp, h]
+
+end HissTests.Props
