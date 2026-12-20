@@ -30,6 +30,16 @@
 // CHECK: tilde_zero_ok
 // CHECK: multi_ret_mut_ok
 // CHECK: match_comma_char_ok
+// CHECK: ret_byte_slice_ok
+// CHECK: ret_byte_slice_pos_ok
+// CHECK: slice_scalar_ok
+// CHECK: slice_struct_ok
+// CHECK: field_assign_local_ok
+// CHECK: field_assign_ctrl_ok
+// CHECK: field_assign_debug_ok
+// CHECK: struct_mut_ref_ok
+// CHECK: struct_mut_ref_discard_multi_ok
+// CHECK: field_assign_mut_ref_rhs_ok
 
 import std;
 import hiss from "../..";
@@ -235,6 +245,66 @@ fn main() {
         "fn is_p(cp: u8) -> bool { return match cp { '.', ',', '\\'', '\\\\', '!' => true, _ => false, }; }",
         "(cp == 46) || (cp == 44) || (cp == 39) || (cp == 92) || (cp == 33)",
         "match_comma_char_ok",
+        rel,
+    );
+    check_emit(
+        "fn sub_bytes(data: const u8[:], lo: i64, hi: i64) -> const u8[:] { return data[lo..hi]; } fn head(data: const u8[:], lo: i64, hi: i64) -> u8 { let s = sub_bytes(data, lo, hi); return s[0]; }",
+        "def sub_bytes (data : Array UInt8) (lo : Int64) (hi : Int64) : Res (Array UInt8) := do",
+        "ret_byte_slice_ok",
+        rel,
+    );
+    check_emit(
+        "fn take_head(data: const u8[:], pos: i64&) -> const u8[:], bool { guard pos >= 0 && pos < data.len else { return data[..0], false; } let start = pos; pos += 1; return data[start..pos], true; }",
+        "Res (Array UInt8 × Bool × Int64) := do",
+        "ret_byte_slice_pos_ok",
+        rel,
+    );
+    check_emit(
+        "fn sum_i32(xs: const i32[:], lo: i64, hi: i64) -> i64 { var acc: i64 = xs[0]; for x in xs[lo..hi] { acc += x; } for x, i in xs { if x > 0 { acc += i; } } return acc + xs.len; }",
+        "let x : Int32 := _h",
+        "slice_scalar_ok",
+        rel,
+    );
+    check_emit(
+        "struct Item { k: u16 = 0, v: i32 = 0, } fn pick_v(items: const Item[:], idx: i64) -> i32 { for it, i in items { if i == idx { return it.v; } } return 0; }",
+        "let it : Item := _h",
+        "slice_struct_ok",
+        rel,
+    );
+    check_emit(
+        "struct S { a: i32 = 0, b: u16 = 0, } fn make(x: i32, y: u8) -> S { var s = S { .. }; s.a = x; s.b = y; s.a += 2; s.b++; return s; }",
+        "s := { s with b := (Hiss.cast y : UInt16) }",
+        "field_assign_local_ok",
+        rel,
+    );
+    check_emit(
+        "struct S { a: i32 = 0, ok: bool = false, } fn upd(s: S&, x: i32, y: i32, c: bool) { s.a = if c { x / y } else { 0 }; s.ok = y != 0 && (x / y) > 0; s.a /= y; }",
+        "let _h",
+        "field_assign_ctrl_ok",
+        rel,
+    );
+    check_emit(
+        "struct S { a: i32 = 0, } fn bump(s: S&, x: i32) { s.a += x; }",
+        "← Hiss.addChecked s.a (x)",
+        "field_assign_debug_ok",
+        dbg,
+    );
+    check_emit(
+        "struct S { a: i32 = 0, } fn bump(s: S&, d: i32) -> i32 { s.a += d; return s.a; } fn run(s: S&, c: bool) -> i32 { let r = if c { s.bump(1) } else { 0 }; return r + s.a; }",
+        "def bump (s : S) (d : Int32) : Int32 × S := Id.run do",
+        "struct_mut_ref_ok",
+        rel,
+    );
+    check_emit(
+        "struct S { a: i32 = 0, } fn step(s: S&) -> i32, bool { s.a += 1; return s.a, true; } fn caller(s: S&) { step(s); }",
+        "let (_, _, _h0) := step s",
+        "struct_mut_ref_discard_multi_ok",
+        rel,
+    );
+    check_emit(
+        "struct S { a: i32 = 0, } fn inc(v: i32&) -> i32 { v += 1; return v; } fn caller(s: S&, other: i32&) { s.a = inc(other); }",
+        "other := _h0\n  s := { s with a := _h1 }",
+        "field_assign_mut_ref_rhs_ok",
         rel,
     );
 }

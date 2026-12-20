@@ -49,10 +49,25 @@ fn is_scalar_ty_kind(k: TyKind) -> bool {
     return k == TyKind.Bool || is_int_ty(k);
 }
 
+recursive fn is_supported_slice_elem(db: const CompilerDb&, td: TypeDesc, depth: i32) -> bool {
+    guard depth < 8 else { return false; }
+    if is_scalar_ty_kind(td.elem_kind) { return true; }
+    if td.elem_kind == TyKind.Enum {
+        return td.sym_id >= 0 && enum_is_plain(db, td.sym_id);
+    }
+    if td.elem_kind == TyKind.Struct {
+        return td.sym_id >= 0 && struct_is_supported(db, td.sym_id, add_i32(depth, 1));
+    }
+    return false;
+}
+
 recursive fn is_supported_value_ty(db: const CompilerDb&, td: TypeDesc, depth: i32) -> bool {
     guard depth < 8 else { return false; }
     if is_scalar_ty_kind(td.kind) { return true; }
-    if td.kind == TyKind.ByteSlice { return td.is_const; }
+    if td.kind == TyKind.ByteSlice { return td.is_const && !td.is_ref; }
+    if td.kind == TyKind.Slice {
+        return td.is_const && !td.is_ref && is_supported_slice_elem(db, td, depth);
+    }
     if td.kind == TyKind.ByteBuf { return true; }
     if td.kind == TyKind.Enum {
         return td.sym_id >= 0 && enum_is_plain(db, td.sym_id);
@@ -87,7 +102,7 @@ recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32)
         guard f >= 0 && f < db.nodes.len else { break; }
         if db.nodes[f].kind == AstKind.FieldDecl {
             let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span));
-            if ftd.is_ref || ftd.kind == TyKind.ByteSlice || ftd.kind == TyKind.ByteBuf {
+            if ftd.is_ref || is_slice_or_buf_ty(ftd.kind) {
                 return false;
             }
             if !is_supported_value_ty(db, ftd, depth) { return false; }
@@ -99,16 +114,22 @@ recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32)
 
 fn is_supported_param_ty(db: const CompilerDb&, td: TypeDesc) -> bool {
     if td.kind == TyKind.ByteBuf { return td.is_ref && !td.is_const; }
-    if td.kind == TyKind.ByteSlice { return td.is_const; }
+    if td.kind == TyKind.ByteSlice { return td.is_const && !td.is_ref; }
+    if td.kind == TyKind.Slice {
+        return td.is_const && !td.is_ref && is_supported_slice_elem(db, td, 0);
+    }
     if td.is_ref {
         if td.is_const { return false; }
-        return is_scalar_ty_kind(td.kind);
+        if is_scalar_ty_kind(td.kind) { return true; }
+        return td.kind == TyKind.Struct && td.sym_id >= 0 && struct_is_supported(db, td.sym_id, 0);
     }
     return is_supported_value_ty(db, td, 0);
 }
 
 fn is_mut_ref_param(td: TypeDesc) -> bool {
-    if td.kind == TyKind.ByteBuf { return td.is_ref && !td.is_const; }
+    if td.kind == TyKind.ByteBuf || td.kind == TyKind.Struct {
+        return td.is_ref && !td.is_const;
+    }
     return td.is_ref && !td.is_const && is_scalar_ty_kind(td.kind);
 }
 
@@ -122,6 +143,12 @@ fn push_unique_i32(arr: i32[>..]&, val: i32) {
 
 recursive fn record_used_type(db: const CompilerDb&, st: AnalysisState&, td: TypeDesc, depth: i32) {
     guard depth < 8 else { return; }
+    if td.kind == TyKind.Slice {
+        if td.elem_kind == TyKind.Enum || td.elem_kind == TyKind.Struct {
+            record_used_type(db, st, TypeDesc { kind: td.elem_kind, sym_id: td.sym_id, .. }, add_i32(depth, 1));
+        }
+        return;
+    }
     if td.kind == TyKind.Enum {
         push_unique_i32(st.used_types, td.sym_id);
         return;
@@ -167,7 +194,7 @@ fn mark_skip_callee(plan: FnPlan&, prefix: const u8[:], name: const u8[:], sp: S
     plan.skip_col = sp.col;
 }
 
-fn check_return_types(db: const CompilerDb&, plan: FnPlan&) -> bool {
+fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bool) -> bool {
     let ret_sp = db.nodes[plan.fn_node].aux_span;
     let raw = trim_ascii_ws(text_of(db, ret_sp));
     if raw.len == 0 || raw == "void" {
@@ -180,9 +207,19 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&) -> bool {
     for step in 16 {
         let part, tail, has_comma = split_at_str(rest, ",");
         let td = parse_type_desc(db, part);
-        if td.is_ref || td.kind == TyKind.ByteSlice || td.kind == TyKind.ByteBuf {
+        if td.is_ref || td.kind == TyKind.ByteBuf {
             mark_skip(plan, "unsupported return type", ret_sp);
             return false;
+        }
+        if td.kind == TyKind.ByteSlice || td.kind == TyKind.Slice {
+            if !td.is_const {
+                mark_skip(plan, "unsupported return type", ret_sp);
+                return false;
+            }
+            if has_mut_byte_buf {
+                mark_skip(plan, "slice return with mutable buffer param", ret_sp);
+                return false;
+            }
         }
         if !is_supported_value_ty(db, td, 0) {
             mark_skip(plan, "unsupported return type", ret_sp);
@@ -203,7 +240,9 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
     if (flags & FN_FLAG_EXTERN) != 0 { mark_skip(plan, "extern fn", sp); return false; }
     if (flags & FN_FLAG_GENERIC) != 0 { mark_skip(plan, "generic fn", sp); return false; }
     if (flags & FN_FLAG_RECURSIVE) != 0 { mark_skip(plan, "recursive fn", sp); return false; }
-    var mut_refs: i32 = 0;
+    var mut_refs:         i32  = 0;
+    var struct_mut_refs:  i32  = 0;
+    var has_mut_byte_buf: bool = false;
     var child = db.nodes[plan.fn_node].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
@@ -219,14 +258,24 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
                 mark_skip(plan, "unsupported parameter type", db.nodes[child].span);
                 return false;
             }
-            if is_mut_ref_param(td) { mut_refs = inc_i32(mut_refs); }
+            if is_mut_ref_param(td) {
+                mut_refs = inc_i32(mut_refs);
+                if td.kind == TyKind.ByteBuf { has_mut_byte_buf = true; }
+                if td.kind == TyKind.Struct {
+                    struct_mut_refs = inc_i32(struct_mut_refs);
+                    if struct_mut_refs > 1 {
+                        mark_skip(plan, "multiple mutable struct& parameters", db.nodes[child].span);
+                        return false;
+                    }
+                }
+            }
         } else if ck == AstKind.Block {
             plan.body_node = child;
         }
         child = db.nodes[child].next;
     }
     plan.mut_ref_count = mut_refs;
-    return check_return_types(db, plan);
+    return check_return_types(db, plan, has_mut_byte_buf);
 }
 
 fn find_plan_by_name(db: const CompilerDb&, st: const AnalysisState&, name: const u8[:]) -> i32 {
@@ -289,6 +338,82 @@ fn check_scalar_builtin_call(db: const CompilerDb&, node_id: i32) -> bool {
     return false;
 }
 
+fn is_alias_sensitive_param(td: TypeDesc) -> bool {
+    return is_mut_ref_param(td) || td.kind == TyKind.Struct || is_slice_or_buf_ty(td.kind);
+}
+
+recursive fn subtree_mentions_ident(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    if db.nodes[node_id].kind == AstKind.Ident {
+        return trim_ascii_ws(text_of(db, db.nodes[node_id].span)) == name;
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_mentions_ident(db, child, name) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+fn check_one_mut_ref_alias(
+    db:     const CompilerDb&,
+    plan:   FnPlan&,
+    fn_n:   i32,
+    call_n: i32,
+    i_idx:  i32,
+    name:   const u8[:],
+) -> bool {
+    var p2 = db.nodes[fn_n].first;
+    var a2 = db.nodes[call_n].first;
+    for j in db.nodes.len {
+        guard p2 >= 0 && a2 >= 0 && db.nodes[p2].kind == AstKind.ParamDecl else { break; }
+        if j != i_idx {
+            let p2td = parse_type_desc(db, text_of(db, db.nodes[p2].aux_span));
+            if is_alias_sensitive_param(p2td) && subtree_mentions_ident(db, a2, name) {
+                mark_skip(plan, "aliased mutable ref argument", db.nodes[a2].span);
+                return false;
+            }
+        }
+        p2 = db.nodes[p2].next;
+        a2 = db.nodes[a2].next;
+    }
+    return true;
+}
+
+fn check_call_mut_ref_aliasing(
+    db:         const CompilerDb&,
+    st:         const AnalysisState&,
+    plan:       FnPlan&,
+    node_id:    i32,
+    callee_idx: i32,
+) -> bool {
+    let fn_n = st.plans[callee_idx].fn_node;
+    var pnode = db.nodes[fn_n].first;
+    var anode = db.nodes[node_id].first;
+    for i in db.nodes.len {
+        guard pnode >= 0 && anode >= 0 && db.nodes[pnode].kind == AstKind.ParamDecl else { break; }
+        let ptd = parse_type_desc(db, text_of(db, db.nodes[pnode].aux_span));
+        if is_mut_ref_param(ptd) {
+            if db.nodes[anode].kind != AstKind.Ident {
+                mark_skip(plan, "non-identifier mutable ref argument", db.nodes[anode].span);
+                return false;
+            }
+            if (db.nodes[anode].flags & IDENT_FLAG_IMMUT) != 0 {
+                mark_skip(plan, "immutable mutable ref argument", db.nodes[anode].span);
+                return false;
+            }
+            let aname = trim_ascii_ws(text_of(db, db.nodes[anode].span));
+            if !check_one_mut_ref_alias(db, plan, fn_n, node_id, i as i32, aname) {
+                return false;
+            }
+        }
+        pnode = db.nodes[pnode].next;
+        anode = db.nodes[anode].next;
+    }
+    return true;
+}
+
 fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let sp = db.nodes[node_id].span;
@@ -310,6 +435,11 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         mark_skip_callee(st.plans[plan_idx], "call to unknown or stdlib fn ", name, sp);
         return;
     }
+    if st.plans[callee_idx].mut_ref_count > 0 {
+        if !check_call_mut_ref_aliasing(db, st, st.plans[plan_idx], node_id, callee_idx) {
+            return;
+        }
+    }
     if st.record_callees {
         st.callees.push(callee_idx);
     }
@@ -321,7 +451,7 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
     if k == AstKind.SliceExpr {
         let flags = db.nodes[node_id].flags;
         let base = db.nodes[node_id].first;
-        let ok_base = base >= 0 && (db.nodes[base].ty_kind == TyKind.ByteSlice || db.nodes[base].ty_kind == TyKind.ByteBuf);
+        let ok_base = base >= 0 && is_slice_or_buf_ty(db.nodes[base].ty_kind);
         if (flags & SLICE_FLAG_COLON) != 0 || !ok_base {
             mark_skip(plan, "slice expression", sp);
             return true;
@@ -354,9 +484,20 @@ fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, n
     let sp = db.nodes[node_id].span;
     if op == TOK_REBIND { mark_skip(plan, "reference rebind .=", sp); return false; }
     let lhs = trim_ascii_ws(text_of(db, sp));
-    if slice_find(lhs, ".") >= 0 || slice_find(lhs, "[") >= 0 {
+    if slice_find(lhs, "[") >= 0 {
         mark_skip(plan, "field or index assignment", sp);
         return false;
+    }
+    if slice_find(lhs, ".") >= 0 {
+        if (db.nodes[node_id].flags & ASSIGN_FLAG_FIELD) == 0 || slice_find(lhs, ",") >= 0 {
+            mark_skip(plan, "field or index assignment", sp);
+            return false;
+        }
+        let ssym = db.nodes[node_id].ty_sym;
+        if ssym < 0 || !struct_is_supported(db, ssym, 0) {
+            mark_skip(plan, "field or index assignment", sp);
+            return false;
+        }
     }
     if op == TOK_DIVEQ || op == TOK_MODEQ { plan.may_abort = true; }
     if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
@@ -523,7 +664,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if k == AstKind.AssignStmt { return check_assign_stmt(db, st, plan, node_id); }
     if k == AstKind.IndexExpr || k == AstKind.SliceExpr {
         let base = db.nodes[node_id].first;
-        if base < 0 || (db.nodes[base].ty_kind != TyKind.ByteSlice && db.nodes[base].ty_kind != TyKind.ByteBuf) {
+        if base < 0 || !is_slice_or_buf_ty(db.nodes[base].ty_kind) {
             mark_skip(plan, if k == AstKind.SliceExpr { "slice expression" } else { "non-byte indexing" }, sp);
             return false;
         }

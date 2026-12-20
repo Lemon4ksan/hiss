@@ -38,6 +38,27 @@ fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
     return strip_ns_prefix(t);
 }
 
+fn write_lean_type(raw: const u8[:], out: u8[>..]&) {
+    var t = trim_ascii_ws(raw);
+    if slice_starts_with(t, "const ") {
+        t = trim_ascii_ws(t[6..]);
+    }
+    if slice_ends_with(t, "&") {
+        t = trim_ascii_ws(t[..dec_i64(t.len)]);
+    }
+    if t == "u8[:]" || t == "u8[>..]" {
+        out.append("Array UInt8");
+        return;
+    }
+    if slice_ends_with(t, "[:]") && t.len > 3 {
+        let elem = trim_ascii_ws(t[..sub_i64(t.len, 3)]);
+        out.append("Array ");
+        out.append(lean_scalar_type(elem));
+        return;
+    }
+    out.append(lean_scalar_type(t));
+}
+
 fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
     let base = strip_ns_prefix(name);
     if base == "min" { return "Hiss.min"; }

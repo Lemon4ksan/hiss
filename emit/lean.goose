@@ -151,8 +151,11 @@ fn write_mut_ref_rebind_call(
                 rest = tail;
             }
         } else {
-            out.append("_");
-            first = false;
+            for ri in callee.ret_count {
+                if !first { out.append(", "); }
+                out.append("_");
+                first = false;
+            }
         }
     }
     for i in mr_tmps.len {
@@ -202,13 +205,103 @@ fn write_let_stmt(
     let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
     if ann.len > 0 {
         out.append(" : ");
-        out.append(lean_scalar_type(ann));
+        write_lean_type(ann, out);
     } else if db.nodes[node_id].ty_kind == TyKind.I64 && rhs >= 0 && db.nodes[rhs].kind == AstKind.IntLit {
         out.append(" : Int64");
     }
     out.append(" := ");
     out.append(rv[..]);
     out.append("\n");
+}
+
+fn write_field_update(
+    out:   u8[>..]&,
+    base:  const u8[:],
+    field: const u8[:],
+    val:   const u8[:],
+    depth: i32,
+) {
+    write_indent(out, depth);
+    write_lean_ident(out, base);
+    out.append(" := { ");
+    write_lean_ident(out, base);
+    out.append(" with ");
+    write_lean_ident(out, field);
+    out.append(" := ");
+    out.append(val);
+    out.append(" }\n");
+}
+
+fn write_field_assign_stmt(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    lhs:     const u8[:],
+    op:      u8,
+    rhs:     i32,
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let base_raw, field_raw, _ = split_at_str(lhs, ".");
+    let base = trim_ascii_ws(base_raw);
+    let field = trim_ascii_ws(field_raw);
+    if op == TOK_ASSIGN {
+        var rv: u8[>..] = [];
+        emit_cond_val(db, st, ec, rhs, depth, out, rv);
+        write_field_update(out, base, field, rv[..], depth);
+        return;
+    }
+    let bin_op = compound_to_bin_op(op);
+    var rv: u8[>..] = [];
+    if op != TOK_INC && op != TOK_DEC {
+        emit_cond_val(db, st, ec, rhs, depth, out, rv);
+    } else {
+        rv.append("1");
+    }
+    let dbg_fn = if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
+        debug_bin_helper(bin_op)
+    } else {
+        ""
+    };
+    if dbg_fn.len > 0 || bin_op == TOK_DIV || bin_op == TOK_MOD {
+        var tmp: u8[..64] = [];
+        write_tmp_name(ec, tmp);
+        write_indent(out, depth);
+        out.append("let ");
+        out.append(tmp[..]);
+        out.append(" ← ");
+        if dbg_fn.len > 0 { out.append(dbg_fn); }
+        else { out.append(if bin_op == TOK_DIV { "Hiss.div" } else { "Hiss.emod" }); }
+        out.append(" ");
+        write_lean_ident(out, base);
+        out.append(".");
+        write_lean_ident(out, field);
+        out.append(" (");
+        out.append(rv[..]);
+        out.append(")\n");
+        write_field_update(out, base, field, tmp[..], depth);
+        return;
+    }
+    var expr: u8[>..] = [];
+    if bin_op == TOK_SHL || bin_op == TOK_SHR {
+        expr.append(if bin_op == TOK_SHL { "Hiss.shl " } else { "Hiss.shr " });
+        write_lean_ident(expr, base);
+        expr.append(".");
+        write_lean_ident(expr, field);
+        expr.append(" (");
+        expr.append(rv[..]);
+        expr.append(")");
+    } else {
+        write_lean_ident(expr, base);
+        expr.append(".");
+        write_lean_ident(expr, field);
+        write_lean_bin_op(expr, bin_op);
+        expr.append("(");
+        expr.append(rv[..]);
+        expr.append(")");
+    }
+    write_field_update(out, base, field, expr[..], depth);
 }
 
 fn write_assign_stmt(
@@ -222,6 +315,10 @@ fn write_assign_stmt(
     let lhs = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let op = db.nodes[node_id].op_tok;
     let rhs = db.nodes[node_id].first;
+    if (db.nodes[node_id].flags & ASSIGN_FLAG_FIELD) != 0 {
+        write_field_assign_stmt(db, st, ec, node_id, lhs, op, rhs, depth, out);
+        return;
+    }
     if op == TOK_ASSIGN {
         if write_mut_ref_rebind_call(db, st, ec, rhs, lhs, false, depth, out) { return; }
         var rv: u8[>..] = [];
@@ -413,7 +510,16 @@ fn write_for_stmt(
                     write_indent(out, add_i32(depth, 1));
                     out.append("let ");
                     write_lean_ident(out, bn);
-                    out.append(" : UInt8 := ");
+                    let etk = db.nodes[node_id].ty_kind;
+                    let esym = db.nodes[node_id].ty_sym;
+                    if is_scalar_ty_kind(etk) {
+                        out.append(" : ");
+                        out.append(lean_ty_kind_name(etk));
+                    } else if (etk == TyKind.Struct || etk == TyKind.Enum) && esym >= 0 && esym < db.symbols.len {
+                        out.append(" : ");
+                        write_lean_ident(out, text_of(db, db.symbols[esym].name_span));
+                    }
+                    out.append(" := ");
                     out.append(pn[..]);
                     out.append(".1\n");
                 }
@@ -785,7 +891,7 @@ fn write_ret_tuple_type(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&
         for step in 16 {
             let part, tail, has_comma = split_at_str(rest, ",");
             if total > 0 { out.append(" × "); }
-            out.append(lean_scalar_type(part));
+            write_lean_type(part, out);
             total = inc_i32(total);
             if !has_comma { break; }
             rest = tail;
@@ -799,7 +905,7 @@ fn write_ret_tuple_type(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&
             let td = parse_type_desc(db, raw_t);
             if is_mut_ref_param(td) {
                 if total > 0 { out.append(" × "); }
-                out.append(lean_scalar_type(raw_t));
+                write_lean_type(raw_t, out);
                 total = inc_i32(total);
             }
         }
@@ -840,7 +946,7 @@ fn write_fn_def(
             out.append(" (");
             write_lean_ident(out, pname);
             out.append(" : ");
-            out.append(lean_scalar_type(raw_t));
+            write_lean_type(raw_t, out);
             out.append(")");
         }
         child = db.nodes[child].next;
@@ -930,7 +1036,7 @@ fn write_type_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32,
                 out.append("  ");
                 write_lean_ident(out, text_of(db, db.nodes[f].span));
                 out.append(" : ");
-                out.append(lean_scalar_type(text_of(db, db.nodes[f].aux_span)));
+                write_lean_type(text_of(db, db.nodes[f].aux_span), out);
                 let def_n = db.nodes[f].first;
                 if def_n >= 0 {
                     out.append(" := ");
@@ -955,7 +1061,7 @@ fn write_const_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32
     out.append("def ");
     write_lean_ident(out, text_of(db, sym.name_span));
     out.append(" : ");
-    out.append(if raw_ty.len > 0 { lean_scalar_type(raw_ty) } else { "Int64" });
+    if raw_ty.len > 0 { write_lean_type(raw_ty, out); } else { out.append("Int64"); }
     out.append(" := ");
     write_inline_expr(db, st, rhs, out, false);
     out.append("\n\n");
