@@ -153,6 +153,10 @@ fn write_expr_atom(db: const CompilerDb&, node_id: i32, out: u8[>..]&) {
         write_lean_byte_array_lit(out, raw);
         return;
     }
+    if slice_starts_with(raw, "default<") && slice_ends_with(raw, ">()") {
+        write_lean_default_expr(raw, out);
+        return;
+    }
     if raw == "[]" && db.nodes[node_id].ty_kind == TyKind.ByteBuf {
         out.append("(#[] : Array UInt8)");
         return;
@@ -666,6 +670,20 @@ recursive fn write_inline_raw(
     if k == AstKind.SliceExpr { write_slice_inline(db, st, node_id, out); return; }
     if k == AstKind.MatchStmt { write_match_expr_inline(db, st, node_id, out); return; }
     if k == AstKind.StructLit { write_struct_lit_inline(db, st, node_id, out); return; }
+    if k == AstKind.ArrayLit && db.nodes[node_id].first >= 0 {
+        out.append("#[");
+        var cur = db.nodes[node_id].first;
+        var first = true;
+        for step in db.nodes.len {
+            guard cur >= 0 && cur < db.nodes.len else { break; }
+            if !first { out.append(", "); }
+            write_inline_expr(db, st, cur, out, false);
+            first = false;
+            cur = db.nodes[cur].next;
+        }
+        out.append("]");
+        return;
+    }
     if k == AstKind.IfExpr {
         let cond_n = db.nodes[node_id].first;
         let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };

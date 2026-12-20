@@ -431,18 +431,60 @@ recursive fn if_expr_end_tok(db: const CompilerDb&, s: i32, e: i32) -> i32 {
     return inc_i32(rcurly);
 }
 
+fn array_lit_has_expr_elems(db: const CompilerDb&, inner_s: i32, inner_e: i32) -> bool {
+    guard sub_i32(inner_e, inner_s) > 0 && sub_i32(inner_e, inner_s) <= 256 else { return false; }
+    guard find_top_level_tok(db, inner_s, inner_e, TOK_SEMI) < 0 else { return false; }
+    var cur = inner_s;
+    let bound = sub_i32(inner_e, inner_s);
+    for step in bound {
+        guard cur < inner_e else { break; }
+        let comma = find_top_level_tok(db, cur, inner_e, TOK_COMMA);
+        let seg_e = if comma >= 0 { comma } else { inner_e };
+        let seg_len = sub_i32(seg_e, cur);
+        if seg_len > 1 {
+            let neg_num = seg_len == 2 && tok_kind(db, cur) == TOK_MINUS && tok_kind(db, inc_i32(cur)) == TOK_NUMBER;
+            if !neg_num { return true; }
+        }
+        cur = if comma >= 0 { inc_i32(comma) } else { inner_e };
+    }
+    return false;
+}
+
 recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
     let s, e = strip_outer_parens(db, start_tok, end_tok);
     guard s < e else { return new_node(db, AstKind.Ident, Span { .. }); }
     let full_span = span_of_range(db, s, e);
 
     let k0 = tok_kind(db, s);
+    if k0 == TOK_IDENT && sub_i32(e, s) >= 5 && trim_ascii_ws(text_of(db, tok_at(db, s).span)) == "default"
+        && tok_kind(db, inc_i32(s)) == TOK_LT && tok_kind(db, sub_i32(e, 3)) == TOK_GT
+        && tok_kind(db, sub_i32(e, 2)) == TOK_LPAREN && tok_kind(db, dec_i32(e)) == TOK_RPAREN {
+        let id = new_node(db, AstKind.Ident, full_span);
+        db.nodes[id].aux_span = span_of_range(db, add_i32(s, 2), sub_i32(e, 3));
+        return id;
+    }
     if k0 == TOK_IF && if_expr_end_tok(db, s, e) == e {
         return parse_if_expr(db, s, e, full_span);
     }
     if k0 == TOK_LBRACKET && find_matching_delim(db, s, e) == dec_i32(e) {
-        let inner = if inc_i32(s) < dec_i32(e) { span_of_range(db, inc_i32(s), dec_i32(e)) } else { Span { .. } };
-        return new_node(db, AstKind.ArrayLit, inner);
+        let inner_s = inc_i32(s);
+        let inner_e = dec_i32(e);
+        let inner = if inner_s < inner_e { span_of_range(db, inner_s, inner_e) } else { Span { .. } };
+        let id = new_node(db, AstKind.ArrayLit, inner);
+        if array_lit_has_expr_elems(db, inner_s, inner_e) {
+            var cur = inner_s;
+            let bound = sub_i32(inner_e, inner_s);
+            for step in bound {
+                guard cur < inner_e else { break; }
+                let comma = find_top_level_tok(db, cur, inner_e, TOK_COMMA);
+                let seg_e = if comma >= 0 { comma } else { inner_e };
+                if cur < seg_e {
+                    append_child(db, id, parse_expr(db, cur, seg_e));
+                }
+                cur = if comma >= 0 { inc_i32(comma) } else { inner_e };
+            }
+        }
+        return id;
     }
     if k0 == TOK_MATCH {
         let ml = find_top_level_tok(db, inc_i32(s), e, TOK_LCURLY);
@@ -566,9 +608,19 @@ recursive fn parse_guard_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_to
 }
 
 recursive fn parse_defer_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
-    let semi_idx = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
-    let id = new_node(db, AstKind.DeferStmt, span_of_range(db, inc_i32(cur), semi_idx));
-    let inner_blk = parse_block_range(db, inc_i32(cur), semi_idx);
+    let body_start = inc_i32(cur);
+    if body_start < limit_tok && tok_kind(db, body_start) == TOK_LCURLY {
+        let rcurly = find_matching_delim(db, body_start, limit_tok);
+        let id = new_node(db, AstKind.DeferStmt, span_of_range(db, body_start, inc_i32(rcurly)));
+        let inner_blk = parse_block_range(db, inc_i32(body_start), rcurly);
+        append_child(db, id, inner_blk);
+        append_child(db, block_id, id);
+        let next = inc_i32(rcurly);
+        return if next < limit_tok && tok_kind(db, next) == TOK_SEMI { inc_i32(next) } else { next };
+    }
+    let semi_idx = find_stmt_semi_or_sync(db, body_start, limit_tok);
+    let id = new_node(db, AstKind.DeferStmt, span_of_range(db, body_start, semi_idx));
+    let inner_blk = parse_block_range(db, body_start, semi_idx);
     append_child(db, id, inner_blk);
     append_child(db, block_id, id);
     return if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };

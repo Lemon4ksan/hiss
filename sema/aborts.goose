@@ -615,9 +615,13 @@ fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, n
 fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
     guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return false; }
     let decl_n = db.symbols[sym].decl_node;
-    guard decl_n >= 0 && decl_n < db.nodes.len else { return false; }
+    guard decl_n >= 0 && decl_n < db.nodes.len && db.nodes[decl_n].kind == AstKind.ConstDecl else { return false; }
     let rhs = db.nodes[decl_n].first;
     guard rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].kind == AstKind.ArrayLit else { return false; }
+    let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span));
+    if td.elem_kind == TyKind.Struct && !struct_is_supported(db, td.sym_id, 0) {
+        return false;
+    }
     let _, is_fixed = split_fixed_array_ty(trim_ascii_ws(text_of(db, db.symbols[sym].type_span)));
     return is_fixed;
 }
@@ -834,6 +838,11 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
             }
         }
         if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym {
+            let decl_n = db.symbols[sym].decl_node;
+            if decl_n >= 0 && decl_n < db.nodes.len && db.nodes[decl_n].kind == AstKind.LetDecl && db.nodes[decl_n].op_tok == TOK_VAR {
+                mark_skip(plan, "global mutable variable", sp);
+                return false;
+            }
             let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span));
             if !is_scalar_ty_kind(td.kind) && td.kind != TyKind.Void && !is_const_array_sym(db, sym) {
                 mark_skip(plan, "non-scalar const", sp);
@@ -864,6 +873,13 @@ recursive fn walk_body_node(db: const CompilerDb&, st: AnalysisState&, plan_idx:
     }
     if k == AstKind.FieldExpr && db.nodes[node_id].ty_kind == TyKind.Enum {
         record_used_type(db, st, TypeDesc { kind: TyKind.Enum, sym_id: db.nodes[node_id].ty_sym, .. }, 0);
+    }
+    if k == AstKind.FieldExpr && trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span)) == "cap" {
+        let base = db.nodes[node_id].first;
+        if base >= 0 && is_slice_or_buf_ty(db.nodes[base].ty_kind) {
+            mark_skip(st.plans[plan_idx], "slice or buffer .cap", db.nodes[node_id].span);
+            return;
+        }
     }
     var child = db.nodes[node_id].first;
     for step in db.nodes.len {

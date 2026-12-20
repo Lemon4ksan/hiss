@@ -27,6 +27,8 @@
 // CHECK: compound_index_assign_skip_ok
 // CHECK: immut_field_assign_skip_ok
 // CHECK: unres_qual_skip_ok
+// CHECK: buf_cap_skip_ok
+// CHECK: global_var_skip_ok
 
 import std;
 import hiss from "../..";
@@ -202,5 +204,17 @@ fn main() {
         "-- hiss: skipped f: unsupported unresolved qualified symbol",
         "unresolved qualified symbol",
         "unres_qual_skip_ok",
+    );
+    check_skip(
+        "fn f(buf: u8[>..]&, n: i64) -> bool { return n <= buf.cap; }",
+        "-- hiss: skipped f: unsupported slice or buffer .cap",
+        "slice or buffer .cap",
+        "buf_cap_skip_ok",
+    );
+    check_skip(
+        "var g_seq: u32 = 0; fn f() -> u32 { g_seq += 1; return g_seq; }",
+        "-- hiss: skipped f: unsupported assignment to immutable or loop binding",
+        "assignment to immutable or loop binding",
+        "global_var_skip_ok",
     );
 }

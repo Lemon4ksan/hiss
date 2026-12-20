@@ -104,7 +104,7 @@ fn is_lean_kw_part2(s: const u8[:]) -> bool {
     if s == "private" || s == "protected" || s == "variable" || s == "universe" { return true; }
     if s == "example" || s == "abbrev" || s == "axiom" || s == "import" || s == "export" { return true; }
     if s == "rec" || s == "nomatch" || s == "opaque" || s == "partial" || s == "unsafe" || s == "mutual" { return true; }
-    if s == "prefix" || s == "meta" { return true; }
+    if s == "prefix" || s == "meta" || s == "matches" { return true; }
     return s == "Type" || s == "Prop" || s == "Sort" || s == "true" || s == "false";
 }
 
@@ -342,6 +342,21 @@ fn write_lean_array_lit(raw: const u8[:], out: u8[>..]&) {
         out.append("#[]");
         return;
     }
+    let val_p, cnt_p, has_semi = split_at_str(t, ";");
+    if has_semi {
+        let vp = trim_ascii_ws(val_p);
+        let cp = trim_ascii_ws(cnt_p);
+        out.append("(Array.replicate ");
+        write_lean_int_lit(out, cp);
+        out.append(" (");
+        if slice_find(vp, "{") >= 0 {
+            out.append("default");
+        } else {
+            write_lean_array_elem(vp, out);
+        }
+        out.append("))");
+        return;
+    }
     var rest = t;
     var in_chunk: i32 = 0;
     out.append("#[");
@@ -362,6 +377,36 @@ fn write_lean_array_lit(raw: const u8[:], out: u8[>..]&) {
         rest = tail;
     }
     out.append("]");
+}
+
+fn write_lean_default_expr(raw: const u8[:], out: u8[>..]&) {
+    let t = trim_ascii_ws(raw);
+    guard slice_starts_with(t, "default<") && slice_ends_with(t, ">()") && t.len > 11 else {
+        out.append("default");
+        return;
+    }
+    let ty_s = trim_ascii_ws(t[8..sub_i64(t.len, 3)]);
+    let elem_s, is_farr = split_fixed_array_ty(ty_s);
+    if is_farr {
+        var lb: i64 = -1;
+        for i in ty_s.len {
+            if ty_s[i] == '[' { lb = i; }
+        }
+        let dim = if lb >= 0 && inc_i64(lb) < dec_i64(ty_s.len) {
+            trim_ascii_ws(ty_s[inc_i64(lb)..dec_i64(ty_s.len)])
+        } else {
+            "0"
+        };
+        out.append("(Array.replicate ");
+        out.append(dim);
+        out.append(" (default : ");
+        write_lean_type(elem_s, out);
+        out.append("))");
+        return;
+    }
+    out.append("(default : ");
+    write_lean_type(ty_s, out);
+    out.append(")");
 }
 
 fn write_lean_bin_op(out: u8[>..]&, op: u8) {

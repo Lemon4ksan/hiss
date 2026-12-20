@@ -281,6 +281,12 @@ fn infer_ident_ty(db: CompilerDb&, ctx: const TypeCtx&, node_id: i32) -> TypeDes
     if name.len >= 2 && name[0] == '"' {
         return record_node_ty(db, node_id, TypeDesc { kind: TyKind.ByteSlice, is_const: true, .. });
     }
+    if slice_starts_with(name, "default<") && slice_ends_with(name, ">()") {
+        let ty_txt = text_of(db, db.nodes[node_id].aux_span);
+        if trim_ascii_ws(ty_txt).len > 0 {
+            return record_node_ty(db, node_id, parse_type_desc(db, ty_txt));
+        }
+    }
     let lidx = find_local(db, ctx, name);
     if lidx >= 0 {
         return record_node_ty(db, node_id, ctx.locals[lidx].ty);
@@ -618,7 +624,27 @@ recursive fn infer_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: 
         return record_node_ty(db, node_id, prim_ty(rk));
     }
     if k == AstKind.BoolLit { return record_node_ty(db, node_id, prim_ty(TyKind.Bool)); }
-    if k == AstKind.ArrayLit { return record_node_ty(db, node_id, expected); }
+    if k == AstKind.ArrayLit {
+        if db.nodes[node_id].first >= 0 {
+            let elem_td = if expected.kind == TyKind.ByteSlice || expected.kind == TyKind.ByteBuf {
+                prim_ty(TyKind.U8)
+            } else if expected.kind == TyKind.Slice {
+                TypeDesc { kind: expected.elem_kind, sym_id: expected.sym_id, .. }
+            } else {
+                unknown_ty()
+            };
+            var cur = db.nodes[node_id].first;
+            for step in db.nodes.len {
+                guard cur >= 0 && cur < db.nodes.len else { break; }
+                let ct = infer_expr(db, ctx, cur, elem_td);
+                if is_int_ty(elem_td.kind) && is_int_or_lit(ct.kind) {
+                    mark_coercion(db, cur, elem_td.kind);
+                }
+                cur = db.nodes[cur].next;
+            }
+        }
+        return record_node_ty(db, node_id, expected);
+    }
     if k == AstKind.Ident { return infer_ident_ty(db, ctx, node_id); }
     if k == AstKind.UnaryExpr {
         let op = db.nodes[node_id].op_tok;
@@ -823,7 +849,7 @@ fn type_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
         return;
     }
     let lidx = find_local(db, ctx, lhs);
-    if slice_find(lhs, ",") < 0 && lidx >= 0 && !ctx.locals[lidx].is_var {
+    if slice_find(lhs, ",") < 0 && ((lidx >= 0 && !ctx.locals[lidx].is_var) || (lidx < 0 && find_symbol(db, lhs) >= 0)) {
         db.nodes[node_id].flags = db.nodes[node_id].flags | ASSIGN_FLAG_IMMUT;
     }
     let lty = if lidx >= 0 { ctx.locals[lidx].ty } else { unknown_ty() };

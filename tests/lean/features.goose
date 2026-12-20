@@ -65,6 +65,11 @@
 // CHECK: defer_rollback_ok
 // CHECK: overload_arity_ok
 // CHECK: if_expr_return_ok
+// CHECK: default_array_expr_ok
+// CHECK: array_expr_elem_ok
+// CHECK: repeat_array_lit_ok
+// CHECK: kw_matches_ok
+// CHECK: defer_block_ok
 
 import std;
 import hiss from "../..";
@@ -482,6 +487,36 @@ fn main() {
         "fn bucket(b: u8) -> i64 { let k: i64 = if b == '-' { 26 } else if b >= 'a' && b <= 'z' { b - 'a' } else { return -1; }; return k; }",
         "let mut k : Int64 := default",
         "if_expr_return_ok",
+        rel,
+    );
+    check_emit(
+        "struct Rc { g_slot: u8[256] = default<u8[256]>(), } fn mk() -> Rc { return Rc { .. }; }",
+        "g_slot : Array UInt8 := (Array.replicate 256 (default : UInt8))",
+        "default_array_expr_ok",
+        rel,
+    );
+    check_emit(
+        "fn wr16<B>(out: B&, val: u16) { let bytes: u8[2] = [((val >> 8) & 0xFF) as u8, (val & 0xFF) as u8]; out.append(bytes[..]); }",
+        "#[(Hiss.cast ((Hiss.shr val 8) &&& 0xFF) : UInt8), (Hiss.cast (val &&& 0xFF) : UInt8)]",
+        "array_expr_elem_ok",
+        rel,
+    );
+    check_emit(
+        "struct Info { buf: u8[64] = [0; 64], } fn mk() -> Info { var digits: u8[12] = [0; 12]; return Info { .. }; }",
+        "(Array.replicate 64 (0))",
+        "repeat_array_lit_ok",
+        rel,
+    );
+    check_emit(
+        "fn chk(x: i32) -> bool { let matches = x == 1; return matches; }",
+        "let «matches» := x == 1",
+        "kw_matches_ok",
+        rel,
+    );
+    check_emit(
+        "fn sk(input: const u8[:], pos: i64&) -> i64 { var p = pos; defer { pos = p; } let n = input.len; p = n; return n - 1; }",
+        "let n := Hiss.len input\n  p := n\n  let _h0 := n - 1\n  pos := p",
+        "defer_block_ok",
         rel,
     );
 }
