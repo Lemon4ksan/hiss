@@ -70,6 +70,7 @@
 // CHECK: repeat_array_lit_ok
 // CHECK: kw_matches_ok
 // CHECK: defer_block_ok
+// CHECK: minmax_generic_ok
 
 import std;
 import hiss from "../..";
@@ -517,6 +518,12 @@ fn main() {
         "fn sk(input: const u8[:], pos: i64&) -> i64 { var p = pos; defer { pos = p; } let n = input.len; p = n; return n - 1; }",
         "let n := Hiss.len input\n  p := n\n  let _h0 := n - 1\n  pos := p",
         "defer_block_ok",
+        rel,
+    );
+    check_emit(
+        "fn clamp_rev(period: i64, slen: i64) -> i64 { return max<i64>(0, min(period, slen)); }",
+        "Hiss.max 0 (Hiss.min period slen)",
+        "minmax_generic_ok",
         rel,
     );
 }

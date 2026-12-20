@@ -165,16 +165,56 @@ fn bin_op_prec(k: u8) -> i32 {
     return 0;
 }
 
+fn is_generic_arg_tok(k: u8) -> bool {
+    if k == TOK_IDENT || k == TOK_CONST || k == TOK_NUMBER { return true; }
+    if k == TOK_COLONCOLON || k == TOK_COMMA || k == TOK_DOTDOT { return true; }
+    if k == TOK_LBRACKET || k == TOK_RBRACKET || k == TOK_AMP { return true; }
+    return k == TOK_LT || k == TOK_GT;
+}
+
+fn find_generic_call_gt(db: const CompilerDb&, lt_idx: i32, end_tok: i32) -> i32 {
+    var depth: i32 = 1;
+    let rem = sub_i32(sub_i32(end_tok, lt_idx), 1);
+    guard rem > 0 else { return -1; }
+    for step in rem {
+        let idx = add_i32(inc_i32(lt_idx), step);
+        let k = tok_kind(db, idx);
+        guard is_generic_arg_tok(k) else { return -1; }
+        if k == TOK_LT {
+            depth = inc_i32(depth);
+        } else if k == TOK_GT {
+            depth = dec_i32(depth);
+            if depth == 0 {
+                let after = inc_i32(idx);
+                if after < end_tok && tok_kind(db, after) == TOK_LPAREN {
+                    return idx;
+                }
+                return -1;
+            }
+        }
+    }
+    return -1;
+}
+
 fn find_lowest_bin_op(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
     let count = sub_i32(end_tok, start_tok);
     guard count > 1 else { return -1; }
-    var depth:     i32 = 0;
-    var best_idx:  i32 = -1;
-    var best_prec: i32 = 100;
+    var depth:      i32 = 0;
+    var skip_until: i32 = -1;
+    var best_idx:   i32 = -1;
+    var best_prec:  i32 = 100;
     for step in count {
         let idx = add_i32(start_tok, step);
+        if idx <= skip_until { continue; }
         let k = tok_kind(db, idx);
         let prev_k = if idx > start_tok { tok_kind(db, dec_i32(idx)) } else { 0 };
+        if depth == 0 && k == TOK_LT && prev_k == TOK_IDENT {
+            let gt_idx = find_generic_call_gt(db, idx, end_tok);
+            if gt_idx > idx {
+                skip_until = gt_idx;
+                continue;
+            }
+        }
         let prec = bin_op_prec(k);
         if depth == 0 && idx > start_tok && prec > 0 && is_operand_end_tok(prev_k) {
             if prec <= best_prec {
