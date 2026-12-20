@@ -367,6 +367,20 @@ fn check_scalar_builtin_call(db: const CompilerDb&, node_id: i32) -> bool {
         let bt = db.nodes[a0].ty_kind;
         return (bt == TyKind.ByteSlice || bt == TyKind.ByteBuf) && is_int_or_lit(db.nodes[a1].ty_kind);
     }
+    if is_ct_barrier_builtin(name) {
+        let a0 = db.nodes[node_id].first;
+        guard a0 >= 0 && db.nodes[a0].next < 0 else { return false; }
+        let base = strip_ns_prefix(name);
+        let t0 = db.nodes[a0].ty_kind;
+        let want = if base == "ct_barrier_u8" {
+            TyKind.U8
+        } else if base == "ct_barrier_u32" {
+            TyKind.U32
+        } else {
+            TyKind.U64
+        };
+        return t0 == TyKind.IntLit || t0 == want;
+    }
     return false;
 }
 

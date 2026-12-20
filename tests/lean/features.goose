@@ -74,6 +74,7 @@
 // CHECK: repeat_struct_field_ok
 // CHECK: ns_alias_resolve_ok
 // CHECK: ns_alias_keeps_decl_ns_ok
+// CHECK: ct_barrier_extern_ok
 
 import std;
 import hiss from "../..";
@@ -545,6 +546,12 @@ fn main() {
         "namespace wing_core; namespace core = wing_core; fn f(x: i64) -> i64 { return x; }",
         "namespace wing_core",
         "ns_alias_keeps_decl_ns_ok",
+        rel,
+    );
+    check_emit(
+        "extern fn ct_barrier_u64(val: u64) -> u64 = \"wing_ct_barrier_u64\"; fn ct_mask_u64(bit: u64) -> u64 { return ct_barrier_u64(0 - (bit & 1)); }",
+        "id (0 - (bit &&& 1))",
+        "ct_barrier_extern_ok",
         rel,
     );
 }

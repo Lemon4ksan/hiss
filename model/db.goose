@@ -864,6 +864,11 @@ fn is_read_u64le_builtin(name: const u8[:]) -> bool {
     return strip_ns_prefix(name) == "read_u64le";
 }
 
+fn is_ct_barrier_builtin(name: const u8[:]) -> bool {
+    let base = strip_ns_prefix(name);
+    return base == "ct_barrier_u8" || base == "ct_barrier_u32" || base == "ct_barrier_u64";
+}
+
 fn is_bounded_byte_vec_ty(t: const u8[:]) -> bool {
     guard slice_starts_with(t, "u8[..") && slice_ends_with(t, "]") else { return false; }
     guard t.len > 6 else { return false; }
@@ -916,7 +921,8 @@ fn count_call_args(db: const CompilerDb&, call_node: i32) -> i32 {
 }
 
 fn is_scalar_builtin_name(name: const u8[:]) -> bool {
-    return is_minmax_builtin(name) || is_bit_builtin(name) || is_mulhi_u64_builtin(name) || is_read_u64le_builtin(name);
+    return is_minmax_builtin(name) || is_bit_builtin(name) || is_mulhi_u64_builtin(name)
+        || is_read_u64le_builtin(name) || is_ct_barrier_builtin(name);
 }
 
 fn glob_match(pattern: const u8[:], text: const u8[:]) -> bool {

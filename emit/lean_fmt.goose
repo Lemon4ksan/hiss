@@ -86,6 +86,7 @@ fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
     if base == "popcount" { return "Hiss.popcount"; }
     if base == "mulhi_u64" { return "Hiss.mulhi_u64"; }
     if base == "read_u64le" { return "Hiss.read_u64le"; }
+    if base == "ct_barrier_u8" || base == "ct_barrier_u32" || base == "ct_barrier_u64" { return "id"; }
     return "";
 }
 
