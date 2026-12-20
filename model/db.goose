@@ -809,6 +809,16 @@ fn is_bit_builtin(name: const u8[:]) -> bool {
     return base == "clz" || base == "ctz" || base == "popcount";
 }
 
+fn is_bounded_byte_vec_ty(t: const u8[:]) -> bool {
+    guard slice_starts_with(t, "u8[..") && slice_ends_with(t, "]") else { return false; }
+    guard t.len > 6 else { return false; }
+    let inner = t[5..dec_i64(t.len)];
+    for b in inner {
+        guard b >= '0' && b <= '9' else { return false; }
+    }
+    return true;
+}
+
 fn is_scalar_builtin_name(name: const u8[:]) -> bool {
     return is_minmax_builtin(name) || is_bit_builtin(name);
 }

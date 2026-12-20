@@ -613,10 +613,24 @@ fn write_call_stmt(
         out.append(")\n");
         return;
     }
-    if k == AstKind.UfcsCallExpr && (name == "push" || name == "append") {
+    if k == AstKind.UfcsCallExpr && (name == "push" || name == "append" || name == "pop" || name == "clear") {
         let recv = db.nodes[node_id].first;
         let arg0 = if recv >= 0 { db.nodes[recv].next } else { -1 };
         if recv >= 0 && db.nodes[recv].ty_kind == TyKind.ByteBuf {
+            if name == "pop" {
+                write_indent(out, depth);
+                write_lean_ident(out, text_of(db, db.nodes[recv].span));
+                out.append(" := (← Hiss.pop ");
+                write_lean_ident(out, text_of(db, db.nodes[recv].span));
+                out.append(")\n");
+                return;
+            }
+            if name == "clear" {
+                write_indent(out, depth);
+                write_lean_ident(out, text_of(db, db.nodes[recv].span));
+                out.append(" := #[]\n");
+                return;
+            }
             var av: u8[>..] = [];
             emit_cond_val(db, st, ec, arg0, depth, out, av);
             write_indent(out, depth);
@@ -758,6 +772,33 @@ recursive fn write_match_stmt(
         out.append(sv[..]);
         out.append("\n");
     }
+    if arm_count > 16 && is_pure_enum_match(db, node_id, scrut_sym) {
+        write_indent(out, depth);
+        out.append("match ");
+        out.append(stmp[..]);
+        out.append(" with\n");
+        var arm = db.nodes[scrut].next;
+        for idx in arm_count {
+            guard arm >= 0 && arm < db.nodes.len else { break; }
+            let pat_raw = text_of(db, db.nodes[arm].span);
+            let body = db.nodes[arm].first;
+            write_indent(out, depth);
+            out.append("| ");
+            {
+                var pbuf: u8[>..] = [];
+                write_lean_match_pat_list(db, scrut_sym, pat_raw, pbuf);
+                out.append(pbuf[..]);
+            }
+            out.append(" =>\n");
+            if body >= 0 && db.nodes[body].kind == AstKind.Block {
+                write_block_stmts(db, st, ec, body, add_i32(depth, 1), out);
+            } else {
+                write_stmt(db, st, ec, body, add_i32(depth, 1), out);
+            }
+            arm = db.nodes[arm].next;
+        }
+        return;
+    }
     var arm = db.nodes[scrut].next;
     var first = true;
     for idx in arm_count {
@@ -786,6 +827,100 @@ recursive fn write_match_stmt(
         first = false;
         arm = db.nodes[arm].next;
     }
+}
+
+fn is_pos_int_lit_node(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len && db.nodes[node_id].kind == AstKind.IntLit else {
+        return false;
+    }
+    let raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    var nonzero = false;
+    for b in raw {
+        if b == '-' { return false; }
+        if b >= '1' && b <= '9' { nonzero = true; }
+    }
+    return nonzero;
+}
+
+fn is_pos_inc_of(db: const CompilerDb&, stmt_id: i32, var_name: const u8[:]) -> bool {
+    guard stmt_id >= 0 && stmt_id < db.nodes.len && db.nodes[stmt_id].kind == AstKind.AssignStmt else {
+        return false;
+    }
+    let lhs = trim_ascii_ws(text_of(db, db.nodes[stmt_id].span));
+    guard lhs == var_name else { return false; }
+    let op = db.nodes[stmt_id].op_tok;
+    if op == TOK_INC { return true; }
+    let rhs = db.nodes[stmt_id].first;
+    if op == TOK_PLUSEQ { return is_pos_int_lit_node(db, rhs); }
+    if op == TOK_ASSIGN && rhs >= 0 && db.nodes[rhs].kind == AstKind.BinaryExpr && db.nodes[rhs].op_tok == TOK_PLUS {
+        let l = db.nodes[rhs].first;
+        let r = if l >= 0 { db.nodes[l].next } else { -1 };
+        return l >= 0 && db.nodes[l].kind == AstKind.Ident && trim_ascii_ws(text_of(db, db.nodes[l].span)) == var_name
+            && is_pos_int_lit_node(db, r);
+    }
+    return false;
+}
+
+recursive fn body_advances_var(db: const CompilerDb&, node_id: i32, var_name: const u8[:]) -> bool, bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false, true; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.WhileStmt || k == AstKind.ForStmt || k == AstKind.LoopStmt {
+        return false, true;
+    }
+    if k == AstKind.AssignStmt {
+        if trim_ascii_ws(text_of(db, db.nodes[node_id].span)) == var_name {
+            if is_pos_inc_of(db, node_id, var_name) { return true, true; }
+            return false, false;
+        }
+        return false, true;
+    }
+    if k == AstKind.ReturnStmt || k == AstKind.BreakStmt {
+        return true, true;
+    }
+    if k == AstKind.IfStmt {
+        let cond_n = db.nodes[node_id].first;
+        let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+        let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
+        let ta, tok = body_advances_var(db, then_n, var_name);
+        if !tok { return false, false; }
+        if else_n < 0 { return false, true; }
+        let ea, eok = body_advances_var(db, else_n, var_name);
+        return ta && ea, eok;
+    }
+    if k == AstKind.Block {
+        var did_inc = false;
+        var cur = db.nodes[node_id].first;
+        for step in db.nodes.len {
+            guard cur >= 0 && cur < db.nodes.len else { break; }
+            if db.nodes[cur].kind == AstKind.ContinueStmt && !did_inc {
+                return false, false;
+            }
+            let ca, cok = body_advances_var(db, cur, var_name);
+            if !cok { return false, false; }
+            if ca { did_inc = true; }
+            cur = db.nodes[cur].next;
+        }
+        return did_inc, true;
+    }
+    return false, true;
+}
+
+fn match_bounded_while(db: const CompilerDb&, cond_n: i32, body_n: i32) -> i32, i32, bool, bool {
+    guard cond_n >= 0 && db.nodes[cond_n].kind == AstKind.BinaryExpr else { return -1, -1, false, false; }
+    let op = db.nodes[cond_n].op_tok;
+    guard op == TOK_LT || op == TOK_LE else { return -1, -1, false, false; }
+    let lhs = db.nodes[cond_n].first;
+    let hi_n = if lhs >= 0 { db.nodes[lhs].next } else { -1 };
+    guard lhs >= 0 && hi_n >= 0 else { return -1, -1, false, false; }
+    var var_n = lhs;
+    if db.nodes[lhs].kind == AstKind.BinaryExpr && db.nodes[lhs].op_tok == TOK_PLUS {
+        var_n = db.nodes[lhs].first;
+    }
+    guard var_n >= 0 && db.nodes[var_n].kind == AstKind.Ident else { return -1, -1, false, false; }
+    let vname = trim_ascii_ws(text_of(db, db.nodes[var_n].span));
+    let adv, ok = body_advances_var(db, body_n, vname);
+    guard adv && ok else { return -1, -1, false, false; }
+    return var_n, hi_n, op == TOK_LE, true;
 }
 
 recursive fn write_stmt(
@@ -821,6 +956,39 @@ recursive fn write_stmt(
     if k == AstKind.WhileStmt {
         let cond_n = db.nodes[node_id].first;
         let body_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+        if st.bounded_loops {
+            let var_n, hi_n, is_le, ok_b = match_bounded_while(db, cond_n, body_n);
+            if ok_b {
+                {
+                    var vb: u8[>..]  = [];
+                    var hb: u8[>..]  = [];
+                    var kn: u8[..64] = [];
+                    write_tmp_name(ec, kn);
+                    write_inline_expr(db, st, var_n, vb, false);
+                    write_inline_expr(db, st, hi_n, hb, false);
+                    write_indent(out, depth);
+                    out.append("for ");
+                    out.append(kn[..]);
+                    out.append(" in [0 : Hiss.rangeCount (");
+                    out.append(vb[..]);
+                    out.append(") (");
+                    out.append(hb[..]);
+                    out.append(if is_le { " + 1)] do\n" } else { ")] do\n" });
+                }
+                {
+                    var cv: u8[>..] = [];
+                    emit_cond_val(db, st, ec, cond_n, add_i32(depth, 1), out, cv);
+                    write_indent(out, add_i32(depth, 1));
+                    out.append("if !(");
+                    out.append(cv[..]);
+                    out.append(") then\n");
+                    write_indent(out, add_i32(depth, 2));
+                    out.append("break\n");
+                }
+                write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out);
+                return;
+            }
+        }
         if needs_sc_lower(db, st, cond_n) || node_may_abort(db, st, cond_n) {
             write_indent(out, depth);
             out.append("repeat\n");

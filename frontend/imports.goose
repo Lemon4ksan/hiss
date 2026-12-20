@@ -352,20 +352,56 @@ fn locate_seed_path(root_dir: const u8[:], raw_path: const u8[:], out: u8[>..]&)
     return file_exists(out[..]);
 }
 
+fn base_name_of_path(path: const u8[:]) -> const u8[:] {
+    var last_slash: i64 = -1;
+    for i in path.len {
+        if path[i] == '/' || path[i] == '\\' {
+            last_slash = i;
+        }
+    }
+    let start = inc_i64(last_slash);
+    guard start >= 0 && start <= path.len else { return path; }
+    return path[start..];
+}
+
 fn preload_target_pkg_aggregators(db: CompilerDb&, root_dir: const u8[:], t_disk: const u8[:]) {
-    let cur_dir = dir_of_path(t_disk);
-    if cur_dir.len > 0 && cur_dir != "." {
+    var norm_root: u8[>..] = [];
+    norm_slashes(root_dir, norm_root);
+    var cur_dir: u8[>..] = [];
+    cur_dir.append(dir_of_path(t_disk));
+    for step in 8 {
+        if cur_dir.len == 0 || cur_dir[..] == "." { break; }
         var dir_mod: u8[>..] = [];
-        dir_mod.append(cur_dir);
+        dir_mod.append(cur_dir[..]);
         dir_mod.append(".goose");
         if file_exists(dir_mod[..]) {
             load_and_parse_file(db, root_dir, dir_mod[..], false);
         }
+        if cur_dir[..] == norm_root[..] { break; }
+        let parent = parent_of_dir(cur_dir[..]);
+        if parent == cur_dir[..] || parent == ".." || parent == "." || parent.len == 0 {
+            break;
+        }
+        var pbuf: u8[>..] = [];
+        pbuf.append(parent);
+        cur_dir.clear();
+        cur_dir.append(pbuf[..]);
     }
     var wing_root: u8[>..] = [];
     join_path_2(root_dir, "wing.goose", wing_root);
     if file_exists(wing_root[..]) {
         load_and_parse_file(db, root_dir, wing_root[..], false);
+    }
+    let rbase = base_name_of_path(norm_root[..]);
+    if rbase.len > 0 && rbase != "." && rbase != ".." {
+        var rfile: u8[>..] = [];
+        rfile.append(rbase);
+        rfile.append(".goose");
+        var root_mod: u8[>..] = [];
+        join_path_2(root_dir, rfile[..], root_mod);
+        if file_exists(root_mod[..]) {
+            load_and_parse_file(db, root_dir, root_mod[..], false);
+        }
     }
 }
 

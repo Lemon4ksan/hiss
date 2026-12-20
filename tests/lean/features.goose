@@ -40,6 +40,13 @@
 // CHECK: struct_mut_ref_ok
 // CHECK: struct_mut_ref_discard_multi_ok
 // CHECK: field_assign_mut_ref_rhs_ok
+// CHECK: enum_match_native_ok
+// CHECK: str_eq_ok
+// CHECK: bounded_buf_ok
+// CHECK: buf_pop_clear_ok
+// CHECK: ret_byte_slice_tail_ok
+// CHECK: const_struct_ref_ok
+// CHECK: bounded_while_ok
 
 import std;
 import hiss from "../..";
@@ -306,5 +313,49 @@ fn main() {
         "other := _h0\n  s := { s with a := _h1 }",
         "field_assign_mut_ref_rhs_ok",
         rel,
+    );
+    check_emit(
+        "enum E { A, B, C } fn idx(e: E) -> i64 { return match e { A => 0, B, C => 1, }; }",
+        "(match e with\n  | E.A => 0\n  | E.B | E.C => 1)",
+        "enum_match_native_ok",
+        rel,
+    );
+    check_emit(
+        "fn not_dot(s: const u8[:]) -> bool { return s != \".\" && s != \"..\"; }",
+        "(#[46] : Array UInt8)",
+        "str_eq_ok",
+        rel,
+    );
+    check_emit(
+        "fn mk_buf() -> i64 { var digits: u8[..24] = []; digits.push('0'); return digits.len; }",
+        "let mut digits : Array UInt8 := (#[] : Array UInt8)",
+        "bounded_buf_ok",
+        rel,
+    );
+    check_emit(
+        "fn trim_and_clr(out: u8[>..]&, flag: bool) { if flag { out.clear(); } else { out.pop(); } }",
+        "out := (← Hiss.pop out)",
+        "buf_pop_clear_ok",
+        rel,
+    );
+    check_emit(
+        "fn tail(s: const u8[:], k: i64) -> const u8[:] { return s[k..]; }",
+        ": Res (Array UInt8) := do",
+        "ret_byte_slice_tail_ok",
+        rel,
+    );
+    check_emit(
+        "struct Mem { len: u64 = 0, } fn ok(m: const Mem&, off: u64) -> bool { return off <= m.len; }",
+        "def ok (m : Mem) (off : UInt64) : Bool",
+        "const_struct_ref_ok",
+        rel,
+    );
+    var bld = hiss::default_emit_options();
+    bld.bounded_loops = true;
+    check_emit(
+        "fn scan_w(s: const u8[:]) -> bool { let n = s.len; var i: i64 = 0; while i < n { if s[i] >= 0x80 { return false; } i += 1; } return true; }",
+        "in [0 : Hiss.rangeCount (i) (n)] do",
+        "bounded_while_ok",
+        bld,
     );
 }

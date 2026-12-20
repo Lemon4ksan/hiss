@@ -26,7 +26,7 @@
 // CHECK: nested_field_assign_skip_ok
 // CHECK: index_assign_skip_ok
 // CHECK: immut_field_assign_skip_ok
-// CHECK: struct_const_ref_skip_ok
+// CHECK: unres_qual_skip_ok
 
 import std;
 import hiss from "../..";
@@ -198,9 +198,9 @@ fn main() {
         "immut_field_assign_skip_ok",
     );
     check_skip(
-        "struct S { x: i32 = 0, } fn f(s: const S&) -> i32 { return s.x; }",
-        "-- hiss: skipped f: unsupported unsupported parameter type",
-        "unsupported parameter type",
-        "struct_const_ref_skip_ok",
+        "fn f(fmt: u32) -> bool { return fmt == ext::TEXTURE_FORMAT_R8; }",
+        "-- hiss: skipped f: unsupported unresolved qualified symbol",
+        "unresolved qualified symbol",
+        "unres_qual_skip_ok",
     );
 }

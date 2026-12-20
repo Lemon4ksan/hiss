@@ -248,18 +248,26 @@ def min {α : Type} [LT α] [DecidableLT α] (a b : α) : α :=
 def max {α : Type} [LT α] [DecidableLT α] (a b : α) : α :=
   if a < b then b else a
 
-private def popcountAux (n : Nat) (fuel : Nat) (acc : Nat) : Nat :=
+/-- Bounds-checked pop from a byte buffer/array (`docs/goose_spec.md` §10.4).
+Returns `.error .outOfBounds` if empty. -/
+def pop {α : Type} (a : Array α) : Res (Array α) :=
+  if a.size == 0 then
+    .error .outOfBounds
+  else
+    .ok a.pop
+
+def popcountAux (n : Nat) (fuel : Nat) (acc : Nat) : Nat :=
   match fuel with
   | 0 => acc
   | f + 1 => popcountAux (n >>> 1) f (acc + (n &&& 1))
 
-private def clzAux (n : Nat) (bit : Nat) (acc : Nat) : Nat :=
+def clzAux (n : Nat) (bit : Nat) (acc : Nat) : Nat :=
   match bit with
   | 0 => acc
   | b + 1 =>
       if (n >>> b) &&& 1 == 0 then clzAux n b (acc + 1) else acc
 
-private def ctzAux (n : Nat) (fuel : Nat) (acc : Nat) : Nat :=
+def ctzAux (n : Nat) (fuel : Nat) (acc : Nat) : Nat :=
   match fuel with
   | 0 => acc
   | f + 1 =>
@@ -326,6 +334,15 @@ theorem slice_of_bounds {α : Type} (a : Array α) (lo hi : Int64)
   rw [dite_eq_left h1, dite_eq_left h2, dite_eq_left h3]
 
 @[simp]
+theorem pop_empty {α : Type} : Hiss.pop (#[] : Array α) = .error .outOfBounds := rfl
+
+@[simp]
+theorem pop_of_pos {α : Type} (a : Array α) (h : 0 < a.size) :
+    Hiss.pop a = .ok a.pop := by
+  have hne : a.size ≠ 0 := by omega
+  simp [Hiss.pop, hne]
+
+@[simp]
 theorem rangeCount_of_le {lo hi : Int64} (h : hi.toInt ≤ lo.toInt) :
     Hiss.rangeCount lo hi = 0 := by
   simp [Hiss.rangeCount, h]
@@ -352,6 +369,201 @@ theorem int64_toInt_ofNat_lt {n : Nat} (h : n < 2 ^ 63) :
     rw [show (n : Int) % (2 ^ 64 : Nat) = ((n % 2 ^ 64 : Nat) : Int) by rfl, Nat.mod_eq_of_lt (by omega)]
   dsimp only
   split <;> omega
+
+@[simp] theorem popcount_zero : Hiss.popcount 0 = 0 := by decide
+@[simp] theorem clz_zero : Hiss.clz 0 = 64 := by decide
+@[simp] theorem ctz_zero : Hiss.ctz 0 = 64 := by decide
+
+theorem popcountAux_le (n fuel acc : Nat) : popcountAux n fuel acc ≤ acc + fuel := by
+  induction fuel generalizing n acc with
+  | zero => simp [popcountAux]
+  | succ f ih =>
+      unfold popcountAux
+      have hbit : n &&& 1 ≤ 1 := by
+        rw [Nat.and_one_is_mod]
+        omega
+      have := ih (n >>> 1) (acc + (n &&& 1))
+      omega
+
+theorem clzAux_le (n bit acc : Nat) : clzAux n bit acc ≤ acc + bit := by
+  induction bit generalizing acc with
+  | zero => simp [clzAux]
+  | succ b ih =>
+      unfold clzAux
+      split
+      · have := ih (acc + 1); omega
+      · omega
+
+theorem ctzAux_le (n fuel acc : Nat) : ctzAux n fuel acc ≤ acc + fuel := by
+  induction fuel generalizing n acc with
+  | zero => simp [ctzAux]
+  | succ f ih =>
+      unfold ctzAux
+      split
+      · have := ih (n >>> 1) (acc + 1); omega
+      · omega
+
+theorem popcountAux_ge (n fuel acc : Nat) : acc ≤ popcountAux n fuel acc := by
+  induction fuel generalizing n acc with
+  | zero => simp [popcountAux]
+  | succ f ih =>
+      unfold popcountAux
+      have := ih (n >>> 1) (acc + (n &&& 1))
+      omega
+
+theorem clzAux_ge (n bit acc : Nat) : acc ≤ clzAux n bit acc := by
+  induction bit generalizing acc with
+  | zero => simp [clzAux]
+  | succ b ih =>
+      unfold clzAux
+      split
+      · have := ih (acc + 1); omega
+      · omega
+
+theorem ctzAux_ge (n fuel acc : Nat) : acc ≤ ctzAux n fuel acc := by
+  induction fuel generalizing n acc with
+  | zero => simp [ctzAux]
+  | succ f ih =>
+      unfold ctzAux
+      split
+      · have := ih (n >>> 1) (acc + 1); omega
+      · omega
+
+theorem popcount_toInt_bounds (x : UInt64) :
+    0 ≤ (Hiss.popcount x).toInt ∧ (Hiss.popcount x).toInt ≤ 64 := by
+  have hle : popcountAux x.toNat 64 0 ≤ 64 := by simpa using popcountAux_le x.toNat 64 0
+  have hval := int64_toInt_ofNat_lt (n := popcountAux x.toNat 64 0) (by omega)
+  unfold Hiss.popcount
+  rw [hval]
+  omega
+
+theorem clz_toInt_bounds (x : UInt64) :
+    0 ≤ (Hiss.clz x).toInt ∧ (Hiss.clz x).toInt ≤ 64 := by
+  have hle : clzAux x.toNat 64 0 ≤ 64 := by simpa using clzAux_le x.toNat 64 0
+  have hval := int64_toInt_ofNat_lt (n := clzAux x.toNat 64 0) (by omega)
+  unfold Hiss.clz
+  rw [hval]
+  omega
+
+theorem ctz_toInt_bounds (x : UInt64) :
+    0 ≤ (Hiss.ctz x).toInt ∧ (Hiss.ctz x).toInt ≤ 64 := by
+  have hle : ctzAux x.toNat 64 0 ≤ 64 := by simpa using ctzAux_le x.toNat 64 0
+  have hval := int64_toInt_ofNat_lt (n := ctzAux x.toNat 64 0) (by omega)
+  unfold Hiss.ctz
+  rw [hval]
+  omega
+
+private theorem clzAux_lt_of_bit (n bit k acc : Nat) (hk : k < bit)
+    (hbit : (n >>> k) &&& 1 = 1) : clzAux n bit acc < acc + bit := by
+  induction bit generalizing acc with
+  | zero => omega
+  | succ b ih =>
+      unfold clzAux
+      split
+      · rename_i hzero
+        have hne : k ≠ b := by
+          intro heq
+          subst heq
+          simp [hbit] at hzero
+        have := ih (acc + 1) (by omega)
+        omega
+      · omega
+
+private theorem ctzAux_lt_of_bit (n fuel k acc : Nat) (hk : k < fuel)
+    (hbit : (n >>> k) &&& 1 = 1) : ctzAux n fuel acc < acc + fuel := by
+  induction fuel generalizing n k acc with
+  | zero => omega
+  | succ f ih =>
+      unfold ctzAux
+      split
+      · rename_i hzero
+        cases k with
+        | zero =>
+            simp at hbit
+            simp [hbit] at hzero
+        | succ k' =>
+            have hsh : ((n >>> 1) >>> k') &&& 1 = 1 := by
+              rw [Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow, Nat.div_div_eq_div_mul]
+              rw [show 2 ^ 1 * 2 ^ k' = 2 ^ (k' + 1) by rw [Nat.pow_succ]; omega]
+              simpa [Nat.shiftRight_eq_div_pow] using hbit
+            have := ih (n >>> 1) k' (acc + 1) (by omega) hsh
+            omega
+      · omega
+
+private theorem popcountAux_pos_of_bit (n fuel k acc : Nat) (hk : k < fuel)
+    (hbit : (n >>> k) &&& 1 = 1) : acc < popcountAux n fuel acc := by
+  induction fuel generalizing n k acc with
+  | zero => omega
+  | succ f ih =>
+      unfold popcountAux
+      cases k with
+      | zero =>
+          simp at hbit
+          have hge := popcountAux_ge (n >>> 1) f (acc + (n &&& 1))
+          rw [Nat.and_one_is_mod] at hge ⊢
+          omega
+      | succ k' =>
+          have hsh : ((n >>> 1) >>> k') &&& 1 = 1 := by
+            rw [Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow, Nat.div_div_eq_div_mul]
+            rw [show 2 ^ 1 * 2 ^ k' = 2 ^ (k' + 1) by rw [Nat.pow_succ]; omega]
+            simpa [Nat.shiftRight_eq_div_pow] using hbit
+          have hlt := ih (n >>> 1) k' (acc + (n &&& 1)) (by omega) hsh
+          omega
+
+private theorem exists_set_bit_lt (n width : Nat) (hpos : 0 < n) (hlt : n < 2 ^ width) :
+    ∃ k, k < width ∧ (n >>> k) &&& 1 = 1 := by
+  induction width generalizing n with
+  | zero => simp at hlt; omega
+  | succ w ih =>
+      by_cases h0 : n &&& 1 = 1
+      · exact ⟨0, by omega, by simpa using h0⟩
+      · have hlt1 : n &&& 1 ≤ 1 := by rw [Nat.and_one_is_mod]; omega
+        have hmod : n % 2 = 0 := by rw [← Nat.and_one_is_mod]; omega
+        have hpos' : 0 < n / 2 := by omega
+        have hlt' : n / 2 < 2 ^ w := by rw [Nat.pow_succ] at hlt; omega
+        obtain ⟨k, hk, hkb⟩ := ih (n / 2) hpos' hlt'
+        refine ⟨k + 1, by omega, ?_⟩
+        rw [Nat.shiftRight_eq_div_pow, show 2 ^ (k + 1) = 2 * 2 ^ k by rw [Nat.pow_succ]; omega,
+            ← Nat.div_div_eq_div_mul]
+        simpa [Nat.shiftRight_eq_div_pow] using hkb
+
+private theorem uint64_toNat_pos_of_ne_zero (x : UInt64) (h : x ≠ 0) : 0 < x.toNat := by
+  cases Nat.eq_zero_or_pos x.toNat with
+  | inl hz =>
+      apply absurd _ h
+      apply UInt64.eq_of_toBitVec_eq
+      apply BitVec.eq_of_toNat_eq
+      exact hz
+  | inr hp => exact hp
+
+theorem clz_lt_64_of_ne_zero (x : UInt64) (h : x ≠ 0) : (Hiss.clz x).toInt < 64 := by
+  have hpos := uint64_toNat_pos_of_ne_zero x h
+  obtain ⟨k, hk, hkb⟩ := exists_set_bit_lt x.toNat 64 hpos x.toBitVec.isLt
+  have hlt : clzAux x.toNat 64 0 < 64 := by simpa using clzAux_lt_of_bit x.toNat 64 k 0 hk hkb
+  have hval := int64_toInt_ofNat_lt (n := clzAux x.toNat 64 0) (by omega)
+  unfold Hiss.clz
+  rw [hval]
+  omega
+
+theorem ctz_lt_64_of_ne_zero (x : UInt64) (h : x ≠ 0) : (Hiss.ctz x).toInt < 64 := by
+  have hpos := uint64_toNat_pos_of_ne_zero x h
+  obtain ⟨k, hk, hkb⟩ := exists_set_bit_lt x.toNat 64 hpos x.toBitVec.isLt
+  have hlt : ctzAux x.toNat 64 0 < 64 := by simpa using ctzAux_lt_of_bit x.toNat 64 k 0 hk hkb
+  have hval := int64_toInt_ofNat_lt (n := ctzAux x.toNat 64 0) (by omega)
+  unfold Hiss.ctz
+  rw [hval]
+  omega
+
+theorem popcount_pos_of_ne_zero (x : UInt64) (h : x ≠ 0) : 0 < (Hiss.popcount x).toInt := by
+  have hpos := uint64_toNat_pos_of_ne_zero x h
+  obtain ⟨k, hk, hkb⟩ := exists_set_bit_lt x.toNat 64 hpos x.toBitVec.isLt
+  have hlt : 0 < popcountAux x.toNat 64 0 := by
+    simpa using popcountAux_pos_of_bit x.toNat 64 k 0 hk hkb
+  have hle : popcountAux x.toNat 64 0 ≤ 64 := by simpa using popcountAux_le x.toNat 64 0
+  have hval := int64_toInt_ofNat_lt (n := popcountAux x.toNat 64 0) (by omega)
+  unfold Hiss.popcount
+  rw [hval]
+  omega
 
 @[simp] theorem goose_int_toInt_u8 (x : UInt8) : GooseInt.toInt x = (x.toNat : Int) := rfl
 @[simp] theorem goose_int_toInt_u16 (x : UInt16) : GooseInt.toInt x = (x.toNat : Int) := rfl

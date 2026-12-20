@@ -32,7 +32,7 @@ fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
     if slice_ends_with(t, "&") {
         t = trim_ascii_ws(t[..dec_i64(t.len)]);
     }
-    if t == "u8[:]" || t == "u8[>..]" { return "Array UInt8"; }
+    if t == "u8[:]" || t == "u8[>..]" || is_bounded_byte_vec_ty(t) { return "Array UInt8"; }
     let pk = ty_kind_from_prim_name(t);
     if pk != TyKind.Unknown { return lean_ty_kind_name(pk); }
     return strip_ns_prefix(t);
@@ -138,6 +138,55 @@ fn decode_char_literal(raw: const u8[:]) -> i64 {
         return hex_nibble(t[3]) * 16 + hex_nibble(t[4]);
     }
     return esc;
+}
+
+fn decode_str_escape(inner: const u8[:], pos: i64) -> u8, i64 {
+    let next = inc_i64(pos);
+    guard next < inner.len else { return '\\', pos; }
+    let esc = inner[next];
+    if esc == 'n' { return 10, next; }
+    if esc == 'r' { return 13, next; }
+    if esc == 't' { return 9, next; }
+    if esc == '0' { return 0, next; }
+    if esc == '\\' { return 92, next; }
+    if esc == '"' { return 34, next; }
+    if esc == '\'' { return 39, next; }
+    if esc == 'x' && add_i64(pos, 3) < inner.len {
+        let hi = hex_nibble(inner[add_i64(pos, 2)]);
+        let lo = hex_nibble(inner[add_i64(pos, 3)]);
+        return (hi * 16 + lo) as! u8, add_i64(pos, 3);
+    }
+    return esc, next;
+}
+
+fn write_lean_byte_array_lit(out: u8[>..]&, raw: const u8[:]) {
+    let t = trim_ascii_ws(raw);
+    guard t.len >= 2 && t[0] == '"' && t[dec_i64(t.len)] == '"' else {
+        out.append("(#[] : Array UInt8)");
+        return;
+    }
+    let inner = t[1..dec_i64(t.len)];
+    if inner.len == 0 {
+        out.append("(#[] : Array UInt8)");
+        return;
+    }
+    out.append("(#[");
+    var i: i64 = 0;
+    var first = true;
+    for step in inner.len {
+        guard i < inner.len else { break; }
+        var b = inner[i];
+        if b == '\\' {
+            let db, ni = decode_str_escape(inner, i);
+            b = db;
+            i = ni;
+        }
+        if !first { out.append(", "); }
+        format_int(out, b);
+        first = false;
+        i = inc_i64(i);
+    }
+    out.append("] : Array UInt8)");
 }
 
 fn write_lean_bin_op(out: u8[>..]&, op: u8) {

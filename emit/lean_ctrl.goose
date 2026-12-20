@@ -138,6 +138,15 @@ fn write_expr_atom(db: const CompilerDb&, node_id: i32, out: u8[>..]&) {
         out.append(if db.nodes[node_id].const_val != 0 { "true" } else { "false" });
         return;
     }
+    let raw = trim_ascii_ws(text_of(db, sp));
+    if raw.len >= 2 && raw[0] == '"' {
+        write_lean_byte_array_lit(out, raw);
+        return;
+    }
+    if raw == "[]" && db.nodes[node_id].ty_kind == TyKind.ByteBuf {
+        out.append("(#[] : Array UInt8)");
+        return;
+    }
     write_lean_ident(out, text_of(db, sp));
 }
 
@@ -352,6 +361,65 @@ fn write_slice_inline(
     out.append(")");
 }
 
+fn is_pure_enum_match(db: const CompilerDb&, match_id: i32, scrut_sym: i32) -> bool {
+    guard scrut_sym >= 0 && scrut_sym < db.symbols.len && db.symbols[scrut_sym].kind == SymKind.EnumSym else {
+        return false;
+    }
+    let scrut = db.nodes[match_id].first;
+    guard scrut >= 0 && scrut < db.nodes.len else { return false; }
+    var arm = db.nodes[scrut].next;
+    var count: i32 = 0;
+    for step in db.nodes.len {
+        guard arm >= 0 && arm < db.nodes.len else { break; }
+        count = inc_i32(count);
+        var rest = trim_ascii_ws(text_of(db, db.nodes[arm].span));
+        if rest != "_" {
+            for pstep in inc_i64(rest.len) {
+                let part, tail, has_comma = split_match_pat(rest);
+                let p = strip_ns_prefix(part);
+                let vname = if slice_find(p, ".") >= 0 {
+                    let _, after_dot, _ = split_at_str(p, ".");
+                    trim_ascii_ws(after_dot)
+                } else {
+                    p
+                };
+                if vname != "_" && !enum_has_variant(db, scrut_sym, vname) {
+                    return false;
+                }
+                if !has_comma { break; }
+                rest = tail;
+            }
+        }
+        arm = db.nodes[arm].next;
+    }
+    return count > 0;
+}
+
+fn write_lean_match_pat_list(
+    db:        const CompilerDb&,
+    scrut_sym: i32,
+    pat_raw:   const u8[:],
+    out:       u8[>..]&,
+) {
+    var rest = trim_ascii_ws(pat_raw);
+    if rest == "_" {
+        out.append("_");
+        return;
+    }
+    var first = true;
+    for pstep in inc_i64(rest.len) {
+        let part, tail, has_comma = split_match_pat(rest);
+        let p = trim_ascii_ws(part);
+        if p.len > 0 {
+            if !first { out.append(" | "); }
+            write_one_match_pat(db, scrut_sym, p, out);
+            first = false;
+        }
+        if !has_comma { break; }
+        rest = tail;
+    }
+}
+
 recursive fn write_match_expr_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -361,6 +429,31 @@ recursive fn write_match_expr_inline(
     let scrut = db.nodes[node_id].first;
     guard scrut >= 0 && scrut < db.nodes.len else { out.append("0"); return; }
     let scrut_sym = if db.nodes[scrut].ty_kind == TyKind.Enum { db.nodes[scrut].ty_sym } else { -1 };
+    var arm_count: i32 = 0;
+    var ac = db.nodes[scrut].next;
+    for step in db.nodes.len {
+        guard ac >= 0 && ac < db.nodes.len else { break; }
+        arm_count = inc_i32(arm_count);
+        ac = db.nodes[ac].next;
+    }
+    if is_pure_enum_match(db, node_id, scrut_sym) {
+        out.append("(match ");
+        write_inline_expr(db, st, scrut, out, true);
+        out.append(" with");
+        var arm = db.nodes[scrut].next;
+        for idx in arm_count {
+            guard arm >= 0 && arm < db.nodes.len else { break; }
+            let pat_raw = text_of(db, db.nodes[arm].span);
+            let body = db.nodes[arm].first;
+            out.append("\n  | ");
+            write_lean_match_pat_list(db, scrut_sym, pat_raw, out);
+            out.append(" => ");
+            write_inline_expr(db, st, body, out, false);
+            arm = db.nodes[arm].next;
+        }
+        out.append(")");
+        return;
+    }
     let simple = db.nodes[scrut].kind == AstKind.Ident;
     var sbuf: u8[..256] = [];
     if simple {
@@ -379,12 +472,36 @@ recursive fn write_match_expr_inline(
     } else {
         copy_bounded_str(sbuf, "_m");
     }
-    var arm_count: i32 = 0;
-    var ac = db.nodes[scrut].next;
-    for step in db.nodes.len {
-        guard ac >= 0 && ac < db.nodes.len else { break; }
-        arm_count = inc_i32(arm_count);
-        ac = db.nodes[ac].next;
+    if arm_count > 16 {
+        out.append("(Id.run do\n");
+        if !simple {
+            out.append("  let _m := ");
+            write_inline_expr(db, st, scrut, out, false);
+            out.append("\n");
+        }
+        var arm = db.nodes[scrut].next;
+        var emitted_ret = false;
+        for idx in arm_count {
+            guard arm >= 0 && arm < db.nodes.len else { break; }
+            let pat_raw = text_of(db, db.nodes[arm].span);
+            let body = db.nodes[arm].first;
+            if is_pat_wildcard(pat_raw) || inc_i32(idx) == arm_count {
+                out.append("  return ");
+                write_inline_expr(db, st, body, out, false);
+                out.append("\n");
+                emitted_ret = true;
+                break;
+            }
+            out.append("  if ");
+            write_match_pat_cond(db, scrut_sym, sbuf[..], pat_raw, out);
+            out.append(" then return ");
+            write_inline_expr(db, st, body, out, false);
+            out.append("\n");
+            arm = db.nodes[arm].next;
+        }
+        if !emitted_ret { out.append("  return default\n"); }
+        out.append(")");
+        return;
     }
     out.append("(");
     if !simple {

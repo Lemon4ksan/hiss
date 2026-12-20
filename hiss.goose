@@ -19,7 +19,7 @@ import emit.lean_fmt;
 import emit.lean_ctrl;
 import emit.lean;
 
-const VERSION: const u8[:] = "0.2.1"; // x-release-please-version
+const VERSION: const u8[:] = "0.3.0"; // x-release-please-version
 
 // Returns the current semantic version string of hiss.
 fn version() -> const u8[:] {
@@ -27,11 +27,12 @@ fn version() -> const u8[:] {
 }
 
 struct EmitOptions {
-    ns:             u8[..128] = [],
-    fn_filter:      u8[..512] = [],
-    root_dir:       u8[..512] = [],
-    debug_mode:     bool      = false,
-    follow_imports: bool      = false,
+    ns:             u8[..128]  = [],
+    fn_filter:      u8[..4096] = [],
+    root_dir:       u8[..512]  = [],
+    debug_mode:     bool       = false,
+    follow_imports: bool       = false,
+    bounded_loops:  bool       = false,
 }
 
 fn default_emit_options() -> EmitOptions {
@@ -48,6 +49,7 @@ fn run_pipeline_on_db(
     var cfg = default_config();
     cfg.debug_mode = opts.debug_mode;
     cfg.follow_imports = opts.follow_imports;
+    cfg.bounded_loops = opts.bounded_loops;
     build_hir(cdb, cfg);
     type_check_all_functions(cdb);
 
@@ -59,14 +61,15 @@ fn run_pipeline_on_db(
     var sym_to_plan: i32[>..]    = [];
     var node_abort:  u8[>..]     = [];
     var st = AnalysisState {
-        plans:       plans,
-        callees:     callees,
-        topo:        topo,
-        used_types:  used_types,
-        used_consts: used_consts,
-        sym_to_plan: sym_to_plan,
-        node_abort:  node_abort,
-        debug_mode:  opts.debug_mode,
+        plans:         plans,
+        callees:       callees,
+        topo:          topo,
+        used_types:    used_types,
+        used_consts:   used_consts,
+        sym_to_plan:   sym_to_plan,
+        node_abort:    node_abort,
+        debug_mode:    opts.debug_mode,
+        bounded_loops: opts.bounded_loops,
     };
     analyze_functions(cdb, st, opts.fn_filter[..]);
     return emit_lean_module(cdb, st, VERSION, norm_path, opts.ns[..], out, diags);
@@ -141,7 +144,11 @@ fn load_file_into_db(
     }
     let fid = load_and_parse_file(cdb, root_buf[..], norm_path[..], true);
     guard fid >= 0 else { return false; }
-    visit_file_imports(cdb, cfg, root_buf[..], fid);
+    preload_target_pkg_aggregators(cdb, root_buf[..], norm_path[..]);
+    let initial_count = cdb.files.len;
+    for i in initial_count {
+        visit_file_imports(cdb, cfg, root_buf[..], i as i32);
+    }
     return true;
 }
 
@@ -226,6 +233,7 @@ fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&
     var cfg = default_config();
     cfg.debug_mode = opts.debug_mode;
     cfg.follow_imports = opts.follow_imports;
+    cfg.bounded_loops = opts.bounded_loops;
     build_hir(cdb, cfg);
     type_check_all_functions(cdb);
 
@@ -237,14 +245,15 @@ fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&
     var sym_to_plan: i32[>..]    = [];
     var node_abort:  u8[>..]     = [];
     var st = AnalysisState {
-        plans:       plans,
-        callees:     callees,
-        topo:        topo,
-        used_types:  used_types,
-        used_consts: used_consts,
-        sym_to_plan: sym_to_plan,
-        node_abort:  node_abort,
-        debug_mode:  opts.debug_mode,
+        plans:         plans,
+        callees:       callees,
+        topo:          topo,
+        used_types:    used_types,
+        used_consts:   used_consts,
+        sym_to_plan:   sym_to_plan,
+        node_abort:    node_abort,
+        debug_mode:    opts.debug_mode,
+        bounded_loops: opts.bounded_loops,
     };
     analyze_functions(cdb, st, opts.fn_filter[..]);
 

@@ -70,7 +70,7 @@ fn parse_slice_or_buf_ty(db: const CompilerDb&, t: const u8[:], is_const: bool, 
     if t == "u8[:]" {
         return TypeDesc { kind: TyKind.ByteSlice, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, .. };
     }
-    if t == "u8[>..]" {
+    if t == "u8[>..]" || is_bounded_byte_vec_ty(t) {
         return TypeDesc { kind: TyKind.ByteBuf, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, .. };
     }
     if slice_ends_with(t, "[:]") && t.len > 3 {
@@ -247,6 +247,9 @@ fn record_node_ty(db: CompilerDb&, node_id: i32, td: TypeDesc) -> TypeDesc {
 
 fn infer_ident_ty(db: CompilerDb&, ctx: const TypeCtx&, node_id: i32) -> TypeDesc {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    if name.len >= 2 && name[0] == '"' {
+        return record_node_ty(db, node_id, TypeDesc { kind: TyKind.ByteSlice, is_const: true, .. });
+    }
     let lidx = find_local(db, ctx, name);
     if lidx >= 0 {
         return record_node_ty(db, node_id, ctx.locals[lidx].ty);
@@ -372,7 +375,7 @@ fn infer_call_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeD
         infer_expr(db, ctx, db.nodes[node_id].first, prim_ty(TyKind.Bool));
         return record_node_ty(db, node_id, prim_ty(TyKind.Void));
     }
-    if db.nodes[node_id].kind == AstKind.UfcsCallExpr && (name == "push" || name == "append") {
+    if db.nodes[node_id].kind == AstKind.UfcsCallExpr && (name == "push" || name == "append" || name == "pop" || name == "clear") {
         let recv = db.nodes[node_id].first;
         let arg0 = if recv >= 0 { db.nodes[recv].next } else { -1 };
         let rt = infer_expr(db, ctx, recv, unknown_ty());
@@ -380,7 +383,7 @@ fn infer_call_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeD
             if name == "push" {
                 let at = infer_expr(db, ctx, arg0, prim_ty(TyKind.U8));
                 if is_int_or_lit(at.kind) { mark_coercion(db, arg0, TyKind.U8); }
-            } else {
+            } else if name == "append" {
                 infer_expr(db, ctx, arg0, unknown_ty());
             }
             return record_node_ty(db, node_id, prim_ty(TyKind.Void));
@@ -613,6 +616,11 @@ fn type_let_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     let has_ann = trim_ascii_ws(text_of(db, ty_span)).len > 0;
     let ann_ty = if has_ann { parse_type_desc(db, text_of(db, ty_span)) } else { unknown_ty() };
     let rt = infer_expr(db, ctx, rhs_id, ann_ty);
+    if has_ann && ann_ty.kind == TyKind.ByteBuf && rhs_id >= 0 && db.nodes[rhs_id].kind == AstKind.Ident {
+        if trim_ascii_ws(text_of(db, db.nodes[rhs_id].span)) == "[]" {
+            db.nodes[rhs_id].ty_kind = TyKind.ByteBuf;
+        }
+    }
     if has_ann && is_int_ty(ann_ty.kind) && is_int_or_lit(rt.kind) {
         mark_coercion(db, rhs_id, ann_ty.kind);
     }

@@ -78,6 +78,12 @@ namespace Hiss.Tests
 #guard Hiss.popcount (0x12345 : UInt64) == (7 : Int64)
 #guard Hiss.popcount (0xFFFFFFFFFFFFFFFF : UInt64) == (64 : Int64)
 
+#guard Hiss.pop (#[10, 20, 30] : Array UInt8) == .ok (#[10, 20] : Array UInt8)
+#guard Hiss.pop (#[] : Array UInt8) == .error .outOfBounds
+#guard Hiss.clzAux 1 64 0 == 63
+#guard Hiss.ctzAux 16 64 0 == 4
+#guard Hiss.popcountAux 0x12345 64 0 == 7
+
 -- Assert
 #guard Hiss.assert true == .ok ()
 #guard Hiss.assert false == .error .assertFailed

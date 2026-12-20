@@ -8,15 +8,16 @@ import os;
 import hiss from "..";
 
 struct CliArgs {
-    cmd:            u8[..16]  = [],
-    in_path:        u8[..512] = [],
-    out_path:       u8[..512] = [],
-    ns:             u8[..128] = [],
-    fn_filter:      u8[..512] = [],
-    root_dir:       u8[..512] = [],
-    debug_mode:     bool      = false,
-    follow_imports: bool      = false,
-    strict:         bool      = false,
+    cmd:            u8[..16]   = [],
+    in_path:        u8[..512]  = [],
+    out_path:       u8[..512]  = [],
+    ns:             u8[..128]  = [],
+    fn_filter:      u8[..4096] = [],
+    root_dir:       u8[..512]  = [],
+    debug_mode:     bool       = false,
+    follow_imports: bool       = false,
+    bounded_loops:  bool       = false,
+    strict:         bool       = false,
 }
 
 fn set_str<B>(dst: B&, src: const u8[:]) -> bool {
@@ -34,7 +35,7 @@ fn set_str<B>(dst: B&, src: const u8[:]) -> bool {
 fn print_usage() {
     print("Usage:\n");
     print("  hiss lean <file.goose> [-o out.lean] [--namespace N] [--fn glob,...]\n");
-    print("            [--mode release|debug] [--follow-imports] [--root dir] [--strict]\n");
+    print("            [--mode release|debug] [--follow-imports] [--root dir] [--bounded-loops] [--strict]\n");
     print("  hiss check <file.goose> [--fn glob,...] [--mode release|debug]\n");
     print("             [--follow-imports] [--root dir]\n");
     print("  hiss --version | hiss version\n");
@@ -81,6 +82,7 @@ fn parse_cli(out: CliArgs&) -> bool, bool {
         if took { i = i + 2; continue; }
         if a == "--strict" { out.strict = true; i = i + 1; continue; }
         if a == "--follow-imports" { out.follow_imports = true; i = i + 1; continue; }
+        if a == "--bounded-loops" { out.bounded_loops = true; i = i + 1; continue; }
         if a.len > 0 && a[0] == '-' { return false, false; }
         if out.in_path.len == 0 {
             guard set_str(out.in_path, a) else { return false, false; }
@@ -99,6 +101,7 @@ fn make_opts(args: const CliArgs&) -> hiss::EmitOptions {
     let _ = set_str(opts.root_dir, args.root_dir[..]);
     opts.debug_mode = args.debug_mode;
     opts.follow_imports = args.follow_imports;
+    opts.bounded_loops = args.bounded_loops;
     return opts;
 }
 

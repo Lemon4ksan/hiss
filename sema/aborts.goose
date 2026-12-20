@@ -42,6 +42,7 @@ struct AnalysisState {
     sym_to_plan:    i32[>..]&,
     node_abort:     u8[>..]&,
     debug_mode:     bool = false,
+    bounded_loops:  bool = false,
     record_callees: bool = true,
 }
 
@@ -119,7 +120,9 @@ fn is_supported_param_ty(db: const CompilerDb&, td: TypeDesc) -> bool {
         return td.is_const && !td.is_ref && is_supported_slice_elem(db, td, 0);
     }
     if td.is_ref {
-        if td.is_const { return false; }
+        if td.is_const {
+            return td.kind == TyKind.Struct && td.sym_id >= 0 && struct_is_supported(db, td.sym_id, 0);
+        }
         if is_scalar_ty_kind(td.kind) { return true; }
         return td.kind == TyKind.Struct && td.sym_id >= 0 && struct_is_supported(db, td.sym_id, 0);
     }
@@ -421,10 +424,19 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         st.plans[plan_idx].may_abort = true;
         return;
     }
-    if db.nodes[node_id].kind == AstKind.UfcsCallExpr && (name == "push" || name == "append") {
+    if db.nodes[node_id].kind == AstKind.UfcsCallExpr && (name == "push" || name == "append" || name == "pop" || name == "clear") {
         let recv = db.nodes[node_id].first;
         if recv >= 0 && db.nodes[recv].ty_kind == TyKind.ByteBuf {
-            return;
+            if name == "pop" || name == "clear" {
+                let p = db.nodes[node_id].parent;
+                let ok_stmt = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.Block && db.nodes[recv].next < 0;
+                if ok_stmt {
+                    if name == "pop" { st.plans[plan_idx].may_abort = true; }
+                    return;
+                }
+            } else {
+                return;
+            }
         }
     }
     let callee_idx = find_plan_by_node(db, st, node_id);
@@ -696,8 +708,24 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     }
     if k == AstKind.Ident {
         let txt = trim_ascii_ws(text_of(db, sp));
-        if txt.len > 0 && txt[0] == '"' { mark_skip(plan, "string literal", sp); return false; }
+        if txt.len > 0 && txt[0] == '"' {
+            let p = db.nodes[node_id].parent;
+            let ok_cmp = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.BinaryExpr
+                && (db.nodes[p].op_tok == TOK_EQ || db.nodes[p].op_tok == TOK_NE);
+            if !ok_cmp {
+                mark_skip(plan, "string literal", sp);
+                return false;
+            }
+            return true;
+        }
         let sym = find_symbol(db, txt);
+        if sym < 0 && slice_find(txt, "::") >= 0 {
+            let dot = slice_find(txt, ".");
+            if dot < 0 {
+                mark_skip(plan, "unresolved qualified symbol", sp);
+                return false;
+            }
+        }
         if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym {
             let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span));
             if !is_scalar_ty_kind(td.kind) && td.kind != TyKind.Void {
@@ -794,7 +822,7 @@ fn fn_matches_filter(name: const u8[:], filter_csv: const u8[:]) -> bool {
     let f = trim_ascii_ws(filter_csv);
     if f.len == 0 || f == "*" { return true; }
     var rest = f;
-    for step in 32 {
+    for step in inc_i64(f.len) {
         let pat, tail, has_comma = split_at_str(rest, ",");
         let p = trim_ascii_ws(pat);
         if p.len > 0 && glob_match(p, name) { return true; }
@@ -909,6 +937,9 @@ recursive fn compute_node_abort(db: const CompilerDb&, st: AnalysisState&, node_
         let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
         if name == "assert" && k == AstKind.CallExpr {
             aborts = true;
+        } else if name == "pop" && k == AstKind.UfcsCallExpr {
+            let recv = db.nodes[node_id].first;
+            if recv >= 0 && db.nodes[recv].ty_kind == TyKind.ByteBuf { aborts = true; }
         } else {
             let idx = find_plan_by_node(db, st, node_id);
             if idx >= 0 && idx < st.plans.len && st.plans[idx].may_abort { aborts = true; }
