@@ -37,7 +37,7 @@ Lean 4 runtime library (`lean/Hiss`).
 | `lean/HissTests/` | Golden generated fixture modules (`Gen/`) and handwritten proofs (`Props.lean`) |
 | `lean/HissAnserProofs/` | Generated `anser` core models (`Gen/`, 6 modules / 34 functions) and Lean 4 proofs (`*Props.lean`) |
 | `tools/lean_gen.py` | Regenerates and verifies golden files under `lean/HissTests/Gen/` |
-| `tools/verify_anser.py` | Regenerates and verifies `lean/HissAnserProofs/Gen/` against an `anser` checkout (skips cleanly if absent) |
+| `tools/verify_anser.py` | Regenerates and verifies `lean/HissAnserProofs/Gen/` against an `anser` checkout (fails if absent unless `--allow-missing-anser` is passed) |
 
 ## Acyclic import order
 
