@@ -511,7 +511,12 @@ recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
         let inner_e = dec_i32(e);
         let inner = if inner_s < inner_e { span_of_range(db, inner_s, inner_e) } else { Span { .. } };
         let id = new_node(db, AstKind.ArrayLit, inner);
-        if array_lit_has_expr_elems(db, inner_s, inner_e) {
+        let semi = find_top_level_tok(db, inner_s, inner_e, TOK_SEMI);
+        if semi > inner_s && inc_i32(semi) < inner_e {
+            db.nodes[id].flags = ARRAY_LIT_FLAG_REPEAT;
+            append_child(db, id, parse_expr(db, inner_s, semi));
+            append_child(db, id, parse_expr(db, inc_i32(semi), inner_e));
+        } else if array_lit_has_expr_elems(db, inner_s, inner_e) {
             var cur = inner_s;
             let bound = sub_i32(inner_e, inner_s);
             for step in bound {

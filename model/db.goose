@@ -239,6 +239,7 @@ const SLICE_FLAG_HAS_LO:   u8 = 1;
 const SLICE_FLAG_HAS_HI:   u8 = 2;
 const SLICE_FLAG_COLON:    u8 = 4;
 const STRUCT_LIT_HAS_REST: u8 = 1;
+const ARRAY_LIT_FLAG_REPEAT: u8 = 1;
 const MATCH_FLAG_EXPR:     u8 = 1;
 const SYM_FLAG_CONST_REF:  u8 = 1;
 const SYM_FLAG_MUT_REF:    u8 = 2;

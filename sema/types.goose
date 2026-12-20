@@ -633,14 +633,24 @@ recursive fn infer_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: 
             } else {
                 unknown_ty()
             };
-            var cur = db.nodes[node_id].first;
-            for step in db.nodes.len {
-                guard cur >= 0 && cur < db.nodes.len else { break; }
-                let ct = infer_expr(db, ctx, cur, elem_td);
-                if is_int_ty(elem_td.kind) && is_int_or_lit(ct.kind) {
-                    mark_coercion(db, cur, elem_td.kind);
+            if (db.nodes[node_id].flags & ARRAY_LIT_FLAG_REPEAT) != 0 {
+                let val_n = db.nodes[node_id].first;
+                let cnt_n = if val_n >= 0 { db.nodes[val_n].next } else { -1 };
+                let vt = infer_expr(db, ctx, val_n, elem_td);
+                if is_int_ty(elem_td.kind) && is_int_or_lit(vt.kind) {
+                    mark_coercion(db, val_n, elem_td.kind);
                 }
-                cur = db.nodes[cur].next;
+                infer_expr(db, ctx, cnt_n, unknown_ty());
+            } else {
+                var cur = db.nodes[node_id].first;
+                for step in db.nodes.len {
+                    guard cur >= 0 && cur < db.nodes.len else { break; }
+                    let ct = infer_expr(db, ctx, cur, elem_td);
+                    if is_int_ty(elem_td.kind) && is_int_or_lit(ct.kind) {
+                        mark_coercion(db, cur, elem_td.kind);
+                    }
+                    cur = db.nodes[cur].next;
+                }
             }
         }
         return record_node_ty(db, node_id, expected);

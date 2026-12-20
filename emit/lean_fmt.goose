@@ -342,21 +342,6 @@ fn write_lean_array_lit(raw: const u8[:], out: u8[>..]&) {
         out.append("#[]");
         return;
     }
-    let val_p, cnt_p, has_semi = split_at_str(t, ";");
-    if has_semi {
-        let vp = trim_ascii_ws(val_p);
-        let cp = trim_ascii_ws(cnt_p);
-        out.append("(Array.replicate ");
-        write_lean_int_lit(out, cp);
-        out.append(" (");
-        if slice_find(vp, "{") >= 0 {
-            out.append("default");
-        } else {
-            write_lean_array_elem(vp, out);
-        }
-        out.append("))");
-        return;
-    }
     var rest = t;
     var in_chunk: i32 = 0;
     out.append("#[");

@@ -71,6 +71,7 @@
 // CHECK: kw_matches_ok
 // CHECK: defer_block_ok
 // CHECK: minmax_generic_ok
+// CHECK: repeat_struct_field_ok
 
 import std;
 import hiss from "../..";
@@ -524,6 +525,12 @@ fn main() {
         "fn clamp_rev(period: i64, slen: i64) -> i64 { return max<i64>(0, min(period, slen)); }",
         "Hiss.max 0 (Hiss.min period slen)",
         "minmax_generic_ok",
+        rel,
+    );
+    check_emit(
+        "struct Entry { x: u16 = 0, } struct Tbl { es: Entry[4] = [Entry { x: 7, .. }; 4], } fn mk() -> Tbl { return Tbl { .. }; }",
+        "(Array.replicate 4 (({ x := 7 } : Entry)))",
+        "repeat_struct_field_ok",
         rel,
     );
 }
