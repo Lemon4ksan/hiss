@@ -288,7 +288,10 @@ fn write_let_stmt(
         write_lean_type(ann, out);
     } else if db.nodes[node_id].ty_kind == TyKind.I64 && rhs >= 0 && db.nodes[rhs].kind == AstKind.IntLit {
         out.append(" : Int64");
-    } else if db.nodes[node_id].ty_kind == TyKind.Bool && slice_find(lhs_raw, ",") < 0 {
+    } else if db.nodes[node_id].ty_kind == TyKind.Bool && slice_find(lhs_raw, ",") < 0
+        && rhs >= 0 && db.nodes[rhs].kind == AstKind.BinaryExpr
+        && (db.nodes[rhs].op_tok == TOK_LT || db.nodes[rhs].op_tok == TOK_LE
+            || db.nodes[rhs].op_tok == TOK_GT || db.nodes[rhs].op_tok == TOK_GE) {
         out.append(" : Bool");
     }
     out.append(" := ");

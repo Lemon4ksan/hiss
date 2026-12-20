@@ -225,30 +225,30 @@ enum CastMode {
     TruncateAsBang,
 }
 
-const FN_FLAG_RECURSIVE:   u8 = 1;
-const FN_FLAG_GENERIC:     u8 = 2;
-const FN_FLAG_EXTERN:      u8 = 4;
-const FN_FLAG_GEN_BUF:     u8 = 8;
-const RET_FLAG_FROM:       u8 = 1;
-const FOR_FLAG_RANGE:      u8 = 1;
-const FOR_FLAG_ELEM:       u8 = 2;
-const FOR_FLAG_TWO_ARG:    u8 = 4;
-const FOR_FLAG_CONST:      u8 = 8;
-const FOR_FLAG_ELEM_IDX:   u8 = 16;
-const SLICE_FLAG_HAS_LO:   u8 = 1;
-const SLICE_FLAG_HAS_HI:   u8 = 2;
-const SLICE_FLAG_COLON:    u8 = 4;
-const STRUCT_LIT_HAS_REST: u8 = 1;
+const FN_FLAG_RECURSIVE:     u8 = 1;
+const FN_FLAG_GENERIC:       u8 = 2;
+const FN_FLAG_EXTERN:        u8 = 4;
+const FN_FLAG_GEN_BUF:       u8 = 8;
+const RET_FLAG_FROM:         u8 = 1;
+const FOR_FLAG_RANGE:        u8 = 1;
+const FOR_FLAG_ELEM:         u8 = 2;
+const FOR_FLAG_TWO_ARG:      u8 = 4;
+const FOR_FLAG_CONST:        u8 = 8;
+const FOR_FLAG_ELEM_IDX:     u8 = 16;
+const SLICE_FLAG_HAS_LO:     u8 = 1;
+const SLICE_FLAG_HAS_HI:     u8 = 2;
+const SLICE_FLAG_COLON:      u8 = 4;
+const STRUCT_LIT_HAS_REST:   u8 = 1;
 const ARRAY_LIT_FLAG_REPEAT: u8 = 1;
-const MATCH_FLAG_EXPR:     u8 = 1;
-const SYM_FLAG_CONST_REF:  u8 = 1;
-const SYM_FLAG_MUT_REF:    u8 = 2;
-const SYM_FLAG_IS_VAR:     u8 = 4;
-const ASSIGN_FLAG_FIELD:   u8 = 1;
-const ASSIGN_FLAG_INDEX:   u8 = 2;
-const ASSIGN_FLAG_IMMUT:   u8 = 4;
-const IDENT_FLAG_IMMUT:    u8 = 1;
-const IDENT_FLAG_BUF:      u8 = 2;
+const MATCH_FLAG_EXPR:       u8 = 1;
+const SYM_FLAG_CONST_REF:    u8 = 1;
+const SYM_FLAG_MUT_REF:      u8 = 2;
+const SYM_FLAG_IS_VAR:       u8 = 4;
+const ASSIGN_FLAG_FIELD:     u8 = 1;
+const ASSIGN_FLAG_INDEX:     u8 = 2;
+const ASSIGN_FLAG_IMMUT:     u8 = 4;
+const IDENT_FLAG_IMMUT:      u8 = 1;
+const IDENT_FLAG_BUF:        u8 = 2;
 
 struct AstNode {
     kind:      AstKind  = AstKind.Ident,
@@ -553,7 +553,8 @@ fn find_symbol(db: CompilerDb&, name: const u8[:]) -> i32 {
 
 fn resolve_ns_alias(db: const CompilerDb&, file_id: i32, name: const u8[:], out: u8[..256]&) -> bool {
     let sep = slice_find(name, "::");
-    guard sep > 0 && add_i64(sep, 2) <= name.len && file_id >= 0 && file_id < db.files.len else { return false; }
+    guard sep > 0 && add_i64(sep, 2) <= name.len
+        && file_id >= 0 && file_id < db.files.len else { return false; }
     let mod_id = db.files[file_id].root_node;
     guard mod_id >= 0 && mod_id < db.nodes.len else { return false; }
     let prefix = trim_ascii_ws(name[..sep]);
