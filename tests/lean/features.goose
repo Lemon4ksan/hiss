@@ -47,6 +47,11 @@
 // CHECK: ret_byte_slice_tail_ok
 // CHECK: const_struct_ref_ok
 // CHECK: bounded_while_ok
+// CHECK: kw_prefix_meta_ok
+// CHECK: from_ident_binop_ok
+// CHECK: for_ref_binder_ok
+// CHECK: var_mut_ref_rebind_ok
+// CHECK: lit_match_native_ok
 
 import std;
 import hiss from "../..";
@@ -357,5 +362,35 @@ fn main() {
         "in [0 : Hiss.rangeCount (i) (n)] do",
         "bounded_while_ok",
         bld,
+    );
+    check_emit(
+        "fn kws(prefix: const u8[:]) -> u8 { var meta: u8 = 0; if prefix.len > 0 { meta = 1; } return meta; }",
+        "let mut «meta» : UInt8 := 0",
+        "kw_prefix_meta_ok",
+        rel,
+    );
+    check_emit(
+        "fn clamp_from(from: i64, n: i64) -> i64 { return if from < 0 { 0 } else if from > n { n } else { from }; }",
+        "if «from» < 0 then 0",
+        "from_ident_binop_ok",
+        rel,
+    );
+    check_emit(
+        "struct S { x: u32 = 0, } fn sum_s(xs: const S[:]) -> u32 { var s: u32 = 0; for &it, i in xs { if i >= 0 { s += it.x; } } for &it in xs { s += it.x; } return s; }",
+        "let it : S := _h0.1",
+        "for_ref_binder_ok",
+        rel,
+    );
+    check_emit(
+        "fn step(c: i64&) -> u64 { c += 1; return 7; } fn run(c: i64&) -> u64 { var x = step(c); if x > 0 { x = step(c); } return x; }",
+        "let mut x := _h",
+        "var_mut_ref_rebind_ok",
+        rel,
+    );
+    check_emit(
+        "fn tbl(x: u32) -> u32 { return match x { 1 => 10, 2 => 20, 3 => 30, 4 => 40, 5 => 50, 6 => 60, 7 => 70, 8 => 80, 9 => 90, 10 => 100, 11 => 110, 12 => 120, 13 => 130, 14 => 140, 15 => 150, 16 => 160, 17 => 170, _ => 0, }; }",
+        "(match x with\n  | 1 => 10",
+        "lit_match_native_ok",
+        rel,
     );
 }

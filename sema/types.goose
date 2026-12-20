@@ -762,7 +762,9 @@ recursive fn type_for_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     let braw, iraw, has_comma = split_at_str(var_name, ",");
     if has_comma && (db.nodes[node_id].flags & FOR_FLAG_ELEM) != 0 && slice_find(iraw, ",") < 0 {
         db.nodes[node_id].flags = db.nodes[node_id].flags | FOR_FLAG_ELEM_IDX;
-        let bsp = put_text(db, trim_ascii_ws(braw));
+        var bclean = trim_ascii_ws(braw);
+        if bclean.len > 1 && bclean[0] == '&' { bclean = trim_ascii_ws(bclean[1..]); }
+        let bsp = put_text(db, bclean);
         let isp = put_text(db, trim_ascii_ws(iraw));
         db.nodes[node_id].ty_kind = v_ty.kind;
         db.nodes[node_id].ty_sym = v_ty.sym_id;
@@ -773,13 +775,9 @@ recursive fn type_for_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
         if has_col {
             v_ty = parse_type_desc(db, vtype);
         }
-        let vsp = Span {
-            file_id: db.nodes[node_id].span.file_id,
-            at:      db.nodes[node_id].span.at,
-            len:     trim_ascii_ws(vname).len as i32,
-            line:    db.nodes[node_id].span.line,
-            col:     db.nodes[node_id].span.col,
-        };
+        var vclean = trim_ascii_ws(vname);
+        if vclean.len > 1 && vclean[0] == '&' { vclean = trim_ascii_ws(vclean[1..]); }
+        let vsp = put_text(db, vclean);
         db.nodes[node_id].ty_kind = v_ty.kind;
         db.nodes[node_id].ty_sym = v_ty.sym_id;
         push_local(ctx, vsp, v_ty, false);

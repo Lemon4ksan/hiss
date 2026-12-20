@@ -94,6 +94,7 @@ fn write_mut_ref_rebind_call(
     is_let:  bool,
     depth:   i32,
     out:     u8[>..]&,
+    is_mut:  bool = false,
 ) -> bool {
     let rhs = node_id;
     guard rhs >= 0 && (db.nodes[rhs].kind == AstKind.CallExpr || db.nodes[rhs].kind == AstKind.UfcsCallExpr) else {
@@ -135,7 +136,7 @@ fn write_mut_ref_rebind_call(
             for step in 16 {
                 let part, tail, has_comma = split_at_str(rest, ",");
                 if !first { out.append(", "); }
-                if is_let {
+                if is_let && !is_mut {
                     write_lean_ident(out, part);
                 } else {
                     var tb: u8[..64] = [];
@@ -171,6 +172,7 @@ fn write_mut_ref_rebind_call(
     for i in ret_tmps.len {
         if ret_tgts[i][..] == "_" { continue; }
         write_indent(out, depth);
+        if is_let && is_mut { out.append("let mut "); }
         write_lean_ident(out, ret_tgts[i][..]);
         out.append(" := ");
         out.append(ret_tmps[i][..]);
@@ -196,7 +198,7 @@ fn write_let_stmt(
 ) {
     let rhs = db.nodes[node_id].first;
     let lhs_raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
-    if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out) { return; }
+    if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out, db.nodes[node_id].op_tok == TOK_VAR) { return; }
     var rv: u8[>..] = [];
     emit_cond_val(db, st, ec, rhs, depth, out, rv);
     write_indent(out, depth);
@@ -487,7 +489,8 @@ fn write_for_stmt(
     let flags = db.nodes[node_id].flags;
     let vraw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let vname, _, _ = split_at_str(vraw, ":");
-    let vn = trim_ascii_ws(vname);
+    let vn_raw = trim_ascii_ws(vname);
+    let vn = if vn_raw.len > 1 && vn_raw[0] == '&' { trim_ascii_ws(vn_raw[1..]) } else { vn_raw };
     if (flags & FOR_FLAG_ELEM) != 0 {
         let iter_n = db.nodes[node_id].first;
         let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
@@ -496,7 +499,8 @@ fn write_for_stmt(
             emit_cond_val(db, st, ec, iter_n, depth, out, iv);
             if (flags & FOR_FLAG_ELEM_IDX) != 0 {
                 let braw, iraw, _ = split_at_str(vraw, ",");
-                let bn = trim_ascii_ws(braw);
+                let bn_raw = trim_ascii_ws(braw);
+                let bn = if bn_raw.len > 1 && bn_raw[0] == '&' { trim_ascii_ws(bn_raw[1..]) } else { bn_raw };
                 let iname = trim_ascii_ws(iraw);
                 var pn: u8[..64] = [];
                 write_tmp_name(ec, pn);
@@ -772,7 +776,7 @@ recursive fn write_match_stmt(
         out.append(sv[..]);
         out.append("\n");
     }
-    if arm_count > 16 && is_pure_enum_match(db, node_id, scrut_sym) {
+    if arm_count > 16 && (is_pure_enum_match(db, node_id, scrut_sym) || is_pure_literal_match(db, node_id, true)) {
         write_indent(out, depth);
         out.append("match ");
         out.append(stmp[..]);

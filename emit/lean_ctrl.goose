@@ -395,6 +395,37 @@ fn is_pure_enum_match(db: const CompilerDb&, match_id: i32, scrut_sym: i32) -> b
     return count > 0;
 }
 
+fn is_pure_lit_pat_item(p: const u8[:]) -> bool {
+    guard p.len > 0 else { return false; }
+    if p == "_" { return true; }
+    if p[0] == '\'' { return true; }
+    return p[0] >= '0' && p[0] <= '9';
+}
+
+fn is_pure_literal_match(db: const CompilerDb&, match_id: i32, need_wildcard: bool) -> bool {
+    let scrut = db.nodes[match_id].first;
+    guard scrut >= 0 && scrut < db.nodes.len else { return false; }
+    var arm = db.nodes[scrut].next;
+    var count: i32 = 0;
+    var last_wild = false;
+    for step in db.nodes.len {
+        guard arm >= 0 && arm < db.nodes.len else { break; }
+        count = inc_i32(count);
+        var rest = trim_ascii_ws(text_of(db, db.nodes[arm].span));
+        last_wild = rest == "_";
+        if !last_wild {
+            for pstep in inc_i64(rest.len) {
+                let part, tail, has_comma = split_match_pat(rest);
+                if !is_pure_lit_pat_item(trim_ascii_ws(part)) { return false; }
+                if !has_comma { break; }
+                rest = tail;
+            }
+        }
+        arm = db.nodes[arm].next;
+    }
+    return count > 0 && (!need_wildcard || last_wild);
+}
+
 fn write_lean_match_pat_list(
     db:        const CompilerDb&,
     scrut_sym: i32,
@@ -436,7 +467,8 @@ recursive fn write_match_expr_inline(
         arm_count = inc_i32(arm_count);
         ac = db.nodes[ac].next;
     }
-    if is_pure_enum_match(db, node_id, scrut_sym) {
+    let pure_enum = is_pure_enum_match(db, node_id, scrut_sym);
+    if pure_enum || (arm_count > 16 && is_pure_literal_match(db, node_id, false)) {
         out.append("(match ");
         write_inline_expr(db, st, scrut, out, true);
         out.append(" with");
@@ -445,10 +477,16 @@ recursive fn write_match_expr_inline(
             guard arm >= 0 && arm < db.nodes.len else { break; }
             let pat_raw = text_of(db, db.nodes[arm].span);
             let body = db.nodes[arm].first;
+            let stop_wild = !pure_enum && (is_pat_wildcard(pat_raw) || inc_i32(idx) == arm_count);
             out.append("\n  | ");
-            write_lean_match_pat_list(db, scrut_sym, pat_raw, out);
+            if stop_wild {
+                out.append("_");
+            } else {
+                write_lean_match_pat_list(db, scrut_sym, pat_raw, out);
+            }
             out.append(" => ");
             write_inline_expr(db, st, body, out, false);
+            if stop_wild { break; }
             arm = db.nodes[arm].next;
         }
         out.append(")");

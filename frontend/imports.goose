@@ -364,6 +364,18 @@ fn base_name_of_path(path: const u8[:]) -> const u8[:] {
     return path[start..];
 }
 
+fn try_preload_named_mod(db: CompilerDb&, root_dir: const u8[:], name: const u8[:]) {
+    guard name.len > 0 && name != "." && name != ".." else { return; }
+    var rfile: u8[>..] = [];
+    rfile.append(name);
+    rfile.append(".goose");
+    var root_mod: u8[>..] = [];
+    join_path_2(root_dir, rfile[..], root_mod);
+    if file_exists(root_mod[..]) {
+        load_and_parse_file(db, root_dir, root_mod[..], false);
+    }
+}
+
 fn preload_target_pkg_aggregators(db: CompilerDb&, root_dir: const u8[:], t_disk: const u8[:]) {
     var norm_root: u8[>..] = [];
     norm_slashes(root_dir, norm_root);
@@ -387,20 +399,14 @@ fn preload_target_pkg_aggregators(db: CompilerDb&, root_dir: const u8[:], t_disk
         cur_dir.clear();
         cur_dir.append(pbuf[..]);
     }
-    var wing_root: u8[>..] = [];
-    join_path_2(root_dir, "wing.goose", wing_root);
-    if file_exists(wing_root[..]) {
-        load_and_parse_file(db, root_dir, wing_root[..], false);
-    }
-    let rbase = base_name_of_path(norm_root[..]);
-    if rbase.len > 0 && rbase != "." && rbase != ".." {
-        var rfile: u8[>..] = [];
-        rfile.append(rbase);
-        rfile.append(".goose");
-        var root_mod: u8[>..] = [];
-        join_path_2(root_dir, rfile[..], root_mod);
-        if file_exists(root_mod[..]) {
-            load_and_parse_file(db, root_dir, root_mod[..], false);
+    try_preload_named_mod(db, root_dir, "wing");
+    try_preload_named_mod(db, root_dir, base_name_of_path(norm_root[..]));
+    let file_count = db.files.len;
+    for fi in file_count {
+        if db.files[fi].is_target {
+            var ns_buf: u8[..128] = [];
+            copy_bounded_str(ns_buf, trim_ascii_ws(text_of(db, db.files[fi].ns_span)));
+            try_preload_named_mod(db, root_dir, ns_buf[..]);
         }
     }
 }

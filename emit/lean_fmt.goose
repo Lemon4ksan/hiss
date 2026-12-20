@@ -84,6 +84,7 @@ fn is_lean_kw_part2(s: const u8[:]) -> bool {
     if s == "private" || s == "protected" || s == "variable" || s == "universe" { return true; }
     if s == "example" || s == "abbrev" || s == "axiom" || s == "import" || s == "export" { return true; }
     if s == "rec" || s == "nomatch" || s == "opaque" || s == "partial" || s == "unsafe" || s == "mutual" { return true; }
+    if s == "prefix" || s == "meta" { return true; }
     return s == "Type" || s == "Prop" || s == "Sort" || s == "true" || s == "false";
 }
 

@@ -146,7 +146,7 @@ fn is_assign_tok(k: u8) -> bool {
 fn is_operand_end_tok(k: u8) -> bool {
     if k == TOK_IDENT || k == TOK_NUMBER || k == TOK_STRING || k == TOK_CHAR { return true; }
     if k == TOK_TRUE || k == TOK_FALSE || k == TOK_RPAREN { return true; }
-    return k == TOK_RBRACKET || k == TOK_RCURLY;
+    return k == TOK_RBRACKET || k == TOK_RCURLY || k == TOK_FROM;
 }
 
 fn bin_op_prec(k: u8) -> i32 {
@@ -683,7 +683,10 @@ fn parse_return_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -
     let semi_idx = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
     let id = new_node(db, AstKind.ReturnStmt, span_of_range(db, inc_i32(cur), semi_idx));
     let from_idx = find_top_level_tok(db, inc_i32(cur), semi_idx, TOK_FROM);
-    if from_idx >= inc_i32(cur) {
+    let is_ret_from = from_idx > inc_i32(cur) && add_i32(from_idx, 2) == semi_idx
+        && tok_kind(db, inc_i32(from_idx)) == TOK_IDENT
+        && is_operand_end_tok(tok_kind(db, dec_i32(from_idx)));
+    if is_ret_from {
         db.nodes[id].flags = RET_FLAG_FROM;
     } else if semi_idx > inc_i32(cur) {
         parse_arg_list(db, id, inc_i32(cur), semi_idx);
