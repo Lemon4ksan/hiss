@@ -29,6 +29,7 @@
 // CHECK: const_order_ok
 // CHECK: tilde_zero_ok
 // CHECK: multi_ret_mut_ok
+// CHECK: match_comma_char_ok
 
 import std;
 import hiss from "../..";
@@ -228,6 +229,12 @@ fn main() {
         "fn step(c: i64&) -> u64, bool { c += 1; return 7, true; } fn wrap(c: i64&) -> u64, bool { return step(c); }",
         "let (_h1, _h2, _h0) := step (c)",
         "multi_ret_mut_ok",
+        rel,
+    );
+    check_emit(
+        "fn is_p(cp: u8) -> bool { return match cp { '.', ',', '\\'', '\\\\', '!' => true, _ => false, }; }",
+        "(cp == 46) || (cp == 44) || (cp == 39) || (cp == 92) || (cp == 33)",
+        "match_comma_char_ok",
         rel,
     );
 }

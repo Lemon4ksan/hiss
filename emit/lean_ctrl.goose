@@ -94,7 +94,7 @@ fn write_match_pat_cond(
     var rest = trim_ascii_ws(pat_raw);
     var first = true;
     for step in inc_i64(rest.len) {
-        let part, tail, has_comma = split_at_str(rest, ",");
+        let part, tail, has_comma = split_match_pat(rest);
         let p = trim_ascii_ws(part);
         if p.len > 0 {
             if !first { out.append(" || "); }

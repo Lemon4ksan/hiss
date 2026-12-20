@@ -383,7 +383,7 @@ fn record_match_arm_consts(db: const CompilerDb&, st: AnalysisState&, sp: Span) 
     let raw = trim_ascii_ws(text_of(db, sp));
     var rest = raw;
     for step in inc_i64(raw.len) {
-        let part, tail, has_comma = split_at_str(rest, ",");
+        let part, tail, has_comma = split_match_pat(rest);
         record_ident_const(db, st, part);
         if !has_comma { break; }
         rest = tail;

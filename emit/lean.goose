@@ -598,7 +598,7 @@ fn is_exhaustive_enum_match(db: const CompilerDb&, match_id: i32, scrut_sym: i32
             guard arm >= 0 && arm < db.nodes.len else { break; }
             var rest = trim_ascii_ws(text_of(db, db.nodes[arm].span));
             for pstep in inc_i64(rest.len) {
-                let part, tail, has_comma = split_at_str(rest, ",");
+                let part, tail, has_comma = split_match_pat(rest);
                 let p = strip_ns_prefix(part);
                 if p == "_" || p == vname {
                     covered = true;

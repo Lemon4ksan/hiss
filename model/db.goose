@@ -719,6 +719,31 @@ fn container_val_type(base: const u8[:], is_ref: bool) -> ValType {
     return ValType.StructVal;
 }
 
+fn split_match_pat(s: const u8[:]) -> const u8[:], const u8[:], bool {
+    var in_quote = false;
+    var escape = false;
+    for i in s.len {
+        let b = s[i];
+        if in_quote {
+            if escape {
+                escape = false;
+            } else if b == '\\' {
+                escape = true;
+            } else if b == '\'' {
+                in_quote = false;
+            }
+            continue;
+        }
+        if b == '\'' {
+            in_quote = true;
+        } else if b == ',' {
+            let tail = s[i..];
+            return s[..i], tail[1..], true;
+        }
+    }
+    return s, "", false;
+}
+
 fn split_at_str(s: const u8[:], sub: const u8[:]) -> const u8[:], const u8[:], bool {
     let idx = slice_find(s, sub);
     guard idx >= 0 && idx <= s.len else { return s, "", false; }
