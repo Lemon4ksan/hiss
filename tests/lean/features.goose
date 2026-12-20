@@ -72,6 +72,8 @@
 // CHECK: defer_block_ok
 // CHECK: minmax_generic_ok
 // CHECK: repeat_struct_field_ok
+// CHECK: ns_alias_resolve_ok
+// CHECK: ns_alias_keeps_decl_ns_ok
 
 import std;
 import hiss from "../..";
@@ -531,6 +533,18 @@ fn main() {
         "struct Entry { x: u16 = 0, } struct Tbl { es: Entry[4] = [Entry { x: 7, .. }; 4], } fn mk() -> Tbl { return Tbl { .. }; }",
         "(Array.replicate 4 (({ x := 7 } : Entry)))",
         "repeat_struct_field_ok",
+        rel,
+    );
+    check_emit(
+        "namespace wing_core; namespace core = wing_core; fn sub_sat_i64(a: i64, b: i64) -> i64 { if a < b { return 0; } return a - b; } fn apparent(resp: i64, dt: i64) -> i64 { return max(0, core::sub_sat_i64(resp, dt)); }",
+        "Hiss.max 0 (sub_sat_i64 resp dt)",
+        "ns_alias_resolve_ok",
+        rel,
+    );
+    check_emit(
+        "namespace wing_core; namespace core = wing_core; fn f(x: i64) -> i64 { return x; }",
+        "namespace wing_core",
+        "ns_alias_keeps_decl_ns_ok",
         rel,
     );
 }

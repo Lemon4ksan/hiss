@@ -40,7 +40,7 @@ fn prim_ty(k: TyKind) -> TypeDesc {
     return TypeDesc { kind: k, .. };
 }
 
-fn parse_slice_elem_ty(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
+fn parse_slice_elem_ty(db: const CompilerDb&, raw: const u8[:], file_id: i32 = -1) -> TypeDesc {
     let e = trim_ascii_ws(raw);
     if e.len == 0 || slice_starts_with(e, "const ") {
         return TypeDesc { kind: TyKind.Unsupported, .. };
@@ -55,7 +55,7 @@ fn parse_slice_elem_ty(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
     if pk != TyKind.Unknown && pk != TyKind.Void {
         return prim_ty(pk);
     }
-    let sym = find_symbol(db, e);
+    let sym = find_symbol_in_file(db, file_id, e);
     if sym >= 0 && sym < db.symbols.len {
         let sk = db.symbols[sym].kind;
         if sk == SymKind.StructSym {
@@ -68,7 +68,13 @@ fn parse_slice_elem_ty(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
     return TypeDesc { kind: TyKind.Unsupported, .. };
 }
 
-fn parse_slice_or_buf_ty(db: const CompilerDb&, t: const u8[:], is_const: bool, is_ref: bool) -> TypeDesc {
+fn parse_slice_or_buf_ty(
+    db:       const CompilerDb&,
+    t:        const u8[:],
+    is_const: bool,
+    is_ref:   bool,
+    file_id:  i32 = -1,
+) -> TypeDesc {
     if t == "u8[:]" {
         return TypeDesc { kind: TyKind.ByteSlice, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, .. };
     }
@@ -80,7 +86,7 @@ fn parse_slice_or_buf_ty(db: const CompilerDb&, t: const u8[:], is_const: bool, 
         if elem_raw == "u8" {
             return TypeDesc { kind: TyKind.ByteBuf, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, is_buf: true, .. };
         }
-        let etd = parse_slice_elem_ty(db, elem_raw);
+        let etd = parse_slice_elem_ty(db, elem_raw, file_id);
         if etd.kind == TyKind.Unsupported || etd.kind == TyKind.Unknown {
             return TypeDesc { kind: TyKind.Unsupported, .. };
         }
@@ -91,7 +97,7 @@ fn parse_slice_or_buf_ty(db: const CompilerDb&, t: const u8[:], is_const: bool, 
         if elem_raw == "u8" {
             return TypeDesc { kind: TyKind.ByteSlice, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, .. };
         }
-        let etd = parse_slice_elem_ty(db, elem_raw);
+        let etd = parse_slice_elem_ty(db, elem_raw, file_id);
         if etd.kind == TyKind.Unsupported || etd.kind == TyKind.Unknown {
             return TypeDesc { kind: TyKind.Unsupported, .. };
         }
@@ -105,7 +111,7 @@ fn parse_slice_or_buf_ty(db: const CompilerDb&, t: const u8[:], is_const: bool, 
         if elem_raw == "const u8[:]" || elem_raw == "u8[:]" {
             return TypeDesc { kind: TyKind.Slice, elem_kind: TyKind.ByteSlice, is_ref: is_ref, is_const: true, .. };
         }
-        let etd = parse_slice_elem_ty(db, elem_raw);
+        let etd = parse_slice_elem_ty(db, elem_raw, file_id);
         if etd.kind == TyKind.Unsupported || etd.kind == TyKind.Unknown {
             return TypeDesc { kind: TyKind.Unsupported, .. };
         }
@@ -114,7 +120,7 @@ fn parse_slice_or_buf_ty(db: const CompilerDb&, t: const u8[:], is_const: bool, 
     return TypeDesc { kind: TyKind.Unsupported, .. };
 }
 
-fn parse_type_desc(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
+fn parse_type_desc(db: const CompilerDb&, raw: const u8[:], file_id: i32 = -1) -> TypeDesc {
     var t = trim_ascii_ws(raw);
     if t.len == 0 || t == "void" {
         return prim_ty(TyKind.Void);
@@ -133,13 +139,13 @@ fn parse_type_desc(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
         return TypeDesc { kind: TyKind.Unsupported, .. };
     }
     if slice_find(t, "[") >= 0 {
-        return parse_slice_or_buf_ty(db, t, is_const, is_ref);
+        return parse_slice_or_buf_ty(db, t, is_const, is_ref, file_id);
     }
     let pk = ty_kind_from_prim_name(t);
     if pk != TyKind.Unknown {
         return TypeDesc { kind: pk, is_ref: is_ref, is_const: is_const, .. };
     }
-    let sym = find_symbol(db, t);
+    let sym = find_symbol_in_file(db, file_id, t);
     if sym >= 0 && sym < db.symbols.len {
         let sk = db.symbols[sym].kind;
         if sk == SymKind.StructSym {
@@ -161,7 +167,7 @@ fn find_struct_field(db: const CompilerDb&, struct_sym: i32, field_name: const u
         guard f >= 0 && f < db.nodes.len else { break; }
         if db.nodes[f].kind == AstKind.FieldDecl {
             if trim_ascii_ws(text_of(db, db.nodes[f].span)) == field_name {
-                return f, parse_type_desc(db, text_of(db, db.nodes[f].aux_span));
+                return f, parse_type_desc(db, text_of(db, db.nodes[f].aux_span), db.nodes[f].aux_span.file_id);
             }
         }
         f = db.nodes[f].next;
@@ -199,7 +205,7 @@ fn parse_ret_type_list(
     var rest = raw;
     for step in 16 {
         let part, tail, has_comma = split_at_str(rest, ",");
-        let td = parse_type_desc(db, part);
+        let td = parse_type_desc(db, part, ret_span.file_id);
         out_kinds.push(td.kind);
         out_syms.push(td.sym_id);
         out_elems.push(td.elem_kind);
@@ -220,6 +226,18 @@ fn find_fn_decl_by_name(db: const CompilerDb&, name: const u8[:]) -> i32 {
         }
     }
     return -1;
+}
+
+fn find_fn_decl_in_file(db: const CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
+    var resolved: u8[..256] = [];
+    if resolve_ns_alias(db, file_id, name, resolved) {
+        let sym = find_symbol(db, resolved[..]);
+        if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.FnSym {
+            return db.symbols[sym].decl_node;
+        }
+        return -1;
+    }
+    return find_fn_decl_by_name(db, name);
 }
 
 fn find_local(db: const CompilerDb&, ctx: const TypeCtx&, name: const u8[:]) -> i32 {
@@ -291,11 +309,11 @@ fn infer_ident_ty(db: CompilerDb&, ctx: const TypeCtx&, node_id: i32) -> TypeDes
     if lidx >= 0 {
         return record_node_ty(db, node_id, ctx.locals[lidx].ty);
     }
-    let sym = find_symbol(db, name);
+    let sym = find_symbol_in_file(db, db.nodes[node_id].span.file_id, name);
     if sym >= 0 && sym < db.symbols.len {
         let sk = db.symbols[sym].kind;
         if sk == SymKind.ConstSym {
-            let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span));
+            let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id);
             let res = if td.kind == TyKind.Void { prim_ty(TyKind.IntLit) } else { td };
             return record_node_ty(db, node_id, res);
         }
@@ -361,7 +379,7 @@ fn infer_call_args(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fn_node: i32) {
         guard arg_n >= 0 && arg_n < db.nodes.len else { break; }
         var p_ty = unknown_ty();
         if fn_node >= 0 && param_n >= 0 && db.nodes[param_n].kind == AstKind.ParamDecl {
-            p_ty = parse_type_desc(db, text_of(db, db.nodes[param_n].aux_span));
+            p_ty = parse_type_desc(db, text_of(db, db.nodes[param_n].aux_span), db.nodes[param_n].aux_span.file_id);
             param_n = db.nodes[param_n].next;
         }
         let at = infer_expr(db, ctx, arg_n, p_ty);
@@ -430,7 +448,7 @@ fn infer_call_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeD
             return record_node_ty(db, node_id, prim_ty(TyKind.Void));
         }
     }
-    let fn_node = find_fn_decl_by_name(db, name);
+    let fn_node = find_fn_decl_in_file(db, db.nodes[node_id].span.file_id, name);
     if fn_node < 0 && db.nodes[node_id].kind == AstKind.CallExpr {
         let argc = child_count(db, node_id);
         if is_minmax_builtin(name) && argc == 2 {
@@ -476,7 +494,7 @@ fn infer_field_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
     let fname = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
     if base >= 0 && db.nodes[base].kind == AstKind.Ident {
         let bname = trim_ascii_ws(text_of(db, db.nodes[base].span));
-        let bsym = find_symbol(db, bname);
+        let bsym = find_symbol_in_file(db, db.nodes[base].span.file_id, bname);
         if bsym >= 0 && db.symbols[bsym].kind == SymKind.EnumSym && enum_has_variant(db, bsym, fname) {
             record_node_ty(db, base, TypeDesc { kind: TyKind.Enum, sym_id: bsym, .. });
             return record_node_ty(db, node_id, TypeDesc { kind: TyKind.Enum, sym_id: bsym, .. });
@@ -495,7 +513,7 @@ fn infer_field_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
 
 fn infer_struct_lit(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
-    let sym = find_symbol(db, name);
+    let sym = find_symbol_in_file(db, db.nodes[node_id].span.file_id, name);
     guard sym >= 0 && db.symbols[sym].kind == SymKind.StructSym else {
         return record_node_ty(db, node_id, unknown_ty());
     }
@@ -666,7 +684,7 @@ recursive fn infer_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: 
     if k == AstKind.BinaryExpr { return infer_bin_expr(db, ctx, node_id, expected); }
     if k == AstKind.CastExpr {
         infer_expr(db, ctx, db.nodes[node_id].first, unknown_ty());
-        let td = parse_type_desc(db, text_of(db, db.nodes[node_id].aux_span));
+        let td = parse_type_desc(db, text_of(db, db.nodes[node_id].aux_span), db.nodes[node_id].aux_span.file_id);
         return record_node_ty(db, node_id, td);
     }
     if k == AstKind.IfExpr { return infer_if_expr(db, ctx, node_id, expected); }
@@ -698,7 +716,7 @@ fn type_let_multi(db: CompilerDb&, ctx: TypeCtx&, lhs_span: Span, rhs_id: i32) {
         return;
     }
     let rhs_name = trim_ascii_ws(text_of(db, db.nodes[rhs_id].span));
-    let fn_node = find_fn_decl_by_name(db, rhs_name);
+    let fn_node = find_fn_decl_in_file(db, db.nodes[rhs_id].span.file_id, rhs_name);
     var rks:     TyKind[>..] = [];
     var rsyms:   i32[>..]    = [];
     var r_elems: TyKind[>..] = [];
@@ -731,7 +749,7 @@ fn type_let_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     let ty_span = db.nodes[node_id].aux_span;
     let rhs_id = db.nodes[node_id].first;
     let has_ann = trim_ascii_ws(text_of(db, ty_span)).len > 0;
-    let ann_ty = if has_ann { parse_type_desc(db, text_of(db, ty_span)) } else { unknown_ty() };
+    let ann_ty = if has_ann { parse_type_desc(db, text_of(db, ty_span), ty_span.file_id) } else { unknown_ty() };
     let rt = infer_expr(db, ctx, rhs_id, ann_ty);
     if has_ann && (ann_ty.kind == TyKind.ByteBuf || ann_ty.is_buf) && rhs_id >= 0 {
         let rk = db.nodes[rhs_id].kind;

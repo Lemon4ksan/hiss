@@ -63,7 +63,7 @@ fn eval_const_leaf(db: CompilerDb&, node_id: i32) -> u64, bool {
         return v, ok;
     }
     if kind == AstKind.Ident {
-        let sym_id = find_symbol(db, trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+        let sym_id = find_symbol_in_file(db, db.nodes[node_id].span.file_id, trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
         if sym_id >= 0 && sym_id < db.symbols.len && db.symbols[sym_id].has_const {
             return db.symbols[sym_id].const_val, true;
         }
@@ -102,7 +102,7 @@ fn make_qualified_span(db: CompilerDb&, ns: const u8[:], name_span: Span) -> Spa
     return put_text_at(db, qbuf[..], name_span.file_id, name_span.line, name_span.col);
 }
 
-fn resolve_type_with_enums(db: CompilerDb&, raw_type: const u8[:]) -> ValType, bool {
+fn resolve_type_with_enums(db: CompilerDb&, file_id: i32, raw_type: const u8[:]) -> ValType, bool {
     let vt, is_ref = classify_val_type(raw_type);
     if vt == ValType.StructVal {
         let base_raw, _ = strip_ref_suffix(trim_ascii_ws(raw_type));
@@ -111,7 +111,7 @@ fn resolve_type_with_enums(db: CompilerDb&, raw_type: const u8[:]) -> ValType, b
         } else {
             base_raw
         };
-        let sym_id = find_symbol(db, base);
+        let sym_id = find_symbol_in_file(db, file_id, base);
         if sym_id >= 0 && sym_id < db.symbols.len && db.symbols[sym_id].kind == SymKind.EnumSym {
             return ValType.EnumVal, is_ref;
         }
@@ -123,7 +123,7 @@ fn register_const_or_let_top(db: CompilerDb&, ns: const u8[:], node_id: i32) {
     let name_sp = db.nodes[node_id].span;
     let qual_sp = make_qualified_span(db, ns, name_sp);
     let type_sp = db.nodes[node_id].aux_span;
-    let vt, is_ref = resolve_type_with_enums(db, text_of(db, type_sp));
+    let vt, is_ref = resolve_type_with_enums(db, type_sp.file_id, text_of(db, type_sp));
     let val, has_c = eval_simple_const_node(db, db.nodes[node_id].first);
     db.nodes[node_id].val_type = vt;
     db.nodes[node_id].const_val = val;
@@ -162,7 +162,7 @@ fn register_type_decl_top(db: CompilerDb&, ns: const u8[:], node_id: i32, sk: Sy
         var f = db.nodes[node_id].first;
         for step in db.nodes.len {
             guard f >= 0 && f < db.nodes.len else { break; }
-            let f_vt, _ = resolve_type_with_enums(db, text_of(db, db.nodes[f].aux_span));
+            let f_vt, _ = resolve_type_with_enums(db, db.nodes[f].aux_span.file_id, text_of(db, db.nodes[f].aux_span));
             db.nodes[f].val_type = f_vt;
             f = db.nodes[f].next;
         }
@@ -202,9 +202,9 @@ fn register_module_items(db: CompilerDb&, file_id: i32) {
     }
 }
 
-fn find_scoped_symbol(db: CompilerDb&, scope_start: i32, name: const u8[:]) -> i32 {
+fn find_scoped_symbol(db: CompilerDb&, scope_start: i32, file_id: i32, name: const u8[:]) -> i32 {
     guard name.len > 0 && scope_start >= 0 && scope_start <= db.symbols.len else {
-        return find_symbol(db, name);
+        return find_symbol_in_file(db, file_id, name);
     }
     let count = sub_i32(db.symbols.len as i32, scope_start);
     for step in count {
@@ -213,7 +213,7 @@ fn find_scoped_symbol(db: CompilerDb&, scope_start: i32, name: const u8[:]) -> i
             return idx;
         }
     }
-    return find_symbol(db, name);
+    return find_symbol_in_file(db, file_id, name);
 }
 
 fn resolve_root_param_from_rhs(db: CompilerDb&, scope_start: i32, rhs_id: i32) -> i32 {
@@ -226,7 +226,7 @@ fn resolve_root_param_from_rhs(db: CompilerDb&, scope_start: i32, rhs_id: i32) -
     };
     guard base_id >= 0 && base_id < db.nodes.len else { return -1; }
     let base_name = trim_ascii_ws(text_of(db, db.nodes[base_id].span));
-    let sym_id = find_scoped_symbol(db, scope_start, base_name);
+    let sym_id = find_scoped_symbol(db, scope_start, db.nodes[base_id].span.file_id, base_name);
     guard sym_id >= scope_start && sym_id < db.symbols.len else { return -1; }
     if db.symbols[sym_id].kind == SymKind.ParamSym {
         return sym_id;
@@ -261,13 +261,16 @@ fn find_fn_sym_by_arity(db: const CompilerDb&, name: const u8[:], argc: i32) -> 
 
 fn resolve_ufcs_or_call(db: CompilerDb&, node_id: i32) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    let fid = db.nodes[node_id].span.file_id;
     let argc = count_call_args(db, node_id);
-    let by_arity = find_fn_sym_by_arity(db, name, argc);
+    var resolved: u8[..256] = [];
+    let lookup = if resolve_ns_alias(db, fid, name, resolved) { resolved[..] } else { name };
+    let by_arity = find_fn_sym_by_arity(db, lookup, argc);
     if by_arity >= 0 {
         db.nodes[node_id].ref_sym = by_arity;
         return;
     }
-    let sym_id = find_symbol(db, name);
+    let sym_id = find_symbol(db, lookup);
     if sym_id >= 0 {
         db.nodes[node_id].ref_sym = sym_id;
     }
@@ -275,7 +278,7 @@ fn resolve_ufcs_or_call(db: CompilerDb&, node_id: i32) {
 
 fn normalize_cast_node(db: CompilerDb&, node_id: i32) {
     let raw_ty = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
-    let vt, _ = resolve_type_with_enums(db, raw_ty);
+    let vt, _ = resolve_type_with_enums(db, db.nodes[node_id].aux_span.file_id, raw_ty);
     db.nodes[node_id].val_type = vt;
 }
 
@@ -305,7 +308,7 @@ fn resolve_let_node(db: CompilerDb&, scope_start: i32, cur: i32) {
 
 fn resolve_ident_node(db: CompilerDb&, scope_start: i32, cur: i32) {
     let name = trim_ascii_ws(text_of(db, db.nodes[cur].span));
-    let sym_id = find_scoped_symbol(db, scope_start, name);
+    let sym_id = find_scoped_symbol(db, scope_start, db.nodes[cur].span.file_id, name);
     guard sym_id >= 0 && sym_id < db.symbols.len else { return; }
     db.nodes[cur].ref_sym = sym_id;
     db.nodes[cur].val_type = db.symbols[sym_id].val_type;
@@ -338,7 +341,7 @@ fn register_fn_params(db: CompilerDb&, fn_id: i32) -> i32, i32, i32 {
         if db.nodes[child].kind == AstKind.ParamDecl {
             let p_sp = db.nodes[child].span;
             let ty_sp = db.nodes[child].aux_span;
-            let vt, is_ref = resolve_type_with_enums(db, text_of(db, ty_sp));
+            let vt, is_ref = resolve_type_with_enums(db, ty_sp.file_id, text_of(db, ty_sp));
             let psym = add_symbol(db, Symbol {
                 kind:       SymKind.ParamSym,
                 name_span:  p_sp,

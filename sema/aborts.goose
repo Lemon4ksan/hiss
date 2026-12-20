@@ -103,7 +103,7 @@ recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32)
     for step in db.nodes.len {
         guard f >= 0 && f < db.nodes.len else { break; }
         if db.nodes[f].kind == AstKind.FieldDecl {
-            let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span));
+            let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span), db.nodes[f].aux_span.file_id);
             if ftd.is_ref {
                 return false;
             }
@@ -175,7 +175,7 @@ recursive fn record_used_type(db: const CompilerDb&, st: AnalysisState&, td: Typ
             for step in db.nodes.len {
                 guard f >= 0 && f < db.nodes.len else { break; }
                 if db.nodes[f].kind == AstKind.FieldDecl {
-                    let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span));
+                    let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span), db.nodes[f].aux_span.file_id);
                     record_used_type(db, st, ftd, add_i32(depth, 1));
                 }
                 f = db.nodes[f].next;
@@ -218,7 +218,7 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bo
     var count: i32 = 0;
     for step in 16 {
         let part, tail, has_comma = split_at_str(rest, ",");
-        let td = parse_type_desc(db, part);
+        let td = parse_type_desc(db, part, ret_sp.file_id);
         if td.is_ref || td.kind == TyKind.ByteBuf {
             mark_skip(plan, "unsupported return type", ret_sp);
             return false;
@@ -265,7 +265,7 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
                 mark_skip(plan, "untyped parameter", db.nodes[child].span);
                 return false;
             }
-            let td = parse_type_desc(db, ty_text);
+            let td = parse_type_desc(db, ty_text, db.nodes[child].aux_span.file_id);
             if !is_supported_param_ty(db, td) {
                 mark_skip(plan, "unsupported parameter type", db.nodes[child].span);
                 return false;
@@ -401,7 +401,7 @@ fn check_one_mut_ref_alias(
     for j in db.nodes.len {
         guard p2 >= 0 && a2 >= 0 && db.nodes[p2].kind == AstKind.ParamDecl else { break; }
         if j != i_idx {
-            let p2td = parse_type_desc(db, text_of(db, db.nodes[p2].aux_span));
+            let p2td = parse_type_desc(db, text_of(db, db.nodes[p2].aux_span), db.nodes[p2].aux_span.file_id);
             if is_alias_sensitive_param(p2td) && subtree_mentions_ident(db, a2, name) {
                 mark_skip(plan, "aliased mutable ref argument", db.nodes[a2].span);
                 return false;
@@ -425,7 +425,7 @@ fn check_call_mut_ref_aliasing(
     var anode = db.nodes[node_id].first;
     for i in db.nodes.len {
         guard pnode >= 0 && anode >= 0 && db.nodes[pnode].kind == AstKind.ParamDecl else { break; }
-        let ptd = parse_type_desc(db, text_of(db, db.nodes[pnode].aux_span));
+        let ptd = parse_type_desc(db, text_of(db, db.nodes[pnode].aux_span), db.nodes[pnode].aux_span.file_id);
         if is_mut_ref_param(ptd) {
             if db.nodes[anode].kind != AstKind.Ident {
                 mark_skip(plan, "non-identifier mutable ref argument", db.nodes[anode].span);
@@ -626,12 +626,12 @@ fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
     return is_fixed;
 }
 
-fn record_ident_const(db: const CompilerDb&, st: AnalysisState&, txt: const u8[:]) {
+fn record_ident_const(db: const CompilerDb&, st: AnalysisState&, file_id: i32, txt: const u8[:]) {
     let p = trim_ascii_ws(txt);
     guard p.len > 0 && p != "_" && p[0] != '\'' && p[0] != '"' && p[0] != '-' else { return; }
-    let sym = find_symbol(db, p);
+    let sym = find_symbol_in_file(db, file_id, p);
     if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym {
-        let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span));
+        let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id);
         if is_scalar_ty_kind(td.kind) || td.kind == TyKind.Void {
             push_unique_i32(st.used_consts, sym);
         } else if is_const_array_sym(db, sym) {
@@ -648,7 +648,7 @@ fn record_match_arm_consts(db: const CompilerDb&, st: AnalysisState&, sp: Span) 
     var rest = raw;
     for step in inc_i64(raw.len) {
         let part, tail, has_comma = split_match_pat(rest);
-        record_ident_const(db, st, part);
+        record_ident_const(db, st, sp.file_id, part);
         if !has_comma { break; }
         rest = tail;
     }
@@ -658,7 +658,7 @@ recursive fn collect_expr_consts(db: const CompilerDb&, st: AnalysisState&, node
     guard node_id >= 0 && node_id < db.nodes.len else { return; }
     let k = db.nodes[node_id].kind;
     if k == AstKind.Ident {
-        record_ident_const(db, st, text_of(db, db.nodes[node_id].span));
+        record_ident_const(db, st, db.nodes[node_id].span.file_id, text_of(db, db.nodes[node_id].span));
     } else if k == AstKind.FieldExpr && db.nodes[node_id].ty_kind == TyKind.Enum {
         record_used_type(db, st, TypeDesc { kind: TyKind.Enum, sym_id: db.nodes[node_id].ty_sym, .. }, 0);
     } else if k == AstKind.MatchArm {
@@ -688,7 +688,7 @@ recursive fn collect_const_rhs_deps(
 ) {
     guard node_id >= 0 && node_id < db.nodes.len else { return; }
     if db.nodes[node_id].kind == AstKind.Ident {
-        let sym = find_symbol(db, trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+        let sym = find_symbol_in_file(db, db.nodes[node_id].span.file_id, trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
         let idx = find_used_const_idx(st, sym);
         if idx >= 0 && vis[idx] == 0 {
             dfs_const_topo(db, st, idx, vis, sorted);
@@ -773,7 +773,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
         }
         let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
         if ann.len > 0 {
-            let td = parse_type_desc(db, ann);
+            let td = parse_type_desc(db, ann, db.nodes[node_id].aux_span.file_id);
             if !is_supported_value_ty(db, td, 0) {
                 mark_skip(plan, "unsupported local type", sp);
                 return false;
@@ -794,7 +794,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
         plan.may_abort = true;
     }
     if k == AstKind.CastExpr {
-        let td = parse_type_desc(db, text_of(db, db.nodes[node_id].aux_span));
+        let td = parse_type_desc(db, text_of(db, db.nodes[node_id].aux_span), db.nodes[node_id].aux_span.file_id);
         if !is_scalar_ty_kind(td.kind) {
             mark_skip(plan, "unsupported cast target", sp);
             return false;
@@ -829,7 +829,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
             }
             return true;
         }
-        let sym = find_symbol(db, txt);
+        let sym = find_symbol_in_file(db, sp.file_id, txt);
         if sym < 0 && slice_find(txt, "::") >= 0 {
             let dot = slice_find(txt, ".");
             if dot < 0 {
@@ -843,16 +843,16 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
                 mark_skip(plan, "global mutable variable", sp);
                 return false;
             }
-            let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span));
+            let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id);
             if !is_scalar_ty_kind(td.kind) && td.kind != TyKind.Void && !is_const_array_sym(db, sym) {
                 mark_skip(plan, "non-scalar const", sp);
                 return false;
             }
         }
-        record_ident_const(db, st, txt);
+        record_ident_const(db, st, sp.file_id, txt);
     }
     if k == AstKind.StructLit {
-        let sym = find_symbol(db, trim_ascii_ws(text_of(db, sp)));
+        let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
         if sym < 0 || !struct_is_supported(db, sym, 0) {
             mark_skip(plan, "unsupported struct literal", sp);
             return false;

@@ -1165,7 +1165,16 @@ fn parse_top_item(db: CompilerDb&, file_id: i32, mod_id: i32, cur: i32, limit_to
     let k = tok_kind(db, cur);
     if k == TOK_NAMESPACE {
         let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
-        let ns_span = tok_at(db, inc_i32(cur)).span;
+        let ns_tok = inc_i32(cur);
+        guard ns_tok < semi else { return inc_i32(semi); }
+        let ns_span = tok_at(db, ns_tok).span;
+        let eq_tok = inc_i32(ns_tok);
+        if eq_tok < semi && tok_kind(db, eq_tok) == TOK_ASSIGN && inc_i32(eq_tok) < semi {
+            let alias_node = new_node(db, AstKind.Namespace, ns_span);
+            db.nodes[alias_node].aux_span = span_of_range(db, inc_i32(eq_tok), semi);
+            append_child(db, mod_id, alias_node);
+            return inc_i32(semi);
+        }
         db.files[file_id].ns_span = ns_span;
         append_child(db, mod_id, new_node(db, AstKind.Namespace, ns_span));
         return inc_i32(semi);

@@ -551,6 +551,47 @@ fn find_symbol(db: CompilerDb&, name: const u8[:]) -> i32 {
     return -1;
 }
 
+fn resolve_ns_alias(db: const CompilerDb&, file_id: i32, name: const u8[:], out: u8[..256]&) -> bool {
+    let sep = slice_find(name, "::");
+    guard sep > 0 && add_i64(sep, 2) <= name.len && file_id >= 0 && file_id < db.files.len else { return false; }
+    let mod_id = db.files[file_id].root_node;
+    guard mod_id >= 0 && mod_id < db.nodes.len else { return false; }
+    let prefix = trim_ascii_ws(name[..sep]);
+    let rest = name[add_i64(sep, 2)..];
+    var child = db.nodes[mod_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.Namespace && db.nodes[child].aux_span.len > 0 {
+            if trim_ascii_ws(text_of(db, db.nodes[child].span)) == prefix {
+                let target = trim_ascii_ws(text_of(db, db.nodes[child].aux_span));
+                guard target.len <= out.cap - 2 && rest.len <= out.cap - 2 - target.len else {
+                    return false;
+                }
+                out.clear();
+                for b in target {
+                    if out.len < out.cap { out.push(b); }
+                }
+                if out.len < out.cap { out.push(':'); }
+                if out.len < out.cap { out.push(':'); }
+                for b in rest {
+                    if out.len < out.cap { out.push(b); }
+                }
+                return true;
+            }
+        }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+fn find_symbol_in_file(db: CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
+    var resolved: u8[..256] = [];
+    if resolve_ns_alias(db, file_id, name, resolved) {
+        return find_symbol(db, resolved[..]);
+    }
+    return find_symbol(db, name);
+}
+
 fn find_symbol_near(db: CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
     guard name.len > 0 else { return -1; }
     for i in db.symbols.len {
