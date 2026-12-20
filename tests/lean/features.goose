@@ -14,6 +14,21 @@
 // CHECK: debug_cast_ok
 // CHECK: filter_ok
 // CHECK: call_sc_arg_ok
+// CHECK: minmax_ok
+// CHECK: bits_ok
+// CHECK: slice_ok
+// CHECK: for_elem_idx_ok
+// CHECK: match_expr_ok
+// CHECK: match_stmt_ok
+// CHECK: mut_ref_if_ok
+// CHECK: multi_assign_ok
+// CHECK: ns_strip_ok
+// CHECK: rec_kw_ok
+// CHECK: res_array_ok
+// CHECK: bool_rel_ok
+// CHECK: const_order_ok
+// CHECK: tilde_zero_ok
+// CHECK: multi_ret_mut_ok
 
 import std;
 import hiss from "../..";
@@ -123,6 +138,96 @@ fn main() {
         "fn sink(c: bool) {} fn caller(a: i32, b: i32) { sink(b != 0 && (a / b) > 0); }",
         "let _h0 ← if",
         "call_sc_arg_ok",
+        rel,
+    );
+    check_emit(
+        "fn clamp_u8(x: u32) -> u8 { return min(max(x, 1), 255) as! u8; }",
+        "Hiss.min (Hiss.max x 1) 255",
+        "minmax_ok",
+        rel,
+    );
+    check_emit(
+        "fn lead(x: u32) -> i64 { return clz(x) + ctz(x) + popcount(x); }",
+        "Hiss.clz (Hiss.cast x : UInt64)",
+        "bits_ok",
+        rel,
+    );
+    check_emit(
+        "fn rd2(s: const u8[:], o: i64) -> u8 { let t = s[o..o + 2]; let _ = t[1..]; let __ = t[..1]; return t[0]; }",
+        "Hiss.slice s o (o + 2)",
+        "slice_ok",
+        rel,
+    );
+    check_emit(
+        "fn scan(s: const u8[:], lo: i64, hi: i64) -> i64 { var acc: i64 = 0; for b, i in s[lo..hi] { if b != 0 { acc += i; } } return acc; }",
+        ".zipIdx do",
+        "for_elem_idx_ok",
+        rel,
+    );
+    check_emit(
+        "const K1: u8 = 1; fn rank(x: u8) -> i32 { return match x { K1, 2 => 10, _ => x, }; }",
+        "(x == K1) || (x == 2)",
+        "match_expr_ok",
+        rel,
+    );
+    check_emit(
+        "enum Kind { A, B } fn code(k: Kind) -> u8 { match k { A => { return 1; }, B => { return 2; }, } }",
+        "else\n    return 2",
+        "match_stmt_ok",
+        rel,
+    );
+    check_emit(
+        "fn bump(s: u64&) -> u64 { s += 1; return s; } fn pick(seed: u64) -> u64 { var sm = seed; return if seed == 0 { bump(sm) } else { seed }; }",
+        "sm := _h",
+        "mut_ref_if_ok",
+        rel,
+    );
+    check_emit(
+        "fn pair() -> i32, bool { return 1, true; } fn use_pair() -> i32 { var a: i32 = 0; var b: bool = false; a, b = pair(); return if b { a } else { 0 }; }",
+        "a := _h0",
+        "multi_assign_ok",
+        rel,
+    );
+    check_emit(
+        "namespace pkg; enum Tag { X, Y } fn id(t: pkg::Tag) -> bool { return t == pkg::Tag.X; }",
+        "(t : Tag)",
+        "ns_strip_ok",
+        rel,
+    );
+    check_emit(
+        "fn kw(x: i32) -> i32 { let rec = x + 1; return rec; }",
+        "let «rec» := x + 1",
+        "rec_kw_ok",
+        rel,
+    );
+    check_emit(
+        "fn push_at(out: u8[>..]&, s: const u8[:], i: i64) { out.push(s[i]); }",
+        "Res (Array UInt8) := do",
+        "res_array_ok",
+        rel,
+    );
+    check_emit(
+        "fn chk(s: const u8[:], i: i64) -> bool { return i < s.len && s[i] <= 32; }",
+        "decide ((_h1) <= (32))",
+        "bool_rel_ok",
+        rel,
+    );
+    check_emit(
+        "const BASE: u32 = 1; const DERIVED: u32 = BASE | 2; struct Cfg { flags: u32 = DERIVED, } fn mk() -> Cfg { return Cfg { .. }; }",
+        "def BASE : UInt32 := 1\n\ndef DERIVED : UInt32 := BASE ||| 2\n\nstructure Cfg",
+        "const_order_ok",
+        rel,
+    );
+    check_emit(
+        "fn all_ones() -> u64 { return (~0 as u64); }",
+        "~~~(0 : Int64)",
+        "tilde_zero_ok",
+        rel,
+    );
+    check_emit(
+        "fn step(c: i64&) -> u64, bool { c += 1; return 7, true; } fn wrap(c: i64&) -> u64, bool { return step(c); }",
+        "let (_h1, _h2, _h0) := step (c)",
+        "multi_ret_mut_ok",
         rel,
     );
 }

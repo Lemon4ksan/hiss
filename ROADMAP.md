@@ -33,7 +33,7 @@
 - [x] Read-only byte slices (`const u8[:]`), mutable byte builders (`u8[>..]&`),
   bounds-checked `Hiss.get` / `Hiss.len`, and mutable scalar ref params (`T&`)
   with tuple rebinding.
-- [x] Real-world verification suite (`lean/AnserProofs/`) covering 6 `anser`
+- [x] Real-world verification suite (`lean/HissAnserProofs/`) covering 6 `anser`
   browser modules (34 functions) with zero `sorry` and zero `axiom`.
 - [ ] General fixed and growable arrays (`T[k]`, `T[]`, `T[>..]`, `T[>..<]`) and
   arbitrary slices `T[:]`.

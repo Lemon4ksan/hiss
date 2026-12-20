@@ -23,9 +23,9 @@ semantics (`docs/goose_spec.md` §6.2, §6.3, §10.4) are default, with opt-in
 | `cli/main.goose` | Standalone CLI (`lean`, `check`, `--fn`, `--mode`, `--follow-imports`, `--root`, `--strict`) |
 | `lean/Hiss/Prelude.lean` | Lean 4 release and debug semantics library with `BitVec` simp lemmas (no Mathlib) |
 | `lean/HissTests/` | Golden generated modules (`Gen/`) and handwritten proofs (`Props.lean`) |
-| `lean/AnserProofs/` | Generated `anser` core models (`Gen/`, 6 modules / 34 fns) and Lean 4 proofs |
+| `lean/HissAnserProofs/` | Generated `anser` core models (`Gen/`, 6 modules / 34 fns) and Lean 4 proofs |
 | `tools/lean_gen.py` | Regenerates and verifies golden files under `lean/HissTests/Gen/` |
-| `tools/verify_anser.py` | Regenerates and verifies `lean/AnserProofs/Gen/` when `anser` checkout is present |
+| `tools/verify_anser.py` | Regenerates and verifies `lean/HissAnserProofs/Gen/` when `anser` checkout is present |
 
 ### Acyclic import rules (strict)
 

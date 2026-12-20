@@ -304,14 +304,29 @@ recursive fn parse_bracket_postfix(db: CompilerDb&, s: i32, lbrack: i32, e: i32)
     let full_span = span_of_range(db, s, e);
     let inner_start = inc_i32(lbrack);
     let inner_end = dec_i32(e);
-    let has_dots = find_top_level_tok(db, inner_start, inner_end, TOK_DOTDOT) >= 0;
+    let dots = find_top_level_tok(db, inner_start, inner_end, TOK_DOTDOT);
     let has_col = find_top_level_tok(db, inner_start, inner_end, TOK_COLON) >= 0;
-    let kind = if has_dots || has_col { AstKind.SliceExpr } else { AstKind.IndexExpr };
+    let kind = if dots >= 0 || has_col { AstKind.SliceExpr } else { AstKind.IndexExpr };
     let id = new_node(db, kind, full_span);
     db.nodes[id].aux_span = span_of_range(db, inner_start, inner_end);
     append_child(db, id, parse_expr(db, s, lbrack));
     if kind == AstKind.IndexExpr && inner_start < inner_end {
         append_child(db, id, parse_expr(db, inner_start, inner_end));
+    } else if kind == AstKind.SliceExpr {
+        if has_col {
+            db.nodes[id].flags = SLICE_FLAG_COLON;
+        } else {
+            var sflags: u8 = 0;
+            if dots > inner_start {
+                sflags = sflags | SLICE_FLAG_HAS_LO;
+                append_child(db, id, parse_expr(db, inner_start, dots));
+            }
+            if inc_i32(dots) < inner_end {
+                sflags = sflags | SLICE_FLAG_HAS_HI;
+                append_child(db, id, parse_expr(db, inc_i32(dots), inner_end));
+            }
+            db.nodes[id].flags = sflags;
+        }
     }
     return id;
 }

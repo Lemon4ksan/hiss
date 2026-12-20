@@ -3,13 +3,13 @@
 
 // RUN: goose build -O2 -o %t.exe %s
 // RUN: %t.exe
-// CHECK: hiss 0.1.0 ok
+// CHECK: hiss 0.2.0 ok
 
 import std;
 import hiss from "..";
 
 fn main() {
     let ver = hiss::version();
-    assert(ver == "0.1.0");
+    assert(ver == "0.2.0");
     print("hiss ", ver, " ok");
 }

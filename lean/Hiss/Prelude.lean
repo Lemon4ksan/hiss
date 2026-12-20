@@ -226,6 +226,57 @@ def get {α : Type} (a : Array α) (i : Int64) : Res α :=
   else
     .error .outOfBounds
 
+/-- Bounds-checked subslice `a[lo..hi]` (`docs/goose_spec.md` §10.4).
+Returns `.error .outOfBounds` if `lo < 0`, `hi < lo`, or `hi > a.size`. -/
+def slice {α : Type} (a : Array α) (lo hi : Int64) : Res (Array α) :=
+  if _ : 0 ≤ lo.toInt then
+    if _ : lo.toInt ≤ hi.toInt then
+      if _ : hi.toInt.toNat ≤ a.size then
+        .ok (a.extract lo.toInt.toNat hi.toInt.toNat)
+      else
+        .error .outOfBounds
+    else
+      .error .outOfBounds
+  else
+    .error .outOfBounds
+
+/-- Minimum of two Goose integers (Goose `std::min`). -/
+def min {α : Type} [LT α] [DecidableLT α] (a b : α) : α :=
+  if b < a then b else a
+
+/-- Maximum of two Goose integers (Goose `std::max`). -/
+def max {α : Type} [LT α] [DecidableLT α] (a b : α) : α :=
+  if a < b then b else a
+
+private def popcountAux (n : Nat) (fuel : Nat) (acc : Nat) : Nat :=
+  match fuel with
+  | 0 => acc
+  | f + 1 => popcountAux (n >>> 1) f (acc + (n &&& 1))
+
+private def clzAux (n : Nat) (bit : Nat) (acc : Nat) : Nat :=
+  match bit with
+  | 0 => acc
+  | b + 1 =>
+      if (n >>> b) &&& 1 == 0 then clzAux n b (acc + 1) else acc
+
+private def ctzAux (n : Nat) (fuel : Nat) (acc : Nat) : Nat :=
+  match fuel with
+  | 0 => acc
+  | f + 1 =>
+      if n &&& 1 == 0 then ctzAux (n >>> 1) f (acc + 1) else acc
+
+/-- Count of set bits in a 64-bit unsigned integer (Goose `std::popcount`). -/
+def popcount (x : UInt64) : Int64 :=
+  Int64.ofNat (popcountAux x.toNat 64 0)
+
+/-- Count of leading zero bits in a 64-bit unsigned integer; `64` for `0` (Goose `std::clz`). -/
+def clz (x : UInt64) : Int64 :=
+  Int64.ofNat (clzAux x.toNat 64 0)
+
+/-- Count of trailing zero bits in a 64-bit unsigned integer; `64` for `0` (Goose `std::ctz`). -/
+def ctz (x : UInt64) : Int64 :=
+  Int64.ofNat (ctzAux x.toNat 64 0)
+
 /-- Iteration count for a half-open `Int64` range `lo..hi` (`docs/goose_spec.md` §6.5).
 Returns `0` when `hi <= lo`. -/
 def rangeCount (lo hi : Int64) : Nat :=
@@ -266,6 +317,13 @@ theorem get_of_ge {α : Type} (a : Array α) (i : Int64)
   have hn : ¬ (i.toInt.toNat < a.size) := by omega
   unfold Hiss.get
   rw [dite_eq_left h1, dite_eq_right hn]
+
+@[simp]
+theorem slice_of_bounds {α : Type} (a : Array α) (lo hi : Int64)
+    (h1 : 0 ≤ lo.toInt) (h2 : lo.toInt ≤ hi.toInt) (h3 : hi.toInt.toNat ≤ a.size) :
+    Hiss.slice a lo hi = .ok (a.extract lo.toInt.toNat hi.toInt.toNat) := by
+  unfold Hiss.slice
+  rw [dite_eq_left h1, dite_eq_left h2, dite_eq_left h3]
 
 @[simp]
 theorem rangeCount_of_le {lo hi : Int64} (h : hi.toInt ≤ lo.toInt) :

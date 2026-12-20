@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2026 Lemon4ksan
 
--- Formal proofs over `AnserProofs.Gen.Utf8` (translated from anser/dom/utf8.goose).
+-- Formal proofs over `HissAnserProofs.Gen.Utf8` (translated from anser/dom/utf8.goose).
 import Std.Tactic.BVDecide
-import AnserProofs.Gen.Utf8
+import HissAnserProofs.Gen.Utf8
 
-namespace AnserProofs.Utf8Props
+namespace HissAnserProofs.Utf8Props
 
 open Hiss
-open AnserProofs.Gen.Utf8
+open HissAnserProofs.Gen.Utf8
 
 -- Concrete ground-truth checks (matching WHATWG Encoding Standard).
 #guard ascii_lower_byte 65 == 97
@@ -335,4 +335,4 @@ theorem append_decode_roundtrip (cp : UInt32)
     · simp only [b2, is_cont_byte, Id.run, pure, Pure.pure, cast_u32_u8_eq, shr_u32_nat_eq, hc6]; bv_decide
     · simp only [b3, is_cont_byte, Id.run, pure, Pure.pure, cast_u32_u8_eq]; bv_decide
 
-end AnserProofs.Utf8Props
+end HissAnserProofs.Utf8Props

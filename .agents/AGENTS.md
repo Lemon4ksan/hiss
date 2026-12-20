@@ -18,8 +18,8 @@ just crap             # goose-lit crap . --threshold 25.0
 just test             # goose-lit tests (includes basic.goose -O2 ground truth)
 just build-cli        # builds bin/hiss.exe
 just lean-gen-check   # verifies lean/HissTests/Gen/ matches hiss output
-just anser-gen-check  # verifies lean/AnserProofs/Gen/ when anser checkout exists
-just lean-test        # regenerates fixtures and builds Hiss, HissTests, AnserProofs
+just anser-gen-check  # verifies lean/HissAnserProofs/Gen/ when anser checkout exists
+just lean-test        # regenerates fixtures and builds Hiss, HissTests, HissAnserProofs
 just fmt-check        # goose format --check .
 just license-check    # python tools/licensing.py --check
 ```
@@ -41,7 +41,7 @@ New terminal sessions inherit it after `elan` setup.
 4. **Deterministic Lean output.** Generated files must be byte-for-byte stable
    across runs.
 5. **Golden files are generated.** Never hand-edit files under
-   `lean/HissTests/Gen/` or `lean/AnserProofs/Gen/`; regenerate with
+   `lean/HissTests/Gen/` or `lean/HissAnserProofs/Gen/`; regenerate with
    `tools/lean_gen.py` and `tools/verify_anser.py`.
 6. **Dual test coverage.** Every newly supported Goose construct needs both a
    Goose LIT emitter test in `tests/lean/` and Lean verification (`#guard` or

@@ -1,16 +1,16 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2026 Lemon4ksan
 
--- Formal proofs over `AnserProofs.Gen.SelectorParser` and `AnserProofs.Gen.SelectorMatcher`.
+-- Formal proofs over `HissAnserProofs.Gen.SelectorParser` and `HissAnserProofs.Gen.SelectorMatcher`.
 import Std.Tactic.BVDecide
-import AnserProofs.Gen.SelectorParser
-import AnserProofs.Gen.SelectorMatcher
+import HissAnserProofs.Gen.SelectorParser
+import HissAnserProofs.Gen.SelectorMatcher
 
-namespace AnserProofs.SelectorProps
+namespace HissAnserProofs.SelectorProps
 
 open Hiss
-open AnserProofs.Gen.SelectorParser
-open AnserProofs.Gen.SelectorMatcher
+open HissAnserProofs.Gen.SelectorParser
+open HissAnserProofs.Gen.SelectorMatcher
 
 -- Ground-truth checks for specificity and An+B.
 #guard spec_sat_add_u16 65530 10 == 65535
@@ -99,4 +99,4 @@ theorem sel_hex_val_lt_16 (b : UInt8)
   split <;> try bv_decide
   split <;> bv_decide
 
-end AnserProofs.SelectorProps
+end HissAnserProofs.SelectorProps

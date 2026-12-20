@@ -98,11 +98,11 @@ modules surfaced two real integer-wrap edge cases:
    `a = 1`, and `b = -2147483648`, 32-bit release subtraction wraps
    `diff = 1 - (-2147483648)` to `-2147483647 < 0`, returning `false` even
    though `1 = 1 * 2147483649 + (-2147483648)`. Proven as
-   `sel_an_plus_b_i32_wrap_bug` in `lean/AnserProofs/SelectorProps.lean`.
+   `sel_an_plus_b_i32_wrap_bug` in `lean/HissAnserProofs/SelectorProps.lean`.
 2. `anser/storage/wal.goose` (`decode_u32_le`): checks `pos + 4 <= src.len`
    instead of `4 <= src.len - pos`, so `pos + 4` wraps negative near `i64.max`.
    Reflected in the precondition of `decode_u32_le_short` in
-   `lean/AnserProofs/WalProps.lean`.
+   `lean/HissAnserProofs/WalProps.lean`.
 
 ## Per-function skip policy
 

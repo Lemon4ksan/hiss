@@ -8,6 +8,8 @@
 // CHECK: rec_skip_ok
 // CHECK: defer_skip_ok
 // CHECK: caller_skip_ok
+// CHECK: nonscalar_const_skip_ok
+// CHECK: signed_clz_skip_ok
 
 import std;
 import hiss from "../..";
@@ -69,5 +71,17 @@ fn main() {
         "-- hiss: skipped ok_caller: unsupported calls skipped fn bad",
         "calls skipped fn bad",
         "caller_skip_ok",
+    );
+    check_skip(
+        "const HEX: const u8[:] = \"0123\"; fn f(i: i64) -> u8 { return HEX[i]; }",
+        "-- hiss: skipped f: unsupported non-scalar const",
+        "non-scalar const",
+        "nonscalar_const_skip_ok",
+    );
+    check_skip(
+        "fn f(x: i32) -> i64 { return clz(x); }",
+        "-- hiss: skipped f: unsupported call to unknown or stdlib fn clz",
+        "call to unknown or stdlib fn clz",
+        "signed_clz_skip_ok",
     );
 }

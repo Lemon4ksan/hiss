@@ -35,7 +35,17 @@ fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
     if t == "u8[:]" || t == "u8[>..]" { return "Array UInt8"; }
     let pk = ty_kind_from_prim_name(t);
     if pk != TyKind.Unknown { return lean_ty_kind_name(pk); }
-    return t;
+    return strip_ns_prefix(t);
+}
+
+fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
+    let base = strip_ns_prefix(name);
+    if base == "min" { return "Hiss.min"; }
+    if base == "max" { return "Hiss.max"; }
+    if base == "clz" { return "Hiss.clz"; }
+    if base == "ctz" { return "Hiss.ctz"; }
+    if base == "popcount" { return "Hiss.popcount"; }
+    return "";
 }
 
 fn is_lean_kw_part1(s: const u8[:]) -> bool {
@@ -52,6 +62,7 @@ fn is_lean_kw_part2(s: const u8[:]) -> bool {
     if s == "continue" || s == "repeat" || s == "macro" || s == "syntax" || s == "local" { return true; }
     if s == "private" || s == "protected" || s == "variable" || s == "universe" { return true; }
     if s == "example" || s == "abbrev" || s == "axiom" || s == "import" || s == "export" { return true; }
+    if s == "rec" || s == "nomatch" || s == "opaque" || s == "partial" || s == "unsafe" || s == "mutual" { return true; }
     return s == "Type" || s == "Prop" || s == "Sort" || s == "true" || s == "false";
 }
 
@@ -61,7 +72,7 @@ fn is_lean_keyword(s: const u8[:]) -> bool {
 }
 
 fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
-    let t = trim_ascii_ws(name);
+    let t = strip_ns_prefix(name);
     if is_lean_keyword(t) {
         out.append("«");
         out.append(t);

@@ -106,8 +106,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build Hiss, HissTests, and AnserProofs
+      - name: Build Hiss, HissTests, and HissAnserProofs
         uses: leanprover/lean-action@v1
         with:
           lake-package-directory: lean
-          build: Hiss HissTests AnserProofs
+          build: Hiss HissTests HissAnserProofs

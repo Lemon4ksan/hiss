@@ -46,14 +46,37 @@ namespace Hiss.Tests
 #guard Hiss.divChecked (Int32.minValue) (-1 : Int32) == .error .overflow
 #guard Hiss.divChecked (7 : Int32) (0 : Int32) == .error .divByZero
 
--- Slice/array length, bounds-checked indexing, and ranges (§6.5, §10.4)
+-- Slice/array length, bounds-checked indexing, subslices, and ranges (§6.5, §10.4)
 #guard Hiss.len (#[10, 20, 30] : Array UInt8) == (3 : Int64)
 #guard Hiss.get (#[10, 20, 30] : Array UInt8) 1 == .ok (20 : UInt8)
 #guard Hiss.get (#[10, 20, 30] : Array UInt8) (-1) == .error .outOfBounds
 #guard Hiss.get (#[10, 20, 30] : Array UInt8) 3 == .error .outOfBounds
+#guard Hiss.slice (#[10, 20, 30, 40] : Array UInt8) 1 3 == .ok (#[20, 30] : Array UInt8)
+#guard Hiss.slice (#[10, 20, 30] : Array UInt8) 2 1 == .error .outOfBounds
+#guard Hiss.slice (#[10, 20, 30] : Array UInt8) (-1) 2 == .error .outOfBounds
+#guard Hiss.slice (#[10, 20, 30] : Array UInt8) 0 4 == .error .outOfBounds
 #guard Hiss.rangeCount 2 5 == 3
 #guard Hiss.rangeCount 5 2 == 0
 #guard Hiss.rangeCount (-2) 2 == 4
+
+-- Scalar min/max and 64-bit bit intrinsics (Goose stdlib)
+#guard Hiss.min (-1 : Int32) (5 : Int32) == (-1 : Int32)
+#guard Hiss.max (-1 : Int32) (5 : Int32) == (5 : Int32)
+#guard Hiss.min (10 : UInt32) (2 : UInt32) == (2 : UInt32)
+#guard Hiss.max (10 : UInt32) (2 : UInt32) == (10 : UInt32)
+#guard Hiss.clz (0 : UInt64) == (64 : Int64)
+#guard Hiss.clz (1 : UInt64) == (63 : Int64)
+#guard Hiss.clz (0xFFFFFFFF : UInt64) == (32 : Int64)
+#guard Hiss.clz (0x8000000000000000 : UInt64) == (0 : Int64)
+#guard Hiss.ctz (0 : UInt64) == (64 : Int64)
+#guard Hiss.ctz (1 : UInt64) == (0 : Int64)
+#guard Hiss.ctz (0x10 : UInt64) == (4 : Int64)
+#guard Hiss.ctz (0x8000000000000000 : UInt64) == (63 : Int64)
+#guard Hiss.popcount (0 : UInt64) == (0 : Int64)
+#guard Hiss.popcount (0xFF : UInt64) == (8 : Int64)
+#guard Hiss.popcount (0xFFFFFFFF : UInt64) == (32 : Int64)
+#guard Hiss.popcount (0x12345 : UInt64) == (7 : Int64)
+#guard Hiss.popcount (0xFFFFFFFFFFFFFFFF : UInt64) == (64 : Int64)
 
 -- Assert
 #guard Hiss.assert true == .ok ()

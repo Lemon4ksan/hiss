@@ -14,34 +14,34 @@ import tempfile
 from pathlib import Path
 
 TARGETS: list[tuple[str, str, str, list[str]]] = [
-    ("dom/utf8.goose", "AnserProofs.Gen.Utf8", "Utf8.lean", []),
+    ("dom/utf8.goose", "HissAnserProofs.Gen.Utf8", "Utf8.lean", []),
     (
         "selector/parser.goose",
-        "AnserProofs.Gen.SelectorParser",
+        "HissAnserProofs.Gen.SelectorParser",
         "SelectorParser.lean",
         ["--follow-imports", "--fn", "spec_*,sel_is_ident_*,sel_hex_val"],
     ),
     (
         "selector/matcher.goose",
-        "AnserProofs.Gen.SelectorMatcher",
+        "HissAnserProofs.Gen.SelectorMatcher",
         "SelectorMatcher.lean",
         ["--fn", "sel_matches_an_plus_b"],
     ),
     (
         "css/rule_index.goose",
-        "AnserProofs.Gen.Cascade",
+        "HissAnserProofs.Gen.Cascade",
         "Cascade.lean",
         ["--follow-imports", "--fn", "css_bloom_bits,fnv1a_ascii_lower,matched_decl_lt,calc_cascade_band"],
     ),
     (
         "storage/wal.goose",
-        "AnserProofs.Gen.Wal",
+        "HissAnserProofs.Gen.Wal",
         "Wal.lean",
         ["--fn", "wal_put_u32_le,wal_put_i64_le,decode_u32_le,decode_i64_le,wal_crc32"],
     ),
     (
         "dom/policy.goose",
-        "AnserProofs.Gen.Policy",
+        "HissAnserProofs.Gen.Policy",
         "Policy.lean",
         ["--fn", "policy_is_valid_*,policy_validate_*"],
     ),
@@ -100,7 +100,7 @@ def main() -> int:
         return 0
 
     hiss_bin = find_hiss_bin(repo_root)
-    gen_dir = repo_root / "lean" / "AnserProofs" / "Gen"
+    gen_dir = repo_root / "lean" / "HissAnserProofs" / "Gen"
     gen_dir.mkdir(parents=True, exist_ok=True)
 
     if args.check:

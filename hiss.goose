@@ -19,7 +19,7 @@ import emit.lean_fmt;
 import emit.lean_ctrl;
 import emit.lean;
 
-const VERSION: const u8[:] = "0.1.0"; // x-release-please-version
+const VERSION: const u8[:] = "0.2.0"; // x-release-please-version
 
 // Returns the current semantic version string of hiss.
 fn version() -> const u8[:] {

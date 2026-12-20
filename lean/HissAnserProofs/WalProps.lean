@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2026 Lemon4ksan
 
--- Formal proofs over `AnserProofs.Gen.Wal` (translated from anser/storage/wal.goose).
+-- Formal proofs over `HissAnserProofs.Gen.Wal` (translated from anser/storage/wal.goose).
 import Std.Tactic.BVDecide
-import AnserProofs.Gen.Wal
+import HissAnserProofs.Gen.Wal
 
-namespace AnserProofs.WalProps
+namespace HissAnserProofs.WalProps
 
 open Hiss
-open AnserProofs.Gen.Wal
+open HissAnserProofs.Gen.Wal
 
 -- Standard IEEE 802.3 CRC32 test vector: CRC32("123456789") = 0xCBF43926.
 #guard wal_crc32 #[49, 50, 51, 52, 53, 54, 55, 56, 57] == 0xCBF43926
@@ -133,4 +133,4 @@ theorem decode_i64_le_put_i64_le (v : Int64) :
     cast_u32_u64_eq, shr_u64_nat_eq, shl_u64_nat_eq, hc32]
   bv_decide
 
-end AnserProofs.WalProps
+end HissAnserProofs.WalProps

@@ -231,6 +231,10 @@ const FOR_FLAG_RANGE:      u8 = 1;
 const FOR_FLAG_ELEM:       u8 = 2;
 const FOR_FLAG_TWO_ARG:    u8 = 4;
 const FOR_FLAG_CONST:      u8 = 8;
+const FOR_FLAG_ELEM_IDX:   u8 = 16;
+const SLICE_FLAG_HAS_LO:   u8 = 1;
+const SLICE_FLAG_HAS_HI:   u8 = 2;
+const SLICE_FLAG_COLON:    u8 = 4;
 const STRUCT_LIT_HAS_REST: u8 = 1;
 const MATCH_FLAG_EXPR:     u8 = 1;
 const SYM_FLAG_CONST_REF:  u8 = 1;
@@ -749,6 +753,31 @@ fn classify_val_type(raw_type: const u8[:]) -> ValType, bool {
         return prim, is_ref_mut;
     }
     return container_val_type(base, is_ref_mut), is_ref_mut;
+}
+
+fn strip_ns_prefix(s: const u8[:]) -> const u8[:] {
+    var rest = trim_ascii_ws(s);
+    for step in 8 {
+        let idx = slice_find(rest, "::");
+        guard idx >= 0 && add_i64(idx, 2) <= rest.len else { break; }
+        let after = add_i64(idx, 2);
+        rest = rest[after..];
+    }
+    return trim_ascii_ws(rest);
+}
+
+fn is_minmax_builtin(name: const u8[:]) -> bool {
+    let base = strip_ns_prefix(name);
+    return base == "min" || base == "max";
+}
+
+fn is_bit_builtin(name: const u8[:]) -> bool {
+    let base = strip_ns_prefix(name);
+    return base == "clz" || base == "ctz" || base == "popcount";
+}
+
+fn is_scalar_builtin_name(name: const u8[:]) -> bool {
+    return is_minmax_builtin(name) || is_bit_builtin(name);
 }
 
 fn glob_match(pattern: const u8[:], text: const u8[:]) -> bool {

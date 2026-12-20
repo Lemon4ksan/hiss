@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2026 Lemon4ksan
 
--- Formal proofs over `AnserProofs.Gen.Policy` (translated from anser/dom/policy.goose).
+-- Formal proofs over `HissAnserProofs.Gen.Policy` (translated from anser/dom/policy.goose).
 import Std.Tactic.BVDecide
-import AnserProofs.Gen.Policy
+import HissAnserProofs.Gen.Policy
 
-namespace AnserProofs.PolicyProps
+namespace HissAnserProofs.PolicyProps
 
 open Hiss
-open AnserProofs.Gen.Policy
+open HissAnserProofs.Gen.Policy
 
 -- Ground-truth checks matching anser's `--allow-host` validation rules.
 #guard policy_validate_host_pattern #[101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109] == .ok true -- "example.com"
@@ -54,4 +54,4 @@ theorem policy_rejects_dotless_wildcard (c : UInt8) (hc : c ≠ 46) :
   have hc' : (c == 46) = false := beq_false_of_ne hc
   simp [policy_validate_host_pattern, Hiss.len, Hiss.get, hc', pure, Except.pure, bind, Except.bind]
 
-end AnserProofs.PolicyProps
+end HissAnserProofs.PolicyProps

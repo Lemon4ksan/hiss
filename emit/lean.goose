@@ -27,7 +27,17 @@ recursive fn needs_sc_lower(db: const CompilerDb&, st: const AnalysisState&, nod
         let cond_n = db.nodes[node_id].first;
         let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
         let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
-        return node_may_abort(db, st, then_n) || node_may_abort(db, st, else_n) || needs_sc_lower(db, st, cond_n);
+        return node_may_abort(db, st, then_n)
+            || node_may_abort(db, st, else_n)
+            || needs_sc_lower(db, st, cond_n)
+            || needs_sc_lower(db, st, then_n)
+            || needs_sc_lower(db, st, else_n);
+    }
+    if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
+        if call_has_mut_ref(db, st, node_id) { return true; }
+    }
+    if k == AstKind.MatchStmt && (db.nodes[node_id].flags & MATCH_FLAG_EXPR) != 0 {
+        if node_may_abort(db, st, node_id) || subtree_has_mut_ref(db, st, node_id) { return true; }
     }
     var child = db.nodes[node_id].first;
     for step in db.nodes.len {
@@ -81,6 +91,7 @@ fn write_mut_ref_rebind_call(
     ec:      EmitCtx&,
     node_id: i32,
     lhs_raw: const u8[:],
+    is_let:  bool,
     depth:   i32,
     out:     u8[>..]&,
 ) -> bool {
@@ -94,28 +105,7 @@ fn write_mut_ref_rebind_call(
     let callee = st.plans[pidx];
     var mr_tmps: u8[..64][..16] = [];
     var mr_tgts: u8[..64][..16] = [];
-    var pnode = db.nodes[callee.fn_node].first;
-    var anode = db.nodes[rhs].first;
-    for step in db.nodes.len {
-        guard pnode >= 0 && anode >= 0 else { break; }
-        if db.nodes[pnode].kind == AstKind.ParamDecl {
-            let ptd = parse_type_desc(db, text_of(db, db.nodes[pnode].aux_span));
-            if is_mut_ref_param(ptd) {
-                var tname: u8[>..] = [];
-                fresh_tmp(ec, tname);
-                var tb: u8[..64] = [];
-                copy_bounded_str(tb, tname[..]);
-                mr_tmps.push(tb);
-                var gb: u8[..64] = [];
-                copy_bounded_str(gb, trim_ascii_ws(text_of(db, db.nodes[anode].span)));
-                mr_tgts.push(gb);
-            }
-            pnode = db.nodes[pnode].next;
-            anode = db.nodes[anode].next;
-        } else {
-            break;
-        }
-    }
+    collect_mut_ref_bindings(db, st, ec, rhs, pidx, mr_tmps, mr_tgts);
     var call_args: u8[>..] = [];
     var acur = db.nodes[rhs].first;
     for step in db.nodes.len {
@@ -132,6 +122,8 @@ fn write_mut_ref_rebind_call(
         }
         acur = db.nodes[acur].next;
     }
+    var ret_tmps: u8[..64][..16] = [];
+    var ret_tgts: u8[..64][..16] = [];
     write_indent(out, depth);
     out.append("let ");
     let total_outs = add_i32(callee.ret_count, mr_tmps.len as i32);
@@ -143,7 +135,17 @@ fn write_mut_ref_rebind_call(
             for step in 16 {
                 let part, tail, has_comma = split_at_str(rest, ",");
                 if !first { out.append(", "); }
-                write_lean_ident(out, part);
+                if is_let {
+                    write_lean_ident(out, part);
+                } else {
+                    var tb: u8[..64] = [];
+                    write_tmp_name(ec, tb);
+                    ret_tmps.push(tb);
+                    var gb: u8[..64] = [];
+                    copy_bounded_str(gb, trim_ascii_ws(part));
+                    ret_tgts.push(gb);
+                    out.append(tb[..]);
+                }
                 first = false;
                 if !has_comma { break; }
                 rest = tail;
@@ -163,6 +165,14 @@ fn write_mut_ref_rebind_call(
     write_lean_ident(out, cname);
     out.append(call_args[..]);
     out.append("\n");
+    for i in ret_tmps.len {
+        if ret_tgts[i][..] == "_" { continue; }
+        write_indent(out, depth);
+        write_lean_ident(out, ret_tgts[i][..]);
+        out.append(" := ");
+        out.append(ret_tmps[i][..]);
+        out.append("\n");
+    }
     for i in mr_tmps.len {
         write_indent(out, depth);
         write_lean_ident(out, mr_tgts[i][..]);
@@ -183,7 +193,7 @@ fn write_let_stmt(
 ) {
     let rhs = db.nodes[node_id].first;
     let lhs_raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
-    if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, depth, out) { return; }
+    if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out) { return; }
     var rv: u8[>..] = [];
     emit_cond_val(db, st, ec, rhs, depth, out, rv);
     write_indent(out, depth);
@@ -213,8 +223,43 @@ fn write_assign_stmt(
     let op = db.nodes[node_id].op_tok;
     let rhs = db.nodes[node_id].first;
     if op == TOK_ASSIGN {
+        if write_mut_ref_rebind_call(db, st, ec, rhs, lhs, false, depth, out) { return; }
         var rv: u8[>..] = [];
         emit_cond_val(db, st, ec, rhs, depth, out, rv);
+        if slice_find(lhs, ",") >= 0 {
+            var tmps: u8[..64][..16] = [];
+            var tgts: u8[..64][..16] = [];
+            var rest = lhs;
+            for step in 16 {
+                let part, tail, has_comma = split_at_str(rest, ",");
+                var tb: u8[..64] = [];
+                write_tmp_name(ec, tb);
+                tmps.push(tb);
+                var gb: u8[..64] = [];
+                copy_bounded_str(gb, trim_ascii_ws(part));
+                tgts.push(gb);
+                if !has_comma { break; }
+                rest = tail;
+            }
+            write_indent(out, depth);
+            out.append("let (");
+            for i in tmps.len {
+                if i > 0 { out.append(", "); }
+                out.append(tmps[i][..]);
+            }
+            out.append(") := ");
+            out.append(rv[..]);
+            out.append("\n");
+            for i in tmps.len {
+                if tgts[i][..] == "_" { continue; }
+                write_indent(out, depth);
+                write_lean_ident(out, tgts[i][..]);
+                out.append(" := ");
+                out.append(tmps[i][..]);
+                out.append("\n");
+            }
+            return;
+        }
         write_indent(out, depth);
         write_lean_ident(out, lhs);
         out.append(" := ");
@@ -349,12 +394,46 @@ fn write_for_stmt(
     if (flags & FOR_FLAG_ELEM) != 0 {
         let iter_n = db.nodes[node_id].first;
         let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
-        write_indent(out, depth);
-        out.append("for ");
-        if vn == "_" { out.append("_"); } else { write_lean_ident(out, vn); }
-        out.append(" in ");
-        write_inline_expr(db, st, iter_n, out, false);
-        out.append(" do\n");
+        {
+            var iv: u8[>..] = [];
+            emit_cond_val(db, st, ec, iter_n, depth, out, iv);
+            if (flags & FOR_FLAG_ELEM_IDX) != 0 {
+                let braw, iraw, _ = split_at_str(vraw, ",");
+                let bn = trim_ascii_ws(braw);
+                let iname = trim_ascii_ws(iraw);
+                var pn: u8[..64] = [];
+                write_tmp_name(ec, pn);
+                write_indent(out, depth);
+                out.append("for ");
+                out.append(pn[..]);
+                out.append(" in (");
+                out.append(iv[..]);
+                out.append(").zipIdx do\n");
+                if bn != "_" {
+                    write_indent(out, add_i32(depth, 1));
+                    out.append("let ");
+                    write_lean_ident(out, bn);
+                    out.append(" : UInt8 := ");
+                    out.append(pn[..]);
+                    out.append(".1\n");
+                }
+                if iname != "_" {
+                    write_indent(out, add_i32(depth, 1));
+                    out.append("let ");
+                    write_lean_ident(out, iname);
+                    out.append(" : Int64 := Int64.ofNat ");
+                    out.append(pn[..]);
+                    out.append(".2\n");
+                }
+            } else {
+                write_indent(out, depth);
+                out.append("for ");
+                if vn == "_" { out.append("_"); } else { write_lean_ident(out, vn); }
+                out.append(" in ");
+                out.append(iv[..]);
+                out.append(" do\n");
+            }
+        }
         write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out);
         return;
     }
@@ -444,7 +523,7 @@ fn write_call_stmt(
             return;
         }
     }
-    if write_mut_ref_rebind_call(db, st, ec, node_id, "", depth, out) { return; }
+    if write_mut_ref_rebind_call(db, st, ec, node_id, "", true, depth, out) { return; }
     let monadic = is_abort_callee_node(db, st, node_id);
     var call_args: u8[>..] = [];
     var child = db.nodes[node_id].first;
@@ -501,6 +580,108 @@ recursive fn write_if_stmt(
     }
 }
 
+fn is_exhaustive_enum_match(db: const CompilerDb&, match_id: i32, scrut_sym: i32) -> bool {
+    guard scrut_sym >= 0 && scrut_sym < db.symbols.len && db.symbols[scrut_sym].kind == SymKind.EnumSym else {
+        return false;
+    }
+    let e_node = db.symbols[scrut_sym].decl_node;
+    guard e_node >= 0 && e_node < db.nodes.len else { return false; }
+    let scrut = db.nodes[match_id].first;
+    guard scrut >= 0 && scrut < db.nodes.len else { return false; }
+    var v = db.nodes[e_node].first;
+    for step in db.nodes.len {
+        guard v >= 0 && v < db.nodes.len else { return true; }
+        let vname = trim_ascii_ws(text_of(db, db.nodes[v].span));
+        var covered = false;
+        var arm = db.nodes[scrut].next;
+        for astep in db.nodes.len {
+            guard arm >= 0 && arm < db.nodes.len else { break; }
+            var rest = trim_ascii_ws(text_of(db, db.nodes[arm].span));
+            for pstep in inc_i64(rest.len) {
+                let part, tail, has_comma = split_at_str(rest, ",");
+                let p = strip_ns_prefix(part);
+                if p == "_" || p == vname {
+                    covered = true;
+                    break;
+                }
+                let _, after_dot, has_dot = split_at_str(p, ".");
+                if has_dot && trim_ascii_ws(after_dot) == vname {
+                    covered = true;
+                    break;
+                }
+                if !has_comma { break; }
+                rest = tail;
+            }
+            if covered { break; }
+            arm = db.nodes[arm].next;
+        }
+        if !covered { return false; }
+        v = db.nodes[v].next;
+    }
+    return false;
+}
+
+recursive fn write_match_stmt(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let scrut = db.nodes[node_id].first;
+    guard scrut >= 0 && scrut < db.nodes.len else { return; }
+    let scrut_sym = if db.nodes[scrut].ty_kind == TyKind.Enum { db.nodes[scrut].ty_sym } else { -1 };
+    let exhaustive = is_exhaustive_enum_match(db, node_id, scrut_sym);
+    var arm_count: i32 = 0;
+    var ac = db.nodes[scrut].next;
+    for step in db.nodes.len {
+        guard ac >= 0 && ac < db.nodes.len else { break; }
+        arm_count = inc_i32(arm_count);
+        ac = db.nodes[ac].next;
+    }
+    var stmp: u8[..64] = [];
+    {
+        var sv: u8[>..] = [];
+        emit_cond_val(db, st, ec, scrut, depth, out, sv);
+        write_tmp_name(ec, stmp);
+        write_indent(out, depth);
+        out.append("let ");
+        out.append(stmp[..]);
+        out.append(" := ");
+        out.append(sv[..]);
+        out.append("\n");
+    }
+    var arm = db.nodes[scrut].next;
+    var first = true;
+    for idx in arm_count {
+        guard arm >= 0 && arm < db.nodes.len else { break; }
+        let pat_raw = text_of(db, db.nodes[arm].span);
+        let body = db.nodes[arm].first;
+        let is_else = is_pat_wildcard(pat_raw) || (exhaustive && inc_i32(idx) == arm_count && !first);
+        write_indent(out, depth);
+        if is_else {
+            out.append(if first { "if true then\n" } else { "else\n" });
+            if body >= 0 && db.nodes[body].kind == AstKind.Block {
+                write_block_stmts(db, st, ec, body, add_i32(depth, 1), out);
+            } else {
+                write_stmt(db, st, ec, body, add_i32(depth, 1), out);
+            }
+            break;
+        }
+        out.append(if first { "if " } else { "else if " });
+        write_match_pat_cond(db, scrut_sym, stmp[..], pat_raw, out);
+        out.append(" then\n");
+        if body >= 0 && db.nodes[body].kind == AstKind.Block {
+            write_block_stmts(db, st, ec, body, add_i32(depth, 1), out);
+        } else {
+            write_stmt(db, st, ec, body, add_i32(depth, 1), out);
+        }
+        first = false;
+        arm = db.nodes[arm].next;
+    }
+}
+
 recursive fn write_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -515,6 +696,7 @@ recursive fn write_stmt(
     if k == AstKind.AssignStmt { write_assign_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.ReturnStmt { write_return_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.IfStmt { write_if_stmt(db, st, ec, node_id, depth, out); return; }
+    if k == AstKind.MatchStmt { write_match_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.ForStmt { write_for_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.GuardStmt {
         let cond_n = db.nodes[node_id].first;
@@ -665,14 +847,17 @@ fn write_fn_def(
     }
     out.append(" : ");
     let total_outs = add_i32(plan.ret_count, plan.mut_ref_count);
+    var ret_buf: u8[>..] = [];
+    write_ret_tuple_type(db, plan, ret_buf);
     if plan.may_abort {
         out.append("Res ");
-        if total_outs > 1 { out.append("("); }
-        write_ret_tuple_type(db, plan, out);
-        if total_outs > 1 { out.append(")"); }
+        let need_paren = total_outs > 1 || slice_find(ret_buf[..], " ") >= 0;
+        if need_paren { out.append("("); }
+        out.append(ret_buf[..]);
+        if need_paren { out.append(")"); }
         out.append(" := do\n");
     } else {
-        write_ret_tuple_type(db, plan, out);
+        out.append(ret_buf[..]);
         out.append(" := Id.run do\n");
     }
     for i in ec.mut_ref_names.len {
@@ -833,11 +1018,11 @@ fn emit_lean_module(
     write_lean_namespace(db, path, ns_override, ns_buf);
     out.append(ns_buf[..]);
     out.append("\n\n");
-    for ti in st.used_types.len {
-        write_type_decl(db, st, st.used_types[ti], out);
-    }
     for ci in st.used_consts.len {
         write_const_decl(db, st, st.used_consts[ci], out);
+    }
+    for ti in st.used_types.len {
+        write_type_decl(db, st, st.used_types[ti], out);
     }
     var fn_buf: u8[>..] = [];
     for ti in st.topo.len {

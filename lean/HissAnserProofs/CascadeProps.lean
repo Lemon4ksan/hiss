@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Copyright (c) 2026 Lemon4ksan
 
--- Formal proofs over `AnserProofs.Gen.Cascade` (translated from anser/css/rule_index.goose).
+-- Formal proofs over `HissAnserProofs.Gen.Cascade` (translated from anser/css/rule_index.goose).
 import Std.Tactic.BVDecide
-import AnserProofs.Gen.Cascade
+import HissAnserProofs.Gen.Cascade
 
-namespace AnserProofs.CascadeProps
+namespace HissAnserProofs.CascadeProps
 
 open Hiss
-open AnserProofs.Gen.Cascade
+open HissAnserProofs.Gen.Cascade
 
 -- CSS Cascade Level 5 ordering ground-truth checks.
 #guard calc_cascade_band .UserAgent 0 false false == (0, 0)
@@ -71,4 +71,4 @@ theorem css_bloom_bits_or_subset (m : UInt64) (h : UInt32) :
     ((m ||| css_bloom_bits h) &&& css_bloom_bits h) = css_bloom_bits h := by
   bv_decide
 
-end AnserProofs.CascadeProps
+end HissAnserProofs.CascadeProps
