@@ -8,10 +8,11 @@ import std;
 import model.db;
 
 struct TypeDesc {
-    kind:     TyKind = TyKind.Unknown,
-    sym_id:   i32    = -1,
-    is_ref:   bool   = false,
-    is_const: bool   = false,
+    kind:      TyKind = TyKind.Unknown,
+    sym_id:    i32    = -1,
+    elem_kind: TyKind = TyKind.Unknown,
+    is_ref:    bool   = false,
+    is_const:  bool   = false,
 }
 
 struct ScopeEntry {
@@ -25,6 +26,7 @@ struct TypeCtx {
     locals:    ScopeEntry[>..]&,
     ret_kinds: TyKind[>..]&,
     ret_syms:  i32[>..]&,
+    ret_elems: TyKind[>..]&,
     cur_depth: i32 = 0,
 }
 
@@ -36,12 +38,51 @@ fn prim_ty(k: TyKind) -> TypeDesc {
     return TypeDesc { kind: k, .. };
 }
 
-fn parse_slice_or_buf_ty(t: const u8[:], is_const: bool, is_ref: bool) -> TypeDesc {
+fn parse_slice_elem_ty(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
+    let e = trim_ascii_ws(raw);
+    if e.len == 0 || slice_starts_with(e, "const ") {
+        return TypeDesc { kind: TyKind.Unsupported, .. };
+    }
+    if slice_find(e, "[") >= 0 || slice_find(e, "]") >= 0 || slice_find(e, "&") >= 0 {
+        return TypeDesc { kind: TyKind.Unsupported, .. };
+    }
+    if slice_find(e, "?") >= 0 || slice_find(e, "<") >= 0 {
+        return TypeDesc { kind: TyKind.Unsupported, .. };
+    }
+    let pk = ty_kind_from_prim_name(e);
+    if pk != TyKind.Unknown && pk != TyKind.Void {
+        return prim_ty(pk);
+    }
+    let sym = find_symbol(db, e);
+    if sym >= 0 && sym < db.symbols.len {
+        let sk = db.symbols[sym].kind;
+        if sk == SymKind.StructSym {
+            return TypeDesc { kind: TyKind.Struct, sym_id: sym, .. };
+        }
+        if sk == SymKind.EnumSym {
+            return TypeDesc { kind: TyKind.Enum, sym_id: sym, .. };
+        }
+    }
+    return TypeDesc { kind: TyKind.Unsupported, .. };
+}
+
+fn parse_slice_or_buf_ty(db: const CompilerDb&, t: const u8[:], is_const: bool, is_ref: bool) -> TypeDesc {
     if t == "u8[:]" {
-        return TypeDesc { kind: TyKind.ByteSlice, is_ref: false, is_const: is_const, .. };
+        return TypeDesc { kind: TyKind.ByteSlice, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, .. };
     }
     if t == "u8[>..]" {
-        return TypeDesc { kind: TyKind.ByteBuf, is_ref: is_ref, is_const: is_const, .. };
+        return TypeDesc { kind: TyKind.ByteBuf, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, .. };
+    }
+    if slice_ends_with(t, "[:]") && t.len > 3 {
+        let elem_raw = trim_ascii_ws(t[..sub_i64(t.len, 3)]);
+        if elem_raw == "u8" {
+            return TypeDesc { kind: TyKind.ByteSlice, elem_kind: TyKind.U8, is_ref: is_ref, is_const: is_const, .. };
+        }
+        let etd = parse_slice_elem_ty(db, elem_raw);
+        if etd.kind == TyKind.Unsupported || etd.kind == TyKind.Unknown {
+            return TypeDesc { kind: TyKind.Unsupported, .. };
+        }
+        return TypeDesc { kind: TyKind.Slice, sym_id: etd.sym_id, elem_kind: etd.kind, is_ref: is_ref, is_const: is_const };
     }
     return TypeDesc { kind: TyKind.Unsupported, .. };
 }
@@ -65,7 +106,7 @@ fn parse_type_desc(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
         return TypeDesc { kind: TyKind.Unsupported, .. };
     }
     if slice_find(t, "[") >= 0 {
-        return parse_slice_or_buf_ty(t, is_const, is_ref);
+        return parse_slice_or_buf_ty(db, t, is_const, is_ref);
     }
     let pk = ty_kind_from_prim_name(t);
     if pk != TyKind.Unknown {
@@ -75,10 +116,10 @@ fn parse_type_desc(db: const CompilerDb&, raw: const u8[:]) -> TypeDesc {
     if sym >= 0 && sym < db.symbols.len {
         let sk = db.symbols[sym].kind;
         if sk == SymKind.StructSym {
-            return TypeDesc { kind: TyKind.Struct, sym_id: sym, is_ref: is_ref, is_const: is_const };
+            return TypeDesc { kind: TyKind.Struct, sym_id: sym, is_ref: is_ref, is_const: is_const, .. };
         }
         if sk == SymKind.EnumSym {
-            return TypeDesc { kind: TyKind.Enum, sym_id: sym, is_ref: is_ref, is_const: is_const };
+            return TypeDesc { kind: TyKind.Enum, sym_id: sym, is_ref: is_ref, is_const: is_const, .. };
         }
     }
     return TypeDesc { kind: TyKind.Unsupported, .. };
@@ -121,9 +162,11 @@ fn parse_ret_type_list(
     ret_span:  Span,
     out_kinds: TyKind[>..]&,
     out_syms:  i32[>..]&,
+    out_elems: TyKind[>..]&,
 ) {
     out_kinds.clear();
     out_syms.clear();
+    out_elems.clear();
     let raw = trim_ascii_ws(text_of(db, ret_span));
     if raw.len == 0 || raw == "void" { return; }
     var rest = raw;
@@ -132,6 +175,7 @@ fn parse_ret_type_list(
         let td = parse_type_desc(db, part);
         out_kinds.push(td.kind);
         out_syms.push(td.sym_id);
+        out_elems.push(td.elem_kind);
         if !has_comma { break; }
         rest = tail;
     }
@@ -197,6 +241,7 @@ fn record_node_ty(db: CompilerDb&, node_id: i32, td: TypeDesc) -> TypeDesc {
     guard node_id >= 0 && node_id < db.nodes.len else { return td; }
     db.nodes[node_id].ty_kind = td.kind;
     db.nodes[node_id].ty_sym = td.sym_id;
+    db.nodes[node_id].elem_ty = td.elem_kind;
     return td;
 }
 
@@ -283,6 +328,12 @@ fn infer_call_args(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fn_node: i32) {
         if is_int_ty(p_ty.kind) && is_int_or_lit(at.kind) {
             mark_coercion(db, arg_n, p_ty.kind);
         }
+        if p_ty.is_ref && !p_ty.is_const && db.nodes[arg_n].kind == AstKind.Ident {
+            let lidx = find_local(db, ctx, trim_ascii_ws(text_of(db, db.nodes[arg_n].span)));
+            if lidx < 0 || !ctx.locals[lidx].is_var {
+                db.nodes[arg_n].flags = db.nodes[arg_n].flags | IDENT_FLAG_IMMUT;
+            }
+        }
         arg_n = db.nodes[arg_n].next;
     }
 }
@@ -349,13 +400,14 @@ fn infer_call_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeD
     if fn_node < 0 {
         return record_node_ty(db, node_id, unknown_ty());
     }
-    var rks:   TyKind[>..] = [];
-    var rsyms: i32[>..]    = [];
-    parse_ret_type_list(db, db.nodes[fn_node].aux_span, rks, rsyms);
+    var rks:     TyKind[>..] = [];
+    var rsyms:   i32[>..]    = [];
+    var r_elems: TyKind[>..] = [];
+    parse_ret_type_list(db, db.nodes[fn_node].aux_span, rks, rsyms, r_elems);
     if rks.len == 0 {
         return record_node_ty(db, node_id, prim_ty(TyKind.Void));
     }
-    return record_node_ty(db, node_id, TypeDesc { kind: rks[0], sym_id: rsyms[0], .. });
+    return record_node_ty(db, node_id, TypeDesc { kind: rks[0], sym_id: rsyms[0], elem_kind: r_elems[0], .. });
 }
 
 fn infer_field_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
@@ -370,7 +422,7 @@ fn infer_field_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
         }
     }
     let bt = infer_expr(db, ctx, base, unknown_ty());
-    if (bt.kind == TyKind.ByteSlice || bt.kind == TyKind.ByteBuf) && fname == "len" {
+    if is_slice_or_buf_ty(bt.kind) && fname == "len" {
         return record_node_ty(db, node_id, prim_ty(TyKind.I64));
     }
     if bt.kind == TyKind.Struct {
@@ -433,8 +485,11 @@ fn infer_slice_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
         if is_int_or_lit(it.kind) { mark_coercion(db, cur, TyKind.I64); }
         cur = db.nodes[cur].next;
     }
-    if (flags & SLICE_FLAG_COLON) == 0 && (bt.kind == TyKind.ByteSlice || bt.kind == TyKind.ByteBuf) {
-        return record_node_ty(db, node_id, TypeDesc { kind: TyKind.ByteSlice, is_const: bt.is_const, .. });
+    if (flags & SLICE_FLAG_COLON) == 0 && is_slice_or_buf_ty(bt.kind) {
+        if bt.kind == TyKind.Slice {
+            return record_node_ty(db, node_id, TypeDesc { kind: TyKind.Slice, sym_id: bt.sym_id, elem_kind: bt.elem_kind, is_const: bt.is_const, .. });
+        }
+        return record_node_ty(db, node_id, TypeDesc { kind: TyKind.ByteSlice, elem_kind: TyKind.U8, is_const: bt.is_const, .. });
     }
     return record_node_ty(db, node_id, unknown_ty());
 }
@@ -508,9 +563,12 @@ recursive fn infer_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: 
     if k == AstKind.IndexExpr {
         let base = db.nodes[node_id].first;
         let idx = if base >= 0 { db.nodes[base].next } else { -1 };
-        infer_expr(db, ctx, base, unknown_ty());
+        let bt = infer_expr(db, ctx, base, unknown_ty());
         let it = infer_expr(db, ctx, idx, prim_ty(TyKind.I64));
         if is_int_or_lit(it.kind) { mark_coercion(db, idx, TyKind.I64); }
+        if bt.kind == TyKind.Slice {
+            return record_node_ty(db, node_id, TypeDesc { kind: bt.elem_kind, sym_id: bt.sym_id, .. });
+        }
         return record_node_ty(db, node_id, prim_ty(TyKind.U8));
     }
     if k == AstKind.SliceExpr { return infer_slice_expr(db, ctx, node_id); }
@@ -524,10 +582,11 @@ fn type_let_multi(db: CompilerDb&, ctx: TypeCtx&, lhs_span: Span, rhs_id: i32) {
         return;
     }
     let fn_node = find_fn_decl_by_name(db, trim_ascii_ws(text_of(db, db.nodes[rhs_id].span)));
-    var rks:   TyKind[>..] = [];
-    var rsyms: i32[>..]    = [];
+    var rks:     TyKind[>..] = [];
+    var rsyms:   i32[>..]    = [];
+    var r_elems: TyKind[>..] = [];
     if fn_node >= 0 {
-        parse_ret_type_list(db, db.nodes[fn_node].aux_span, rks, rsyms);
+        parse_ret_type_list(db, db.nodes[fn_node].aux_span, rks, rsyms, r_elems);
     }
     let raw = trim_ascii_ws(text_of(db, lhs_span));
     var rest = raw;
@@ -536,7 +595,7 @@ fn type_let_multi(db: CompilerDb&, ctx: TypeCtx&, lhs_span: Span, rhs_id: i32) {
         let part, tail, has_comma = split_at_str(rest, ",");
         let sp = Span { file_id: lhs_span.file_id, at: at_off, len: part.len as i32, line: lhs_span.line, col: lhs_span.col };
         let td = if idx < rks.len {
-            TypeDesc { kind: rks[idx], sym_id: rsyms[idx], .. }
+            TypeDesc { kind: rks[idx], sym_id: rsyms[idx], elem_kind: r_elems[idx], .. }
         } else {
             unknown_ty()
         };
@@ -571,13 +630,58 @@ fn type_let_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     };
     db.nodes[node_id].ty_kind = final_ty.kind;
     db.nodes[node_id].ty_sym = final_ty.sym_id;
+    db.nodes[node_id].elem_ty = final_ty.elem_kind;
     push_local(ctx, lhs_span, final_ty, db.nodes[node_id].op_tok == TOK_VAR);
+}
+
+fn type_field_assign_stmt(
+    db:      CompilerDb&,
+    ctx:     TypeCtx&,
+    node_id: i32,
+    lhs:     const u8[:],
+    op:      u8,
+    rhs:     i32,
+) {
+    let base_raw, field_raw, _ = split_at_str(lhs, ".");
+    let valid_shape = slice_find(lhs, "[") < 0 && slice_find(lhs, ",") < 0 && slice_find(field_raw, ".") < 0;
+    let base = trim_ascii_ws(base_raw);
+    let field = trim_ascii_ws(field_raw);
+    let lidx = if valid_shape { find_local(db, ctx, base) } else { -1 };
+    let ok_base = lidx >= 0 && ctx.locals[lidx].is_var && ctx.locals[lidx].ty.kind == TyKind.Struct;
+    let struct_sym = if ok_base { ctx.locals[lidx].ty.sym_id } else { -1 };
+    var f_node: i32 = -1;
+    var ftd = unknown_ty();
+    if ok_base {
+        f_node, ftd = find_struct_field(db, struct_sym, field);
+    }
+    let ok_field = f_node >= 0 && ftd.kind != TyKind.Unsupported && ftd.kind != TyKind.Unknown;
+    if ok_field {
+        db.nodes[node_id].flags = db.nodes[node_id].flags | ASSIGN_FLAG_FIELD;
+        db.nodes[node_id].ty_kind = ftd.kind;
+        db.nodes[node_id].ty_sym = struct_sym;
+    } else {
+        db.nodes[node_id].ty_kind = TyKind.Unsupported;
+    }
+    if rhs < 0 { return; }
+    if op == TOK_SHLEQ || op == TOK_SHREQ {
+        infer_expr(db, ctx, rhs, unknown_ty());
+        return;
+    }
+    let exp = if ok_field { ftd } else { unknown_ty() };
+    let rt = infer_expr(db, ctx, rhs, exp);
+    if ok_field && is_int_ty(ftd.kind) && is_int_or_lit(rt.kind) {
+        mark_coercion(db, rhs, ftd.kind);
+    }
 }
 
 fn type_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     let lhs = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let op = db.nodes[node_id].op_tok;
     let rhs = db.nodes[node_id].first;
+    if slice_find(lhs, ".") >= 0 {
+        type_field_assign_stmt(db, ctx, node_id, lhs, op, rhs);
+        return;
+    }
     let lidx = find_local(db, ctx, lhs);
     let lty = if lidx >= 0 { ctx.locals[lidx].ty } else { unknown_ty() };
     db.nodes[node_id].ty_kind = lty.kind;
@@ -597,7 +701,7 @@ fn type_return_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     for idx in db.nodes.len {
         guard cur >= 0 && cur < db.nodes.len else { break; }
         let exp = if idx < ctx.ret_kinds.len {
-            TypeDesc { kind: ctx.ret_kinds[idx], sym_id: ctx.ret_syms[idx], .. }
+            TypeDesc { kind: ctx.ret_kinds[idx], sym_id: ctx.ret_syms[idx], elem_kind: ctx.ret_elems[idx], .. }
         } else {
             unknown_ty()
         };
@@ -634,9 +738,13 @@ recursive fn type_for_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
         let iter = db.nodes[node_id].first;
         body = if iter >= 0 { db.nodes[iter].next } else { -1 };
         let it = infer_expr(db, ctx, iter, unknown_ty());
-        if it.kind == TyKind.ByteSlice || it.kind == TyKind.ByteBuf {
+        if is_slice_or_buf_ty(it.kind) {
             db.nodes[node_id].flags = db.nodes[node_id].flags | FOR_FLAG_ELEM;
-            v_ty = prim_ty(TyKind.U8);
+            v_ty = if it.kind == TyKind.Slice {
+                TypeDesc { kind: it.elem_kind, sym_id: it.sym_id, .. }
+            } else {
+                prim_ty(TyKind.U8)
+            };
         } else {
             db.nodes[node_id].flags = db.nodes[node_id].flags | FOR_FLAG_RANGE;
             v_ty = if is_int_ty(it.kind) { it } else { prim_ty(TyKind.I64) };
@@ -648,8 +756,9 @@ recursive fn type_for_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
         db.nodes[node_id].flags = db.nodes[node_id].flags | FOR_FLAG_ELEM_IDX;
         let bsp = put_text(db, trim_ascii_ws(braw));
         let isp = put_text(db, trim_ascii_ws(iraw));
-        db.nodes[node_id].ty_kind = TyKind.U8;
-        push_local(ctx, bsp, prim_ty(TyKind.U8), false);
+        db.nodes[node_id].ty_kind = v_ty.kind;
+        db.nodes[node_id].ty_sym = v_ty.sym_id;
+        push_local(ctx, bsp, v_ty, false);
         push_local(ctx, isp, prim_ty(TyKind.I64), false);
     } else {
         let vname, vtype, has_col = split_at_str(var_name, ":");
@@ -664,6 +773,7 @@ recursive fn type_for_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
             col:     db.nodes[node_id].span.col,
         };
         db.nodes[node_id].ty_kind = v_ty.kind;
+        db.nodes[node_id].ty_sym = v_ty.sym_id;
         push_local(ctx, vsp, v_ty, false);
     }
     type_block(db, ctx, body);
@@ -738,11 +848,12 @@ recursive fn type_block(db: CompilerDb&, ctx: TypeCtx&, block_id: i32) {
 }
 
 fn type_check_function(db: CompilerDb&, fn_node: i32) {
-    var locals: ScopeEntry[>..] = [];
-    var rks:    TyKind[>..]     = [];
-    var rsyms:  i32[>..]        = [];
-    var ctx = TypeCtx { locals: locals, ret_kinds: rks, ret_syms: rsyms, cur_depth: 0 };
-    parse_ret_type_list(db, db.nodes[fn_node].aux_span, ctx.ret_kinds, ctx.ret_syms);
+    var locals:  ScopeEntry[>..] = [];
+    var rks:     TyKind[>..]     = [];
+    var rsyms:   i32[>..]        = [];
+    var r_elems: TyKind[>..]     = [];
+    var ctx = TypeCtx { locals: locals, ret_kinds: rks, ret_syms: rsyms, ret_elems: r_elems, cur_depth: 0 };
+    parse_ret_type_list(db, db.nodes[fn_node].aux_span, ctx.ret_kinds, ctx.ret_syms, ctx.ret_elems);
     var child = db.nodes[fn_node].first;
     var body_n: i32 = -1;
     for step in db.nodes.len {
@@ -761,10 +872,11 @@ fn type_check_function(db: CompilerDb&, fn_node: i32) {
 }
 
 fn type_check_const_and_struct(db: CompilerDb&, cur: i32) {
-    var locals: ScopeEntry[>..] = [];
-    var rks:    TyKind[>..]     = [];
-    var rsyms:  i32[>..]        = [];
-    var ctx = TypeCtx { locals: locals, ret_kinds: rks, ret_syms: rsyms, cur_depth: 0 };
+    var locals:  ScopeEntry[>..] = [];
+    var rks:     TyKind[>..]     = [];
+    var rsyms:   i32[>..]        = [];
+    var r_elems: TyKind[>..]     = [];
+    var ctx = TypeCtx { locals: locals, ret_kinds: rks, ret_syms: rsyms, ret_elems: r_elems, cur_depth: 0 };
     let k = db.nodes[cur].kind;
     if k == AstKind.ConstDecl {
         let rhs = db.nodes[cur].first;

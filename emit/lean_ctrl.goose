@@ -189,7 +189,7 @@ fn write_field_inline(
         write_lean_ident(out, fname);
         return;
     }
-    if base >= 0 && (db.nodes[base].ty_kind == TyKind.ByteSlice || db.nodes[base].ty_kind == TyKind.ByteBuf) {
+    if base >= 0 && is_slice_or_buf_ty(db.nodes[base].ty_kind) {
         if fname == "len" {
             if paren { out.append("("); }
             out.append("Hiss.len ");

@@ -5,3 +5,5 @@
 import Hiss.Tests
 import HissTests.Gen.Basic
 import HissTests.Props
+import HissTests.Gen.StepSubset
+import HissTests.StepSubsetProps

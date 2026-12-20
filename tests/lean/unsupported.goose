@@ -10,6 +10,23 @@
 // CHECK: caller_skip_ok
 // CHECK: nonscalar_const_skip_ok
 // CHECK: signed_clz_skip_ok
+// CHECK: mut_byte_slice_ret_skip_ok
+// CHECK: mut_i32_slice_ret_skip_ok
+// CHECK: byte_buf_slice_ret_skip_ok
+// CHECK: nested_slice_skip_ok
+// CHECK: two_struct_mut_ref_skip_ok
+// CHECK: struct_ref_field_skip_ok
+// CHECK: struct_slice_field_skip_ok
+// CHECK: struct_array_field_skip_ok
+// CHECK: alias_two_scalar_ref_skip_ok
+// CHECK: alias_struct_val_skip_ok
+// CHECK: alias_buf_slice_skip_ok
+// CHECK: non_ident_mut_ref_skip_ok
+// CHECK: immut_mut_ref_skip_ok
+// CHECK: nested_field_assign_skip_ok
+// CHECK: index_assign_skip_ok
+// CHECK: immut_field_assign_skip_ok
+// CHECK: struct_const_ref_skip_ok
 
 import std;
 import hiss from "../..";
@@ -83,5 +100,107 @@ fn main() {
         "-- hiss: skipped f: unsupported call to unknown or stdlib fn clz",
         "call to unknown or stdlib fn clz",
         "signed_clz_skip_ok",
+    );
+    check_skip(
+        "fn f(s: const u8[:]) -> u8[:] { return s; }",
+        "-- hiss: skipped f: unsupported unsupported return type",
+        "unsupported return type",
+        "mut_byte_slice_ret_skip_ok",
+    );
+    check_skip(
+        "fn f(s: i32[:]) -> i32 { return s[0]; }",
+        "-- hiss: skipped f: unsupported unsupported parameter type",
+        "unsupported parameter type",
+        "mut_i32_slice_ret_skip_ok",
+    );
+    check_skip(
+        "fn f(out: u8[>..]&, s: const u8[:]) -> const u8[:] { out.push(0); return s; }",
+        "-- hiss: skipped f: unsupported slice return with mutable buffer param",
+        "slice return with mutable buffer param",
+        "byte_buf_slice_ret_skip_ok",
+    );
+    check_skip(
+        "fn f(s: const u8[:][:]) -> i64 { return s.len; }",
+        "-- hiss: skipped f: unsupported unsupported parameter type",
+        "unsupported parameter type",
+        "nested_slice_skip_ok",
+    );
+    check_skip(
+        "struct S { x: i32 = 0, } fn f(a: S&, b: S&) { a.x = b.x; }",
+        "-- hiss: skipped f: unsupported multiple mutable struct& parameters",
+        "multiple mutable struct& parameters",
+        "two_struct_mut_ref_skip_ok",
+    );
+    check_skip(
+        "struct Bad { p: i32&, } fn f(b: Bad&) { }",
+        "-- hiss: skipped f: unsupported unsupported parameter type",
+        "unsupported parameter type",
+        "struct_ref_field_skip_ok",
+    );
+    check_skip(
+        "struct Bad { s: const u8[:], } fn f(b: Bad&) { }",
+        "-- hiss: skipped f: unsupported unsupported parameter type",
+        "unsupported parameter type",
+        "struct_slice_field_skip_ok",
+    );
+    check_skip(
+        "struct Bad { a: u8[4], } fn f(b: Bad&) { }",
+        "-- hiss: skipped f: unsupported unsupported parameter type",
+        "unsupported parameter type",
+        "struct_array_field_skip_ok",
+    );
+    check_skip(
+        "fn inc2(a: i64&, b: i64&) { a += 1; b += 1; } fn caller(x: i64) { var v = x; inc2(v, v); }",
+        "-- hiss: skipped caller: unsupported aliased mutable ref argument",
+        "aliased mutable ref argument",
+        "alias_two_scalar_ref_skip_ok",
+    );
+    check_skip(
+        "struct S { x: i32 = 0, } fn copy_x(a: S&, b: S) { a.x = b.x; } fn caller() { var s = S { .. }; copy_x(s, s); }",
+        "-- hiss: skipped caller: unsupported aliased mutable ref argument",
+        "aliased mutable ref argument",
+        "alias_struct_val_skip_ok",
+    );
+    check_skip(
+        "fn feed(out: u8[>..]&, src: const u8[:]) { out.append(src); } fn caller(out: u8[>..]&) { feed(out, out[..]); }",
+        "-- hiss: skipped caller: unsupported aliased mutable ref argument",
+        "aliased mutable ref argument",
+        "alias_buf_slice_skip_ok",
+    );
+    check_skip(
+        "struct S { x: i32 = 0, } fn bump(v: i32&) { v += 1; } fn caller(s: S&) { bump(s.x); }",
+        "-- hiss: skipped caller: unsupported non-identifier mutable ref argument",
+        "non-identifier mutable ref argument",
+        "non_ident_mut_ref_skip_ok",
+    );
+    check_skip(
+        "struct S { x: i32 = 0, } fn bump(s: S&) { s.x += 1; } fn caller() { let s = S { .. }; bump(s); }",
+        "-- hiss: skipped caller: unsupported immutable mutable ref argument",
+        "immutable mutable ref argument",
+        "immut_mut_ref_skip_ok",
+    );
+    check_skip(
+        "struct Inner { v: i32 = 0, } struct Outer { inn: Inner, } fn f(o: Outer&) { o.inn.v = 1; }",
+        "-- hiss: skipped f: unsupported field or index assignment",
+        "field or index assignment",
+        "nested_field_assign_skip_ok",
+    );
+    check_skip(
+        "fn f(out: u8[>..]&) { out[0] = 1; }",
+        "-- hiss: skipped f: unsupported field or index assignment",
+        "field or index assignment",
+        "index_assign_skip_ok",
+    );
+    check_skip(
+        "struct S { x: i32 = 0, } fn f(s: S) { s.x = 1; }",
+        "-- hiss: skipped f: unsupported field or index assignment",
+        "field or index assignment",
+        "immut_field_assign_skip_ok",
+    );
+    check_skip(
+        "struct S { x: i32 = 0, } fn f(s: const S&) -> i32 { return s.x; }",
+        "-- hiss: skipped f: unsupported unsupported parameter type",
+        "unsupported parameter type",
+        "struct_const_ref_skip_ok",
     );
 }

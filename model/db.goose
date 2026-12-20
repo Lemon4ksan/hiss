@@ -214,6 +214,7 @@ enum TyKind {
     Enum,
     ByteSlice,
     ByteBuf,
+    Slice,
     Unsupported,
 }
 
@@ -240,11 +241,14 @@ const MATCH_FLAG_EXPR:     u8 = 1;
 const SYM_FLAG_CONST_REF:  u8 = 1;
 const SYM_FLAG_MUT_REF:    u8 = 2;
 const SYM_FLAG_IS_VAR:     u8 = 4;
+const ASSIGN_FLAG_FIELD:   u8 = 1;
+const IDENT_FLAG_IMMUT:    u8 = 1;
 
 struct AstNode {
     kind:      AstKind  = AstKind.Ident,
     val_type:  ValType  = ValType.Unknown,
     ty_kind:   TyKind   = TyKind.Unknown,
+    elem_ty:   TyKind   = TyKind.Unknown,
     coerce_ty: TyKind   = TyKind.Unknown,
     cast_mode: CastMode = CastMode.None,
     op_tok:    u8       = 0,
@@ -630,6 +634,10 @@ fn is_int_ty(k: TyKind) -> bool {
 
 fn is_int_or_lit(k: TyKind) -> bool {
     return k == TyKind.IntLit || is_int_ty(k);
+}
+
+fn is_slice_or_buf_ty(k: TyKind) -> bool {
+    return k == TyKind.ByteSlice || k == TyKind.ByteBuf || k == TyKind.Slice;
 }
 
 fn int_width(k: TyKind) -> i32 {
