@@ -17,6 +17,8 @@ struct EmitCtx {
     mut_ref_count: i32            = 0,
     mut_ref_names: u8[..64][..16] = [],
     in_abort_fn:   bool           = false,
+    defer_nodes:   i32[..8]       = [],
+    in_defer:      bool           = false,
     buf_overflow:  bool           = false,
 }
 
@@ -139,6 +141,14 @@ fn write_expr_atom(db: const CompilerDb&, node_id: i32, out: u8[>..]&) {
         return;
     }
     let raw = trim_ascii_ws(text_of(db, sp));
+    if k == AstKind.ArrayLit {
+        if raw.len == 0 {
+            out.append(if db.nodes[node_id].ty_kind == TyKind.ByteBuf { "(#[] : Array UInt8)" } else { "#[]" });
+            return;
+        }
+        write_lean_array_lit(raw, out);
+        return;
+    }
     if raw.len >= 2 && raw[0] == '"' {
         write_lean_byte_array_lit(out, raw);
         return;
@@ -294,6 +304,39 @@ fn write_bin_inline(
     if paren { out.append(")"); }
 }
 
+fn write_plan_ident(db: const CompilerDb&, st: const AnalysisState&, pidx: i32, out: u8[>..]&) {
+    let fn_node = st.plans[pidx].fn_node;
+    let name = trim_ascii_ws(text_of(db, db.nodes[fn_node].span));
+    if !st.plans[pidx].mangle_arity {
+        write_lean_ident(out, name);
+        return;
+    }
+    let clean = strip_ns_prefix(name);
+    var buf: u8[..128] = [];
+    copy_bounded_str(buf, clean);
+    if buf.len < buf.cap { buf.push('_'); }
+    let arity = count_fn_params(db, fn_node);
+    var abuf: u8[..16] = [];
+    if arity == 0 {
+        abuf.push('0');
+    } else {
+        var n = arity;
+        var rev: u8[..16] = [];
+        for step in 12 {
+            guard n > 0 else { break; }
+            rev.push('0' + ((n % 10) as u8));
+            n = n / 10;
+        }
+        for step in rev.len {
+            abuf.push(rev[sub_i64(dec_i64(rev.len), step)]);
+        }
+    }
+    for b in abuf[..] {
+        if buf.len < buf.cap { buf.push(b); }
+    }
+    out.append(buf[..]);
+}
+
 fn write_call_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -303,7 +346,10 @@ fn write_call_inline(
 ) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let is_assert = name == "assert" && db.nodes[node_id].kind == AstKind.CallExpr;
-    let bname = if db.nodes[node_id].kind == AstKind.CallExpr && find_plan_by_node(db, st, node_id) < 0 {
+    let pidx = find_plan_by_node(db, st, node_id);
+    let is_ext = pidx >= 0 && pidx < st.plans.len
+        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    let bname = if db.nodes[node_id].kind == AstKind.CallExpr && (pidx < 0 || is_ext) {
         lean_scalar_builtin_name(name)
     } else {
         ""
@@ -314,6 +360,8 @@ fn write_call_inline(
         out.append("Hiss.assert");
     } else if bname.len > 0 {
         out.append(bname);
+    } else if pidx >= 0 && pidx < st.plans.len {
+        write_plan_ident(db, st, pidx, out);
     } else {
         write_lean_ident(out, name);
     }
@@ -916,7 +964,9 @@ recursive fn lower_call_expr(
 ) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let pidx = find_plan_by_node(db, st, node_id);
-    let bname = if pidx < 0 && db.nodes[node_id].kind == AstKind.CallExpr {
+    let is_ext = pidx >= 0 && pidx < st.plans.len
+        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    let bname = if (pidx < 0 || is_ext) && db.nodes[node_id].kind == AstKind.CallExpr {
         lean_scalar_builtin_name(name)
     } else {
         ""
@@ -924,6 +974,10 @@ recursive fn lower_call_expr(
     var call_buf: u8[..2048] = [];
     if bname.len > 0 {
         bapp(ec, call_buf, bname);
+    } else if pidx >= 0 && pidx < st.plans.len && st.plans[pidx].mangle_arity {
+        var nb: u8[>..] = [];
+        write_plan_ident(db, st, pidx, nb);
+        bapp(ec, call_buf, nb[..]);
     } else {
         bapp_lean_ident(ec, call_buf, name);
     }

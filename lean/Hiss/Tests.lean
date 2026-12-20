@@ -80,6 +80,16 @@ namespace Hiss.Tests
 
 #guard Hiss.pop (#[10, 20, 30] : Array UInt8) == .ok (#[10, 20] : Array UInt8)
 #guard Hiss.pop (#[] : Array UInt8) == .error .outOfBounds
+#guard Hiss.set (#[1, 2, 3] : Array UInt8) 1 9 == .ok (#[1, 9, 3] : Array UInt8)
+#guard Hiss.set (#[1, 2, 3] : Array UInt8) (-1) 9 == .error .outOfBounds
+#guard Hiss.set (#[1, 2, 3] : Array UInt8) 3 9 == .error .outOfBounds
+#guard Hiss.resize (#[1, 2, 3] : Array UInt8) 2 == .ok (#[1, 2] : Array UInt8)
+#guard Hiss.resize (#[1, 2] : Array UInt8) 4 == .ok (#[1, 2, 0, 0] : Array UInt8)
+#guard Hiss.resize (#[1, 2] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.read_u64le (#[1, 2, 3, 4, 5, 6, 7, 8] : Array UInt8) 0 == ((0x0807060504030201 : UInt64), true)
+#guard Hiss.read_u64le (#[1, 2, 3] : Array UInt8) 0 == ((0 : UInt64), false)
+#guard Hiss.mulhi_u64 (0xFFFFFFFFFFFFFFFF : UInt64) 2 == (1 : UInt64)
+#guard Hiss.mul_wide_u64 (0xFFFFFFFFFFFFFFFF : UInt64) 2 == ((0xFFFFFFFFFFFFFFFE : UInt64), (1 : UInt64))
 #guard Hiss.clzAux 1 64 0 == 63
 #guard Hiss.ctzAux 16 64 0 == 4
 #guard Hiss.popcountAux 0x12345 64 0 == 7

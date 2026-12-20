@@ -172,6 +172,7 @@ enum AstKind {
     LoopStmt,
     BreakStmt,
     ContinueStmt,
+    ArrayLit,
     UnresolvedHazard,
 }
 
@@ -227,6 +228,7 @@ enum CastMode {
 const FN_FLAG_RECURSIVE:   u8 = 1;
 const FN_FLAG_GENERIC:     u8 = 2;
 const FN_FLAG_EXTERN:      u8 = 4;
+const FN_FLAG_GEN_BUF:     u8 = 8;
 const RET_FLAG_FROM:       u8 = 1;
 const FOR_FLAG_RANGE:      u8 = 1;
 const FOR_FLAG_ELEM:       u8 = 2;
@@ -242,7 +244,10 @@ const SYM_FLAG_CONST_REF:  u8 = 1;
 const SYM_FLAG_MUT_REF:    u8 = 2;
 const SYM_FLAG_IS_VAR:     u8 = 4;
 const ASSIGN_FLAG_FIELD:   u8 = 1;
+const ASSIGN_FLAG_INDEX:   u8 = 2;
+const ASSIGN_FLAG_IMMUT:   u8 = 4;
 const IDENT_FLAG_IMMUT:    u8 = 1;
+const IDENT_FLAG_BUF:      u8 = 2;
 
 struct AstNode {
     kind:      AstKind  = AstKind.Ident,
@@ -809,6 +814,14 @@ fn is_bit_builtin(name: const u8[:]) -> bool {
     return base == "clz" || base == "ctz" || base == "popcount";
 }
 
+fn is_mulhi_u64_builtin(name: const u8[:]) -> bool {
+    return strip_ns_prefix(name) == "mulhi_u64";
+}
+
+fn is_read_u64le_builtin(name: const u8[:]) -> bool {
+    return strip_ns_prefix(name) == "read_u64le";
+}
+
 fn is_bounded_byte_vec_ty(t: const u8[:]) -> bool {
     guard slice_starts_with(t, "u8[..") && slice_ends_with(t, "]") else { return false; }
     guard t.len > 6 else { return false; }
@@ -819,8 +832,49 @@ fn is_bounded_byte_vec_ty(t: const u8[:]) -> bool {
     return true;
 }
 
+fn split_fixed_array_ty(t: const u8[:]) -> const u8[:], bool {
+    guard slice_ends_with(t, "]") && t.len >= 4 else { return "", false; }
+    var lb: i64 = -1;
+    for i in t.len {
+        if t[i] == '[' { lb = i; }
+    }
+    guard lb > 0 && add_i64(lb, 2) < t.len else { return "", false; }
+    let dim = trim_ascii_ws(t[inc_i64(lb)..dec_i64(t.len)]);
+    guard dim.len > 0 else { return "", false; }
+    for b in dim {
+        guard b >= '0' && b <= '9' else { return "", false; }
+    }
+    return trim_ascii_ws(t[..lb]), true;
+}
+
+fn count_fn_params(db: const CompilerDb&, fn_node: i32) -> i32 {
+    guard fn_node >= 0 && fn_node < db.nodes.len else { return 0; }
+    var count: i32 = 0;
+    var child = db.nodes[fn_node].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.ParamDecl {
+            count = inc_i32(count);
+        }
+        child = db.nodes[child].next;
+    }
+    return count;
+}
+
+fn count_call_args(db: const CompilerDb&, call_node: i32) -> i32 {
+    guard call_node >= 0 && call_node < db.nodes.len else { return 0; }
+    var count: i32 = 0;
+    var child = db.nodes[call_node].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        count = inc_i32(count);
+        child = db.nodes[child].next;
+    }
+    return count;
+}
+
 fn is_scalar_builtin_name(name: const u8[:]) -> bool {
-    return is_minmax_builtin(name) || is_bit_builtin(name);
+    return is_minmax_builtin(name) || is_bit_builtin(name) || is_mulhi_u64_builtin(name) || is_read_u64le_builtin(name);
 }
 
 fn glob_match(pattern: const u8[:], text: const u8[:]) -> bool {

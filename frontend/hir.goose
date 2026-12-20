@@ -247,8 +247,26 @@ fn primary_let_name_span(db: const CompilerDb&, lhs_span: Span) -> Span {
     };
 }
 
+fn find_fn_sym_by_arity(db: const CompilerDb&, name: const u8[:], argc: i32) -> i32 {
+    for i in db.symbols.len {
+        let idx = i as i32;
+        if db.symbols[idx].kind == SymKind.FnSym && sym_matches_name(db, idx, name) {
+            if count_fn_params(db, db.symbols[idx].decl_node) == argc {
+                return idx;
+            }
+        }
+    }
+    return -1;
+}
+
 fn resolve_ufcs_or_call(db: CompilerDb&, node_id: i32) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    let argc = count_call_args(db, node_id);
+    let by_arity = find_fn_sym_by_arity(db, name, argc);
+    if by_arity >= 0 {
+        db.nodes[node_id].ref_sym = by_arity;
+        return;
+    }
     let sym_id = find_symbol(db, name);
     if sym_id >= 0 {
         db.nodes[node_id].ref_sym = sym_id;

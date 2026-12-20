@@ -52,6 +52,19 @@
 // CHECK: for_ref_binder_ok
 // CHECK: var_mut_ref_rebind_ok
 // CHECK: lit_match_native_ok
+// CHECK: mut_struct_slice_field_ok
+// CHECK: mut_slice_index_write_ok
+// CHECK: buf_index_write_ok
+// CHECK: buf_resize_ok
+// CHECK: const_array_lut_ok
+// CHECK: const_enum_array_order_ok
+// CHECK: const_str_array_ok
+// CHECK: gen_buf_fn_ok
+// CHECK: read_u64le_ok
+// CHECK: mulhi_u64_extern_ok
+// CHECK: defer_rollback_ok
+// CHECK: overload_arity_ok
+// CHECK: if_expr_return_ok
 
 import std;
 import hiss from "../..";
@@ -391,6 +404,84 @@ fn main() {
         "fn tbl(x: u32) -> u32 { return match x { 1 => 10, 2 => 20, 3 => 30, 4 => 40, 5 => 50, 6 => 60, 7 => 70, 8 => 80, 9 => 90, 10 => 100, 11 => 110, 12 => 120, 13 => 130, 14 => 140, 15 => 150, 16 => 160, 17 => 170, _ => 0, }; }",
         "(match x with\n  | 1 => 10",
         "lit_match_native_ok",
+        rel,
+    );
+    check_emit(
+        "struct Buf { data: u8[:], len: i64 = 0, } fn put(b: Buf&, v: u8) { b.data[b.len] = v; b.len += 1; }",
+        "Hiss.set b.data (b.len) (v)",
+        "mut_struct_slice_field_ok",
+        rel,
+    );
+    check_emit(
+        "fn poke(dst: u8[:], i: i64, v: u8) { dst[i] = v; }",
+        "dst := (← Hiss.set dst (i) (v))",
+        "mut_slice_index_write_ok",
+        rel,
+    );
+    check_emit(
+        "fn poke_buf(out: u8[>..]&, i: i64, v: u8) { out[i] = v; }",
+        "out := (← Hiss.set out (i) (v))",
+        "buf_index_write_ok",
+        rel,
+    );
+    check_emit(
+        "fn trunc(out: u8[>..]&, n: i64) { out.resize(n); }",
+        "out := (← Hiss.resize out (n))",
+        "buf_resize_ok",
+        rel,
+    );
+    check_emit(
+        "const LUT: u16[3] = [1, 2, 3]; fn get_lut(i: i64) -> u16 { return LUT[i]; }",
+        "def LUT : Array UInt16 := #[1, 2, 3]",
+        "const_array_lut_ok",
+        rel,
+    );
+    check_emit(
+        "enum Op { A, B } const OPS: Op[2] = [Op.A, Op.B]; fn op_at(i: i64) -> Op { return OPS[i]; }",
+        "inductive Op where\n  | A\n  | B\n  deriving DecidableEq, Repr, Inhabited\n\ndef OPS : Array Op := #[Op.A, Op.B]",
+        "const_enum_array_order_ok",
+        rel,
+    );
+    check_emit(
+        "const NAMES: const u8[:][2] = [\"ab\", \"cd\"]; fn name_at(i: i64) -> const u8[:] { return NAMES[i]; }",
+        "def NAMES : Array (Array UInt8) := #[(#[97, 98] : Array UInt8), (#[99, 100] : Array UInt8)]",
+        "const_str_array_ok",
+        rel,
+    );
+    check_emit(
+        "fn emit_b<B>(v: u8, out: B&) { out.push(v); }",
+        "def emit_b (v : UInt8) (out : Array UInt8) : Array UInt8 := Id.run do",
+        "gen_buf_fn_ok",
+        rel,
+    );
+    check_emit(
+        "fn rd(src: const u8[:], pos: i64) -> u64, bool { return binary::read_u64le(src, pos); }",
+        "Hiss.read_u64le src pos",
+        "read_u64le_ok",
+        rel,
+    );
+    check_emit(
+        "extern fn mulhi_u64(a: u64, b: u64) -> u64 = \"gs_mulhi_u64\"; fn mul_w(a: u64, b: u64) -> u64, u64 { return a * b, mulhi_u64(a, b); }",
+        "Hiss.mulhi_u64 a b",
+        "mulhi_u64_extern_ok",
+        rel,
+    );
+    check_emit(
+        "fn take(c: i64&, flag: bool) -> bool { let saved = c; var ok = false; defer if !ok { c = saved; }; c += 1; if !flag { return false; } ok = true; return true; }",
+        "if !ok then\n      c := saved",
+        "defer_rollback_ok",
+        rel,
+    );
+    check_emit(
+        "fn ov(x: i32, y: i32) -> i32 { return x + y; } fn ov(x: i32) -> i32 { return ov(x, 1); }",
+        "def ov_1 (x : Int32) : Int32 := Id.run do\n  return ov_2 x 1",
+        "overload_arity_ok",
+        rel,
+    );
+    check_emit(
+        "fn bucket(b: u8) -> i64 { let k: i64 = if b == '-' { 26 } else if b >= 'a' && b <= 'z' { b - 'a' } else { return -1; }; return k; }",
+        "let mut k : Int64 := default",
+        "if_expr_return_ok",
         rel,
     );
 }

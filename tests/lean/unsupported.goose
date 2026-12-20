@@ -16,15 +16,15 @@
 // CHECK: nested_slice_skip_ok
 // CHECK: two_struct_mut_ref_skip_ok
 // CHECK: struct_ref_field_skip_ok
-// CHECK: struct_slice_field_skip_ok
-// CHECK: struct_array_field_skip_ok
+// CHECK: subslice_alias_write_skip_ok
+// CHECK: for_binder_mut_skip_ok
 // CHECK: alias_two_scalar_ref_skip_ok
 // CHECK: alias_struct_val_skip_ok
 // CHECK: alias_buf_slice_skip_ok
 // CHECK: non_ident_mut_ref_skip_ok
 // CHECK: immut_mut_ref_skip_ok
 // CHECK: nested_field_assign_skip_ok
-// CHECK: index_assign_skip_ok
+// CHECK: compound_index_assign_skip_ok
 // CHECK: immut_field_assign_skip_ok
 // CHECK: unres_qual_skip_ok
 
@@ -108,9 +108,9 @@ fn main() {
         "mut_byte_slice_ret_skip_ok",
     );
     check_skip(
-        "fn f(s: i32[:]) -> i32 { return s[0]; }",
-        "-- hiss: skipped f: unsupported unsupported parameter type",
-        "unsupported parameter type",
+        "fn f(s: const i32[:]) -> i32[:] { return s; }",
+        "-- hiss: skipped f: unsupported unsupported return type",
+        "unsupported return type",
         "mut_i32_slice_ret_skip_ok",
     );
     check_skip(
@@ -138,16 +138,16 @@ fn main() {
         "struct_ref_field_skip_ok",
     );
     check_skip(
-        "struct Bad { s: const u8[:], } fn f(b: Bad&) { }",
-        "-- hiss: skipped f: unsupported unsupported parameter type",
-        "unsupported parameter type",
-        "struct_slice_field_skip_ok",
+        "fn f(dst: u8[:]) { let s = dst[0..1]; s[0] = 1; }",
+        "-- hiss: skipped f: unsupported field or index assignment",
+        "field or index assignment",
+        "subslice_alias_write_skip_ok",
     );
     check_skip(
-        "struct Bad { a: u8[4], } fn f(b: Bad&) { }",
-        "-- hiss: skipped f: unsupported unsupported parameter type",
-        "unsupported parameter type",
-        "struct_array_field_skip_ok",
+        "fn f(xs: const u8[:]) { for x in xs { x = 1; } }",
+        "-- hiss: skipped f: unsupported assignment to immutable or loop binding",
+        "assignment to immutable or loop binding",
+        "for_binder_mut_skip_ok",
     );
     check_skip(
         "fn inc2(a: i64&, b: i64&) { a += 1; b += 1; } fn caller(x: i64) { var v = x; inc2(v, v); }",
@@ -186,10 +186,10 @@ fn main() {
         "nested_field_assign_skip_ok",
     );
     check_skip(
-        "fn f(out: u8[>..]&) { out[0] = 1; }",
+        "fn f(out: u8[>..]&) { out[0] += 1; }",
         "-- hiss: skipped f: unsupported field or index assignment",
         "field or index assignment",
-        "index_assign_skip_ok",
+        "compound_index_assign_skip_ok",
     );
     check_skip(
         "struct S { x: i32 = 0, } fn f(s: S) { s.x = 1; }",
