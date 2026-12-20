@@ -44,7 +44,7 @@ lean-gen-check:
     python tools/lean_gen.py --check
 
 lean-test: build-cli lean-gen
-    cd lean; lake build Hiss HissTests HissAnserProofs
+    cd lean; lake build Hiss HissTests HissAnserProofs HissIcuProofs
 
 anser-gen:
     python tools/verify_anser.py
@@ -56,7 +56,7 @@ anser-proofs:
     cd lean; lake build HissAnserProofs
 
 verify-all: fmt-check check test build-cli lean-gen-check anser-gen-check license-check
-    cd lean; lake build Hiss HissTests HissAnserProofs
+    cd lean; lake build Hiss HissTests HissAnserProofs HissIcuProofs
 
 license-check:
     python tools/licensing.py --check

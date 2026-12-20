@@ -9,3 +9,6 @@ name = "HissTests"
 
 [[lean_lib]]
 name = "HissAnserProofs"
+
+[[lean_lib]]
+name = "HissIcuProofs"

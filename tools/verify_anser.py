@@ -91,13 +91,25 @@ def main() -> int:
         help="Path to the anser repository checkout",
     )
     parser.add_argument("--check", action="store_true", help="Fail if committed files differ")
+    parser.add_argument(
+        "--allow-missing-anser",
+        action="store_true",
+        help="Exit 0 with a message when --anser-root / ANSER_ROOT does not exist",
+    )
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
     anser_root = Path(args.anser_root)
     if not anser_root.is_dir():
-        print(f"Skipping anser verification: {anser_root} not found")
-        return 0
+        if args.allow_missing_anser:
+            print(f"Skipping anser verification: {anser_root} not found")
+            return 0
+        print(
+            f"error: anser checkout not found at {anser_root}; "
+            "set ANSER_ROOT, pass --anser-root, or pass --allow-missing-anser to skip",
+            file=sys.stderr,
+        )
+        return 1
 
     hiss_bin = find_hiss_bin(repo_root)
     gen_dir = repo_root / "lean" / "HissAnserProofs" / "Gen"
