@@ -23,7 +23,6 @@ open HissTests.Gen.Basic
 
 theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
   simp [Gen.Basic.emod, Hiss.emod]
-  rfl
 
 theorem clamp_inverted_bounds (x lo hi : UInt8) (h : ¬ (lo <= hi)) : clamp x lo hi = lo := by
   simp [clamp, h]

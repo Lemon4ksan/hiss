@@ -197,20 +197,51 @@ enum ValType {
     RefParam,
 }
 
+enum TyKind {
+    Unknown,
+    Void,
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    IntLit,
+    Struct,
+    Enum,
+    ByteSlice,
+    ByteBuf,
+    Unsupported,
+}
+
 enum CastMode {
     None,
     CheckedAs,
     TruncateAsBang,
 }
 
-const FN_FLAG_RECURSIVE: u8 = 1;
-const FN_FLAG_GENERIC:   u8 = 2;
-const FN_FLAG_EXTERN:    u8 = 4;
-const RET_FLAG_FROM:     u8 = 1;
+const FN_FLAG_RECURSIVE:   u8 = 1;
+const FN_FLAG_GENERIC:     u8 = 2;
+const FN_FLAG_EXTERN:      u8 = 4;
+const RET_FLAG_FROM:       u8 = 1;
+const FOR_FLAG_RANGE:      u8 = 1;
+const FOR_FLAG_ELEM:       u8 = 2;
+const FOR_FLAG_TWO_ARG:    u8 = 4;
+const FOR_FLAG_CONST:      u8 = 8;
+const STRUCT_LIT_HAS_REST: u8 = 1;
+const MATCH_FLAG_EXPR:     u8 = 1;
+const SYM_FLAG_CONST_REF:  u8 = 1;
+const SYM_FLAG_MUT_REF:    u8 = 2;
+const SYM_FLAG_IS_VAR:     u8 = 4;
 
 struct AstNode {
     kind:      AstKind  = AstKind.Ident,
     val_type:  ValType  = ValType.Unknown,
+    ty_kind:   TyKind   = TyKind.Unknown,
+    coerce_ty: TyKind   = TyKind.Unknown,
     cast_mode: CastMode = CastMode.None,
     op_tok:    u8       = 0,
     flags:     u8       = 0,
@@ -220,6 +251,7 @@ struct AstNode {
     prev:      i32      = -1,
     next:      i32      = -1,
     ref_sym:   i32      = -1,
+    ty_sym:    i32      = -1,
     const_val: u64      = 0,
     has_const: bool     = false,
     aux_span:  Span,
@@ -242,6 +274,9 @@ struct Symbol {
     type_span:   Span,
     decl_node:   i32        = -1,
     val_type:    ValType    = ValType.Unknown,
+    ty_kind:     TyKind     = TyKind.Unknown,
+    ty_sym:      i32        = -1,
+    sym_flags:   u8         = 0,
     is_ref_mut:  bool       = false,
     root_param:  i32        = -1,
     const_val:   u64        = 0,
@@ -522,6 +557,87 @@ fn slice_find(s: const u8[:], sub: const u8[:]) -> i64 {
         }
     }
     return -1;
+}
+
+fn is_int_ty(k: TyKind) -> bool {
+    return match k {
+        I8 => true,
+        I16 => true,
+        I32 => true,
+        I64 => true,
+        U8 => true,
+        U16 => true,
+        U32 => true,
+        U64 => true,
+        _ => false,
+    };
+}
+
+fn is_int_or_lit(k: TyKind) -> bool {
+    return k == TyKind.IntLit || is_int_ty(k);
+}
+
+fn int_width(k: TyKind) -> i32 {
+    return match k {
+        I8 => 8,
+        U8 => 8,
+        I16 => 16,
+        U16 => 16,
+        I32 => 32,
+        U32 => 32,
+        I64 => 64,
+        U64 => 64,
+        _ => 0,
+    };
+}
+
+fn is_signed_ty(k: TyKind) -> bool {
+    return match k {
+        I8 => true,
+        I16 => true,
+        I32 => true,
+        I64 => true,
+        _ => false,
+    };
+}
+
+fn can_implicitly_widen(from: TyKind, to: TyKind) -> bool {
+    if from == to { return true; }
+    if from == TyKind.IntLit && is_int_ty(to) { return true; }
+    if !is_int_ty(from) || !is_int_ty(to) { return false; }
+    let fw = int_width(from);
+    let tw = int_width(to);
+    if is_signed_ty(from) == is_signed_ty(to) {
+        return fw < tw;
+    }
+    if !is_signed_ty(from) && is_signed_ty(to) {
+        return fw < tw;
+    }
+    return false;
+}
+
+fn unify_bin_int(a: TyKind, b: TyKind) -> TyKind {
+    if a == TyKind.IntLit && b == TyKind.IntLit { return TyKind.IntLit; }
+    if a == TyKind.IntLit && is_int_ty(b) { return b; }
+    if b == TyKind.IntLit && is_int_ty(a) { return a; }
+    if a == b && is_int_ty(a) { return a; }
+    if can_implicitly_widen(a, b) { return b; }
+    if can_implicitly_widen(b, a) { return a; }
+    return TyKind.Unknown;
+}
+
+fn ty_kind_from_prim_name(base: const u8[:]) -> TyKind {
+    if base == "bool" { return TyKind.Bool; }
+    if base == "void" { return TyKind.Void; }
+    if base == "i8" { return TyKind.I8; }
+    if base == "i16" { return TyKind.I16; }
+    if base == "i32" { return TyKind.I32; }
+    if base == "i64" { return TyKind.I64; }
+    if base == "u8" { return TyKind.U8; }
+    if base == "u16" { return TyKind.U16; }
+    if base == "u32" { return TyKind.U32; }
+    if base == "u64" { return TyKind.U64; }
+    return TyKind.Unknown;
 }
 
 fn primitive_val_type(base: const u8[:]) -> ValType {

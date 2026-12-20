@@ -15,20 +15,28 @@
 
 ## Phase 1: Algebraic types and control flow
 
-- [ ] `struct` and plain `enum` (fixed and variable mode) → `structure` /
-  `inductive`.
-- [ ] `for` loops over ranges and `match` statements/expressions.
-- [ ] Recursion via `partial def` and optional `termination_by` templates.
-- [ ] Overload resolution and deterministic name mangling.
-- [ ] Lowering of aborting operands under `&&`, `||`, `IfExpr`, and `while`
-  conditions into explicit branching `do` blocks.
-- [ ] Optional `--debug` semantic mode using `Hiss.castChecked` and checked
-  signed `+`/`-`/`*`.
+- [x] Value-field `struct` and plain unit-variant `enum` → `structure` /
+  `inductive`, plus scalar top-level `const` definitions.
+- [x] `for` loops over ranges and byte slices, and `match` statements/expressions.
+- [x] Implicit integer widening (`docs/goose_spec.md` §6.3) via `sema/types.goose`.
+- [x] Lowering of aborting operands under `&&`, `||`, `IfExpr`, and `while`
+  conditions into explicit branching `do` blocks (`emit/lean_ctrl.goose`).
+- [x] Opt-in `--mode debug` semantic mode using `Hiss.castChecked` and checked
+  signed `+`/`-`/`*`/unary `-`/`/`.
+- [x] Selective translation (`--fn <glob,...>`) with transitive callee closure
+  and cross-file `--follow-imports` / `--root`.
+- [ ] Tagged `enum` payloads, recursion via `partial def` / `termination_by`,
+  and overload name mangling.
 
 ## Phase 2: Arrays, slices, and proof obligations
 
-- [ ] Fixed and growable arrays (`T[k]`, `T[]`, `T[>..]`, `T[>..<]`) and slices
-  `T[:]`.
+- [x] Read-only byte slices (`const u8[:]`), mutable byte builders (`u8[>..]&`),
+  bounds-checked `Hiss.get` / `Hiss.len`, and mutable scalar ref params (`T&`)
+  with tuple rebinding.
+- [x] Real-world verification suite (`lean/AnserProofs/`) covering 6 `anser`
+  browser modules (34 functions) with zero `sorry` and zero `axiom`.
+- [ ] General fixed and growable arrays (`T[k]`, `T[]`, `T[>..]`, `T[>..<]`) and
+  arbitrary slices `T[:]`.
 - [ ] Bounds-check facts from `goose --export-facts` emitted as Lean proof
   obligations (`i < a.size`).
 - [ ] Index types (`u32 in pool`) → subtypes `{i // i < pool.size}`.

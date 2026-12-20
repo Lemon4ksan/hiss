@@ -7,11 +7,13 @@ import std;
 import model.db;
 
 struct Config {
-    roots:     u8[..128][..16] = [],
-    include:   u8[..128][..32] = [],
-    exclude:   u8[..128][..32] = [],
-    functions: u8[..128][..32] = [],
-    strict:    bool            = false,
+    roots:          u8[..128][..16] = [],
+    include:        u8[..128][..32] = [],
+    exclude:        u8[..128][..32] = [],
+    functions:      u8[..128][..32] = [],
+    strict:         bool            = false,
+    debug_mode:     bool            = false,
+    follow_imports: bool            = false,
 }
 
 fn copy_bounded_str<B>(dst: B&, src: const u8[:]) {

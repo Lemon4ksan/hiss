@@ -1,27 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Lean 4 formatting helpers: scalar types, keywords, literals, and namespaces.
+// Lean 4 formatting helpers: types, operators, literals, keywords, and namespaces.
 
 import std;
 import model.db;
 
-fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
-    let t = trim_ascii_ws(raw);
-    if t == "bool" { return "Bool"; }
-    if t == "i8" { return "Int8"; }
-    if t == "i16" { return "Int16"; }
-    if t == "i32" { return "Int32"; }
-    if t == "i64" { return "Int64"; }
-    if t == "u8" { return "UInt8"; }
-    if t == "u16" { return "UInt16"; }
-    if t == "u32" { return "UInt32"; }
-    if t == "u64" { return "UInt64"; }
-    return "";
-}
-
-fn lean_val_type(vt: ValType) -> const u8[:] {
-    return match vt {
+fn lean_ty_kind_name(k: TyKind) -> const u8[:] {
+    return match k {
+        Void => "Unit",
         Bool => "Bool",
         I8 => "Int8",
         I16 => "Int16",
@@ -31,8 +18,24 @@ fn lean_val_type(vt: ValType) -> const u8[:] {
         U16 => "UInt16",
         U32 => "UInt32",
         U64 => "UInt64",
+        ByteSlice => "Array UInt8",
+        ByteBuf => "Array UInt8",
         _ => "",
     };
+}
+
+fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
+    var t = trim_ascii_ws(raw);
+    if slice_starts_with(t, "const ") {
+        t = trim_ascii_ws(t[6..]);
+    }
+    if slice_ends_with(t, "&") {
+        t = trim_ascii_ws(t[..dec_i64(t.len)]);
+    }
+    if t == "u8[:]" || t == "u8[>..]" { return "Array UInt8"; }
+    let pk = ty_kind_from_prim_name(t);
+    if pk != TyKind.Unknown { return lean_ty_kind_name(pk); }
+    return t;
 }
 
 fn is_lean_kw_part1(s: const u8[:]) -> bool {
@@ -78,8 +81,8 @@ fn write_lean_int_lit(out: u8[>..]&, raw: const u8[:]) {
 
 fn hex_nibble(b: u8) -> i32 {
     if b >= '0' && b <= '9' { return b - '0'; }
-    if b >= 'a' && b <= 'f' { return 10 + (b - 'a') as i32; }
-    if b >= 'A' && b <= 'F' { return 10 + (b - 'A') as i32; }
+    if b >= 'a' && b <= 'f' { return 10 + (b - 'a'); }
+    if b >= 'A' && b <= 'F' { return 10 + (b - 'A'); }
     return 0;
 }
 
@@ -120,6 +123,14 @@ fn write_lean_bin_op(out: u8[>..]&, op: u8) {
     if op == TOK_PIPE { out.append(" ||| "); return; }
     if op == TOK_CARET { out.append(" ^^^ "); return; }
     out.append(" + ");
+}
+
+fn debug_bin_helper(op: u8) -> const u8[:] {
+    if op == TOK_PLUS { return "Hiss.addChecked"; }
+    if op == TOK_MINUS { return "Hiss.subChecked"; }
+    if op == TOK_MUL { return "Hiss.mulChecked"; }
+    if op == TOK_DIV { return "Hiss.divChecked"; }
+    return "";
 }
 
 fn compound_to_bin_op(op: u8) -> u8 {

@@ -9,9 +9,12 @@ Lean 4 runtime library (`lean/Hiss`).
 .goose source
   -> frontend/lexer.goose     (tokens with 1-based line:col spans)
   -> frontend/parser.goose    (flat index-tree AST in model/db.goose)
+  -> frontend/imports.goose   (optional --follow-imports graph loading)
   -> frontend/hir.goose       (symbols, cast targets, function metadata)
-  -> sema/aborts.goose        (validation, cycle detection, may-abort fixpoint, topo sort)
+  -> sema/types.goose         (type inference, §6.1 unification, §6.3 widening)
+  -> sema/aborts.goose        (validation, --fn closure, cycle check, may-abort fixpoint, topo sort)
   -> emit/lean_fmt.goose      (types, operators, literals, keyword mangling, namespaces)
+  -> emit/lean_ctrl.goose     (inline expression emission + monadic short-circuit lowering)
   -> emit/lean.goose          (deterministic Lean 4 emission + diagnostics)
   -> .lean module using lean/Hiss/Prelude.lean
 ```
@@ -20,17 +23,21 @@ Lean 4 runtime library (`lean/Hiss`).
 
 | Path | Role |
 | --- | --- |
-| `model/db.goose` | Arena types (`CompilerDb`, `AstNode`, `Token`, `Symbol`, `FunctionMeta`) and slice helpers |
-| `config/loader.goose` | Translation configuration struct and bounded string helpers |
-| `frontend/` | Lexer, flat index-tree parser, import graph walker, and HIR symbol resolution |
-| `sema/aborts.goose` | Phase 0 scalar validator, overload/cycle rejection, may-abort fixpoint, topological sort |
-| `emit/lean_fmt.goose` | Lean formatting helpers (types, operators, literals, `«keyword»` mangling, namespace derivation) |
-| `emit/lean.goose` | Lean module emitter with per-function skip comments and diagnostics |
-| `hiss.goose` | Public library API (`lean_of_source`, `lean_of_file`, `check_file`, `version`) |
-| `cli/main.goose` | Standalone `hiss` CLI (`lean`, `check`, `--version`) |
-| `lean/Hiss/` | Lean 4 runtime semantics library (`Prelude.lean`) and `#guard` suite (`Tests.lean`) |
+| `model/db.goose` | Arena types (`CompilerDb`, `AstNode`, `Token`, `Symbol`, `TyKind`, `FunctionMeta`) and slice helpers |
+| `config/loader.goose` | Translation configuration struct (`debug_mode`, `follow_imports`) and bounded string helpers |
+| `frontend/` | Lexer, flat index-tree parser (`for`, `match`, struct defaults, `..`), import graph walker, and HIR symbol resolution |
+| `sema/types.goose` | Lexical type inference, operand unification (§6.1), and implicit integer widening annotations (`coerce_ty`, §6.3) |
+| `sema/aborts.goose` | Feature validator, `--fn` transitive closure, overload/cycle rejection, may-abort fixpoint (`release`/`debug`), topological sort |
+| `emit/lean_fmt.goose` | Lean formatting helpers (types, operators, debug helpers, literals, `«keyword»` mangling, namespace derivation) |
+| `emit/lean_ctrl.goose` | Inline expression emitter (wrapping `coerce_ty` in `Hiss.cast`) and monadic lowering for aborting `&&`/`||`/`if` |
+| `emit/lean.goose` | Lean module emitter (`inductive`, `structure`, top-level `def` consts, `for`, `match`, mut-ref rebind, skip diagnostics) |
+| `hiss.goose` | Public library API (`EmitOptions`, `lean_of_source`, `lean_of_source_opts`, `lean_of_file_opts`, `check_file_opts`, `version`) |
+| `cli/main.goose` | Standalone `hiss` CLI (`lean`, `check`, `--fn`, `--mode`, `--follow-imports`, `--root`, `--strict`, `--version`) |
+| `lean/Hiss/` | Lean 4 runtime semantics library (`Prelude.lean` with `@[simp]`/`BitVec` lemmas) and `#guard` suite (`Tests.lean`) |
 | `lean/HissTests/` | Golden generated fixture modules (`Gen/`) and handwritten proofs (`Props.lean`) |
+| `lean/AnserProofs/` | Generated `anser` core models (`Gen/`, 6 modules / 34 functions) and Lean 4 proofs (`*Props.lean`) |
 | `tools/lean_gen.py` | Regenerates and verifies golden files under `lean/HissTests/Gen/` |
+| `tools/verify_anser.py` | Regenerates and verifies `lean/AnserProofs/Gen/` against an `anser` checkout (skips cleanly if absent) |
 
 ## Acyclic import order
 

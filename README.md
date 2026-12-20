@@ -40,23 +40,23 @@ theorem emod_div_by_zero (a : Int32) : emod a 0 = .error .divByZero := by
   simp [emod, Hiss.emod]
 ```
 
-## Phase 0 supported subset
+## Supported subset
 
-The initial milestone targets Goose **release-build** scalar functions
-(`docs/goose_spec.md` §6.2 and §6.3):
+`hiss` models Goose **release-build** semantics by default (`docs/goose_spec.md`
+§6.2, §6.3, §10.4), with opt-in `--mode debug` for checked signed arithmetic
+and range-checked `as` casts:
 
-| Category | Supported in Phase 0 |
+| Category | Supported |
 | --- | --- |
-| Types | `bool`, `i8..i64`, `u8..u64`, `void`, multiple scalar returns (`-> A, B`) |
-| Statements | `let`, `var`, `=`, compound assigns, `++`, `--`, `if`/`else`, `guard ... else`, `while`, `loop`, `break`, `continue`, `return`, `assert(c)`, expression calls |
-| Expressions | integer/hex/binary/char/bool literals, unary `- ! ~`, binary `+ - * / % == != < <= > >= && || & | ^ << >>`, `as`/`as!` between integer types, pure `if` expressions, calls and UFCS calls |
-| Effects | may-abort fixpoint (`/` `%` `/=` `%=` `assert` and calls to may-abort functions) mapped to `Hiss.Res` |
+| Types | `bool`, `i8..i64`, `u8..u64`, `void`, multiple returns (`-> A, B`), value-field `struct`, plain `enum`, scalar `const`, `const u8[:]` read-only slices, `u8[>..]&` byte builders, mutable scalar ref params (`T&`) |
+| Statements | `let`, `var`, `=`, compound assigns, `++`, `--`, `if`/`else`, `guard ... else`, `for` (ranges and byte elements), `while`, `loop`, `break`, `continue`, `match`, `return`, `assert(c)`, expression calls |
+| Expressions | integer/hex/binary/char/bool literals, unary `- ! ~`, binary `+ - * / % == != < <= > >= && || & | ^ << >>`, implicit integer widening (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`, calls and UFCS calls |
+| Effects | may-abort fixpoint (`/` `%` `/=` `%=` indexing `assert` debug-checked ops and calls to may-abort functions) mapped to `Hiss.Res`; monadic short-circuit and conditional lowering |
 
-Unsupported constructs (structs, enums, arrays, slices, references, generics,
-overloads, recursion, `for`, `match`, `defer`, `return from`, floats, externs,
-and aborting operands inside `&&`, `||`, or conditional expressions) skip the
-whole function with a diagnostic. `hiss` never emits a partially translated
-Lean definition.
+Unsupported constructs (generics, overloads, recursion, `defer`, `return from`,
+floats, externs, `const for`, non-byte indexing, reference rebinding `.=`, and
+field/index assignment) skip the whole function with a diagnostic. `hiss` never
+emits a partially translated Lean definition.
 
 ## Quick start
 
@@ -68,7 +68,7 @@ just build-cli
 
 CLI flags:
 
-- `hiss lean <file.goose> [-o out.lean] [--namespace N] [--strict]`
+- `hiss lean <file.goose> [-o out.lean] [--namespace N] [--fn glob,...] [--mode release|debug] [--follow-imports] [--root dir] [--strict]`
 - `hiss check <file.goose>`
 - `hiss --version` / `hiss version`
 
@@ -78,10 +78,27 @@ CLI flags:
 just check            # Goose typecheck and CRAP checks via goose-lit
 just test             # Goose LIT test suites (including basic.goose ground truth)
 just lean-gen-check   # Verify golden Lean files under lean/HissTests/Gen/
-just lean-test        # Regenerate fixtures and build HissTests in Lake
+just anser-gen-check  # Verify generated anser models when anser checkout is present
+just lean-test        # Regenerate fixtures and build Hiss, HissTests, and AnserProofs
 just fmt-check        # Verify Goose formatting
 just license-check    # Verify Apache-2.0 SPDX headers
 ```
+
+## Real-world verification (`AnserProofs`)
+
+`tools/verify_anser.py` translates 6 real modules (34 functions) from the
+`anser` browser into `lean/AnserProofs/Gen/` with `--strict`, and
+`lean/AnserProofs/` proves properties over them using Lean 4 core only
+(`Std.Tactic.BVDecide`, zero `sorry`, zero `axiom`):
+
+| Module | Functions | Proved highlights |
+| --- | --- | --- |
+| `Utf8.lean` (`dom/utf8.goose`) | 11 | `ascii_lower_byte` idempotence/ASCII preservation, `hex_digit_val < 16`, `decode_utf8_advances`, `append_decode_roundtrip` |
+| `SelectorParser.lean` (`selector/parser.goose`) | 9 | saturating `u16` add monoid laws, `spec_gt` strict weak order, `sel_hex_val < 16` |
+| `SelectorMatcher.lean` (`selector/matcher.goose`) | 1 | `a = 0` identity plus proven `i32` wraparound counterexample `sel_an_plus_b_i32_wrap_bug` |
+| `Cascade.lean` (`css/rule_index.goose`) | 4 | `matched_decl_lt` strict order, CSS Cascade Level 5 8-band order, Bloom bit invariants |
+| `Wal.lean` (`storage/wal.goose`) | 5 | IEEE 802.3 CRC32 vector, short-read guard, `u32`/`i64` LE encode/decode round-trips |
+| `Policy.lean` (`dom/policy.goose`) | 4 | policy name/value/length validation properties |
 
 ## Documentation
 

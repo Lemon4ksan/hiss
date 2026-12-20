@@ -6,3 +6,6 @@ name = "Hiss"
 
 [[lean_lib]]
 name = "HissTests"
+
+[[lean_lib]]
+name = "AnserProofs"

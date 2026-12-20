@@ -13,8 +13,10 @@ import frontend.lexer;
 import frontend.parser;
 import frontend.imports;
 import frontend.hir;
+import sema.types;
 import sema.aborts;
 import emit.lean_fmt;
+import emit.lean_ctrl;
 import emit.lean;
 
 const VERSION: const u8[:] = "0.1.0"; // x-release-please-version
@@ -24,12 +26,53 @@ fn version() -> const u8[:] {
     return VERSION;
 }
 
-// Translates an in-memory Goose source string into a Lean 4 module.
-// Returns true when every function translated cleanly; false if any were skipped.
-fn lean_of_source(
+struct EmitOptions {
+    ns:             u8[..128] = [],
+    fn_filter:      u8[..256] = [],
+    root_dir:       u8[..256] = [],
+    debug_mode:     bool      = false,
+    follow_imports: bool      = false,
+}
+
+fn default_emit_options() -> EmitOptions {
+    return EmitOptions { .. };
+}
+
+fn run_pipeline_on_db(
+    cdb:       CompilerDb&,
+    opts:      const EmitOptions&,
+    norm_path: const u8[:],
+    out:       u8[>..]&,
+    diags:     u8[>..]&,
+) -> bool {
+    var cfg = default_config();
+    cfg.debug_mode = opts.debug_mode;
+    cfg.follow_imports = opts.follow_imports;
+    build_hir(cdb, cfg);
+    type_check_all_functions(cdb);
+
+    var plans:       FnPlan[>..] = [];
+    var callees:     i32[>..]    = [];
+    var topo:        i32[>..]    = [];
+    var used_types:  i32[>..]    = [];
+    var used_consts: i32[>..]    = [];
+    var st = AnalysisState {
+        plans:       plans,
+        callees:     callees,
+        topo:        topo,
+        used_types:  used_types,
+        used_consts: used_consts,
+        debug_mode:  opts.debug_mode,
+    };
+    analyze_functions(cdb, st, opts.fn_filter[..]);
+    return emit_lean_module(cdb, st, VERSION, norm_path, opts.ns[..], out, diags);
+}
+
+// Translates an in-memory Goose source string with explicit options.
+fn lean_of_source_opts(
     path:  const u8[:],
     src:   const u8[:],
-    ns:    const u8[:],
+    opts:  const EmitOptions&,
     out:   u8[>..]&,
     diags: u8[>..]&,
 ) -> bool {
@@ -51,56 +94,61 @@ fn lean_of_source(
         sym_index: sym_index,
         work:      work,
     };
-
     var norm_path: u8[>..] = [];
     norm_slashes(path, norm_path);
     add_source_text(cdb, norm_path[..], src, true);
-    var cfg = default_config();
-    build_hir(cdb, cfg);
-
-    var plans:        FnPlan[>..] = [];
-    var callees:      i32[>..]    = [];
-    var cond_callees: i32[>..]    = [];
-    var topo:         i32[>..]    = [];
-    var st = AnalysisState {
-        plans:        plans,
-        callees:      callees,
-        cond_callees: cond_callees,
-        topo:         topo,
-    };
-    analyze_functions(cdb, st);
-    return emit_lean_module(cdb, st, VERSION, norm_path[..], ns, out, diags);
+    return run_pipeline_on_db(cdb, opts, norm_path[..], out, diags);
 }
 
-// Translates a Goose source file on disk into a Lean 4 module.
-// Returns (io_ok, all_translated).
-fn lean_of_file(
+// Translates an in-memory Goose source string into a Lean 4 module (release mode).
+fn lean_of_source(
     path:  const u8[:],
+    src:   const u8[:],
     ns:    const u8[:],
     out:   u8[>..]&,
     diags: u8[>..]&,
-) -> bool, bool {
-    var src: u8[>..] = [];
-    guard read_file(path, src) else {
-        diags.clear();
-        diags.append(path);
-        diags.append(": error: failed to read file\n");
-        return false, false;
-    }
-    let clean = lean_of_source(path, src[..], ns, out, diags);
-    return true, clean;
+) -> bool {
+    var opts = default_emit_options();
+    copy_bounded_str(opts.ns, ns);
+    return lean_of_source_opts(path, src, opts, out, diags);
 }
 
-// Reports translatable and skipped functions for a Goose source file on disk.
-// Returns (io_ok, all_translated).
-fn check_file(path: const u8[:], report: u8[>..]&) -> bool, bool {
-    report.clear();
-    var src: u8[>..] = [];
-    guard read_file(path, src) else {
-        report.append(path);
-        report.append(": error: failed to read file\n");
-        return false, false;
+fn load_file_into_db(
+    cdb:       CompilerDb&,
+    path:      const u8[:],
+    opts:      const EmitOptions&,
+    norm_path: u8[>..]&,
+) -> bool {
+    norm_slashes(path, norm_path);
+    if !opts.follow_imports {
+        var src: u8[>..] = [];
+        guard read_file(path, src) else { return false; }
+        add_source_text(cdb, norm_path[..], src[..], true);
+        return true;
     }
+    var cfg = default_config();
+    cfg.follow_imports = true;
+    var root_buf: u8[>..] = [];
+    if opts.root_dir.len > 0 {
+        norm_slashes(opts.root_dir[..], root_buf);
+    } else {
+        let dir = dir_of_path(norm_path[..]);
+        root_buf.append(parent_of_dir(dir));
+    }
+    let fid = load_and_parse_file(cdb, root_buf[..], norm_path[..], true);
+    guard fid >= 0 else { return false; }
+    visit_file_imports(cdb, cfg, root_buf[..], fid);
+    return true;
+}
+
+// Translates a Goose source file on disk with explicit options.
+// Returns (io_ok, all_translated).
+fn lean_of_file_opts(
+    path:  const u8[:],
+    opts:  const EmitOptions&,
+    out:   u8[>..]&,
+    diags: u8[>..]&,
+) -> bool, bool {
     var files:   SourceFile[>..]   = [];
     var text:    u8[>..]           = [];
     var tokens:  Token[>..]        = [];
@@ -120,26 +168,82 @@ fn check_file(path: const u8[:], report: u8[>..]&) -> bool, bool {
         work:      work,
     };
     var norm_path: u8[>..] = [];
-    norm_slashes(path, norm_path);
-    add_source_text(cdb, norm_path[..], src[..], true);
-    var cfg = default_config();
-    build_hir(cdb, cfg);
+    guard load_file_into_db(cdb, path, opts, norm_path) else {
+        diags.clear();
+        diags.append(path);
+        diags.append(": error: failed to read file\n");
+        return false, false;
+    }
+    let clean = run_pipeline_on_db(cdb, opts, norm_path[..], out, diags);
+    return true, clean;
+}
 
-    var plans:        FnPlan[>..] = [];
-    var callees:      i32[>..]    = [];
-    var cond_callees: i32[>..]    = [];
-    var topo:         i32[>..]    = [];
-    var st = AnalysisState {
-        plans:        plans,
-        callees:      callees,
-        cond_callees: cond_callees,
-        topo:         topo,
+// Translates a Goose source file on disk into a Lean 4 module (release mode).
+// Returns (io_ok, all_translated).
+fn lean_of_file(
+    path:  const u8[:],
+    ns:    const u8[:],
+    out:   u8[>..]&,
+    diags: u8[>..]&,
+) -> bool, bool {
+    var opts = default_emit_options();
+    copy_bounded_str(opts.ns, ns);
+    return lean_of_file_opts(path, opts, out, diags);
+}
+
+// Reports translatable and skipped functions for a Goose source file with options.
+// Returns (io_ok, all_translated).
+fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&) -> bool, bool {
+    report.clear();
+    var files:   SourceFile[>..]   = [];
+    var text:    u8[>..]           = [];
+    var tokens:  Token[>..]        = [];
+    var nodes:   AstNode[>..]      = [];
+    var symbols: Symbol[>..]       = [];
+    var funcs:   FunctionMeta[>..] = [];
+    var sym_index = dictionary<u64, i32> {};
+    var work: i32[>..<] = [];
+    var cdb = CompilerDb {
+        files:     files,
+        text:      text,
+        tokens:    tokens,
+        nodes:     nodes,
+        symbols:   symbols,
+        funcs:     funcs,
+        sym_index: sym_index,
+        work:      work,
     };
-    analyze_functions(cdb, st);
+    var norm_path: u8[>..] = [];
+    guard load_file_into_db(cdb, path, opts, norm_path) else {
+        report.append(path);
+        report.append(": error: failed to read file\n");
+        return false, false;
+    }
+    var cfg = default_config();
+    cfg.debug_mode = opts.debug_mode;
+    cfg.follow_imports = opts.follow_imports;
+    build_hir(cdb, cfg);
+    type_check_all_functions(cdb);
+
+    var plans:       FnPlan[>..] = [];
+    var callees:     i32[>..]    = [];
+    var topo:        i32[>..]    = [];
+    var used_types:  i32[>..]    = [];
+    var used_consts: i32[>..]    = [];
+    var st = AnalysisState {
+        plans:       plans,
+        callees:     callees,
+        topo:        topo,
+        used_types:  used_types,
+        used_consts: used_consts,
+        debug_mode:  opts.debug_mode,
+    };
+    analyze_functions(cdb, st, opts.fn_filter[..]);
 
     var all_ok = true;
     for i in st.plans.len {
         let p = st.plans[i];
+        if !p.selected { continue; }
         let name = trim_ascii_ws(text_of(cdb, cdb.nodes[p.fn_node].span));
         if p.skipped {
             all_ok = false;
@@ -155,4 +259,10 @@ fn check_file(path: const u8[:], report: u8[>..]&) -> bool, bool {
         }
     }
     return true, all_ok;
+}
+
+// Reports translatable and skipped functions for a Goose source file on disk.
+fn check_file(path: const u8[:], report: u8[>..]&) -> bool, bool {
+    var opts = default_emit_options();
+    return check_file_opts(path, opts, report);
 }

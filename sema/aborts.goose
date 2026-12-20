@@ -1,68 +1,143 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Function validation, call-graph cycle detection, may-abort effect fixpoint,
-// and topological ordering for the Phase 0 scalar Goose-to-Lean translator.
+// Function/type validation, --fn filtering with transitive closure,
+// call-graph cycle detection, may-abort fixpoint, and topological ordering.
 
 import std;
 import model.db;
 import config.loader;
+import sema.types;
 
 struct FnPlan {
-    fn_node:      i32       = -1,
-    fn_sym:       i32       = -1,
-    file_id:      i32       = -1,
-    body_node:    i32       = -1,
-    param_start:  i32       = 0,
-    param_count:  i32       = 0,
-    ret_is_void:  bool      = false,
-    ret_multi:    bool      = false,
-    may_abort:    bool      = false,
-    skipped:      bool      = false,
-    skip_reason:  u8[..160] = [],
-    skip_line:    i32       = 0,
-    skip_col:     i32       = 0,
-    visit_state:  u8        = 0,
-    topo_order:   i32       = -1,
-    callee_start: i32       = 0,
-    callee_count: i32       = 0,
-    cond_start:   i32       = 0,
-    cond_count:   i32       = 0,
+    fn_node:       i32       = -1,
+    fn_sym:        i32       = -1,
+    file_id:       i32       = -1,
+    body_node:     i32       = -1,
+    ret_is_void:   bool      = false,
+    ret_count:     i32       = 0,
+    mut_ref_count: i32       = 0,
+    may_abort:     bool      = false,
+    selected:      bool      = true,
+    skipped:       bool      = false,
+    skip_reason:   u8[..160] = [],
+    skip_line:     i32       = 0,
+    skip_col:      i32       = 0,
+    visit_state:   u8        = 0,
+    topo_order:    i32       = -1,
+    callee_start:  i32       = 0,
+    callee_count:  i32       = 0,
 }
 
 struct AnalysisState {
-    plans:        FnPlan[>..]&,
-    callees:      i32[>..]&,
-    cond_callees: i32[>..]&,
-    topo:         i32[>..]&,
+    plans:          FnPlan[>..]&,
+    callees:        i32[>..]&,
+    topo:           i32[>..]&,
+    used_types:     i32[>..]&,
+    used_consts:    i32[>..]&,
+    debug_mode:     bool = false,
+    record_callees: bool = true,
 }
 
-fn is_scalar_val_type(vt: ValType) -> bool {
-    return match vt {
-        Bool => true,
-        U8 => true,
-        U16 => true,
-        U32 => true,
-        U64 => true,
-        I8 => true,
-        I16 => true,
-        I32 => true,
-        I64 => true,
-        _ => false,
-    };
+fn is_scalar_ty_kind(k: TyKind) -> bool {
+    return k == TyKind.Bool || is_int_ty(k);
 }
 
-fn is_scalar_type_text(raw: const u8[:]) -> bool {
-    let t = trim_ascii_ws(raw);
-    guard t.len > 0 else { return false; }
-    if slice_find(t, "&") >= 0 || slice_find(t, "?") >= 0 || slice_find(t, "[") >= 0 {
-        return false;
+recursive fn is_supported_value_ty(db: const CompilerDb&, td: TypeDesc, depth: i32) -> bool {
+    guard depth < 8 else { return false; }
+    if is_scalar_ty_kind(td.kind) { return true; }
+    if td.kind == TyKind.ByteSlice { return td.is_const; }
+    if td.kind == TyKind.ByteBuf { return true; }
+    if td.kind == TyKind.Enum {
+        return td.sym_id >= 0 && enum_is_plain(db, td.sym_id);
     }
-    if slice_starts_with(t, "const ") {
-        return false;
+    if td.kind == TyKind.Struct {
+        return td.sym_id >= 0 && struct_is_supported(db, td.sym_id, add_i32(depth, 1));
     }
-    let vt = primitive_val_type(t);
-    return is_scalar_val_type(vt);
+    return false;
+}
+
+fn enum_is_plain(db: const CompilerDb&, sym_id: i32) -> bool {
+    guard sym_id >= 0 && sym_id < db.symbols.len else { return false; }
+    let node_id = db.symbols[sym_id].decl_node;
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    var f = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if trim_ascii_ws(text_of(db, db.nodes[f].aux_span)).len > 0 {
+            return false;
+        }
+        f = db.nodes[f].next;
+    }
+    return true;
+}
+
+recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32) -> bool {
+    guard depth < 8 && sym_id >= 0 && sym_id < db.symbols.len else { return false; }
+    let node_id = db.symbols[sym_id].decl_node;
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    var f = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if db.nodes[f].kind == AstKind.FieldDecl {
+            let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span));
+            if ftd.is_ref || ftd.kind == TyKind.ByteSlice || ftd.kind == TyKind.ByteBuf {
+                return false;
+            }
+            if !is_supported_value_ty(db, ftd, depth) { return false; }
+        }
+        f = db.nodes[f].next;
+    }
+    return true;
+}
+
+fn is_supported_param_ty(db: const CompilerDb&, td: TypeDesc) -> bool {
+    if td.kind == TyKind.ByteBuf { return td.is_ref && !td.is_const; }
+    if td.kind == TyKind.ByteSlice { return td.is_const; }
+    if td.is_ref {
+        if td.is_const { return false; }
+        return is_scalar_ty_kind(td.kind);
+    }
+    return is_supported_value_ty(db, td, 0);
+}
+
+fn is_mut_ref_param(td: TypeDesc) -> bool {
+    if td.kind == TyKind.ByteBuf { return td.is_ref && !td.is_const; }
+    return td.is_ref && !td.is_const && is_scalar_ty_kind(td.kind);
+}
+
+fn push_unique_i32(arr: i32[>..]&, val: i32) {
+    guard val >= 0 else { return; }
+    for x in arr {
+        if x == val { return; }
+    }
+    arr.push(val);
+}
+
+recursive fn record_used_type(db: const CompilerDb&, st: AnalysisState&, td: TypeDesc, depth: i32) {
+    guard depth < 8 else { return; }
+    if td.kind == TyKind.Enum {
+        push_unique_i32(st.used_types, td.sym_id);
+        return;
+    }
+    if td.kind == TyKind.Struct && td.sym_id >= 0 && td.sym_id < db.symbols.len {
+        for x in st.used_types {
+            if x == td.sym_id { return; }
+        }
+        let snode = db.symbols[td.sym_id].decl_node;
+        if snode >= 0 && snode < db.nodes.len {
+            var f = db.nodes[snode].first;
+            for step in db.nodes.len {
+                guard f >= 0 && f < db.nodes.len else { break; }
+                if db.nodes[f].kind == AstKind.FieldDecl {
+                    let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span));
+                    record_used_type(db, st, ftd, add_i32(depth, 1));
+                }
+                f = db.nodes[f].next;
+            }
+        }
+        st.used_types.push(td.sym_id);
+    }
 }
 
 fn mark_skip(plan: FnPlan&, reason: const u8[:], sp: Span) {
@@ -91,15 +166,20 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&) -> bool {
     let raw = trim_ascii_ws(text_of(db, ret_sp));
     if raw.len == 0 || raw == "void" {
         plan.ret_is_void = true;
-        plan.ret_multi = false;
+        plan.ret_count = 0;
         return true;
     }
     var rest = raw;
     var count: i32 = 0;
     for step in 16 {
         let part, tail, has_comma = split_at_str(rest, ",");
-        if !is_scalar_type_text(part) {
-            mark_skip(plan, "non-scalar return type", ret_sp);
+        let td = parse_type_desc(db, part);
+        if td.is_ref || td.kind == TyKind.ByteSlice || td.kind == TyKind.ByteBuf {
+            mark_skip(plan, "unsupported return type", ret_sp);
+            return false;
+        }
+        if !is_supported_value_ty(db, td, 0) {
+            mark_skip(plan, "unsupported return type", ret_sp);
             return false;
         }
         count = inc_i32(count);
@@ -107,25 +187,17 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&) -> bool {
         rest = tail;
     }
     plan.ret_is_void = false;
-    plan.ret_multi = count > 1;
+    plan.ret_count = count;
     return true;
 }
 
 fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
     let flags = db.nodes[plan.fn_node].flags;
     let sp = db.nodes[plan.fn_node].span;
-    if (flags & FN_FLAG_EXTERN) != 0 {
-        mark_skip(plan, "extern fn", sp);
-        return false;
-    }
-    if (flags & FN_FLAG_GENERIC) != 0 {
-        mark_skip(plan, "generic fn", sp);
-        return false;
-    }
-    if (flags & FN_FLAG_RECURSIVE) != 0 {
-        mark_skip(plan, "recursive fn", sp);
-        return false;
-    }
+    if (flags & FN_FLAG_EXTERN) != 0 { mark_skip(plan, "extern fn", sp); return false; }
+    if (flags & FN_FLAG_GENERIC) != 0 { mark_skip(plan, "generic fn", sp); return false; }
+    if (flags & FN_FLAG_RECURSIVE) != 0 { mark_skip(plan, "recursive fn", sp); return false; }
+    var mut_refs: i32 = 0;
     var child = db.nodes[plan.fn_node].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
@@ -136,15 +208,18 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
                 mark_skip(plan, "untyped parameter", db.nodes[child].span);
                 return false;
             }
-            if !is_scalar_type_text(ty_text) {
-                mark_skip(plan, "non-scalar parameter type", db.nodes[child].span);
+            let td = parse_type_desc(db, ty_text);
+            if !is_supported_param_ty(db, td) {
+                mark_skip(plan, "unsupported parameter type", db.nodes[child].span);
                 return false;
             }
+            if is_mut_ref_param(td) { mut_refs = inc_i32(mut_refs); }
         } else if ck == AstKind.Block {
             plan.body_node = child;
         }
         child = db.nodes[child].next;
     }
+    plan.mut_ref_count = mut_refs;
     return check_return_types(db, plan);
 }
 
@@ -156,14 +231,6 @@ fn find_plan_by_name(db: const CompilerDb&, st: const AnalysisState&, name: cons
         }
     }
     return -1;
-}
-
-fn is_abort_bin_op(op: u8) -> bool {
-    return op == TOK_DIV || op == TOK_MOD;
-}
-
-fn is_abort_assign_op(op: u8) -> bool {
-    return op == TOK_DIVEQ || op == TOK_MODEQ;
 }
 
 fn is_supported_bin_op(op: u8) -> bool {
@@ -178,49 +245,78 @@ fn is_supported_bin_op(op: u8) -> bool {
     return op == TOK_SHL || op == TOK_SHR;
 }
 
-fn check_call_node(
-    db:       const CompilerDb&,
-    st:       AnalysisState&,
-    plan_idx: i32,
-    node_id:  i32,
-    in_cond:  bool,
-) {
+fn is_debug_checked_bin(op: u8, ty: TyKind) -> bool {
+    if !is_signed_ty(ty) { return false; }
+    return op == TOK_PLUS || op == TOK_MINUS || op == TOK_MUL || op == TOK_DIV;
+}
+
+fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let sp = db.nodes[node_id].span;
     if name == "assert" && db.nodes[node_id].kind == AstKind.CallExpr {
-        if in_cond {
-            mark_skip(st.plans[plan_idx], "aborting operand under short-circuit or conditional", sp);
-            return;
-        }
         st.plans[plan_idx].may_abort = true;
         return;
+    }
+    if db.nodes[node_id].kind == AstKind.UfcsCallExpr && (name == "push" || name == "append") {
+        let recv = db.nodes[node_id].first;
+        if recv >= 0 && db.nodes[recv].ty_kind == TyKind.ByteBuf {
+            return;
+        }
     }
     let callee_idx = find_plan_by_name(db, st, name);
     if callee_idx < 0 {
         mark_skip_callee(st.plans[plan_idx], "call to unknown or stdlib fn ", name, sp);
         return;
     }
-    st.callees.push(callee_idx);
-    if in_cond {
-        st.cond_callees.push(callee_idx);
+    if st.record_callees {
+        st.callees.push(callee_idx);
     }
 }
 
 fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
-    if k == AstKind.StructLit { mark_skip(plan, "struct literal", sp); return true; }
-    if k == AstKind.FieldExpr { mark_skip(plan, "field access", sp); return true; }
-    if k == AstKind.IndexExpr { mark_skip(plan, "array indexing", sp); return true; }
     if k == AstKind.SliceExpr { mark_skip(plan, "slice expression", sp); return true; }
-    if k == AstKind.ForStmt { mark_skip(plan, "for loop", sp); return true; }
-    if k == AstKind.MatchStmt { mark_skip(plan, "match statement", sp); return true; }
     if k == AstKind.DeferStmt { mark_skip(plan, "defer statement", sp); return true; }
     if k == AstKind.UnresolvedHazard { mark_skip(plan, "unrecognized syntax", sp); return true; }
+    if k == AstKind.ForStmt {
+        let flags = db.nodes[node_id].flags;
+        if (flags & FOR_FLAG_CONST) != 0 {
+            mark_skip(plan, "const for loop", sp);
+            return true;
+        }
+        let vraw = trim_ascii_ws(text_of(db, sp));
+        if slice_find(vraw, ",") >= 0 {
+            mark_skip(plan, "multi-binder for loop", sp);
+            return true;
+        }
+        if (flags & FOR_FLAG_RANGE) == 0 && (flags & FOR_FLAG_ELEM) == 0 {
+            mark_skip(plan, "unsupported for loop target", sp);
+            return true;
+        }
+    }
     return false;
 }
 
-fn check_stmt_constraints(db: const CompilerDb&, plan: FnPlan&, node_id: i32, in_cond: bool) -> bool {
+fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
+    let op = db.nodes[node_id].op_tok;
+    let sp = db.nodes[node_id].span;
+    if op == TOK_REBIND { mark_skip(plan, "reference rebind .=", sp); return false; }
+    let lhs = trim_ascii_ws(text_of(db, sp));
+    if slice_find(lhs, ".") >= 0 || slice_find(lhs, "[") >= 0 {
+        mark_skip(plan, "field or index assignment", sp);
+        return false;
+    }
+    if op == TOK_DIVEQ || op == TOK_MODEQ { plan.may_abort = true; }
+    if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
+        if op == TOK_PLUSEQ || op == TOK_MINUSEQ || op == TOK_MULEQ || op == TOK_INC || op == TOK_DEC {
+            plan.may_abort = true;
+        }
+    }
+    return true;
+}
+
+fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
     if k == AstKind.ReturnStmt && (db.nodes[node_id].flags & RET_FLAG_FROM) != 0 {
@@ -232,92 +328,115 @@ fn check_stmt_constraints(db: const CompilerDb&, plan: FnPlan&, node_id: i32, in
             mark_skip(plan, "reference rebind .=", sp);
             return false;
         }
-        let vt = db.nodes[node_id].val_type;
-        if vt != ValType.Unknown && !is_scalar_val_type(vt) {
-            mark_skip(plan, "non-scalar local type", sp);
+        let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
+        if ann.len > 0 {
+            let td = parse_type_desc(db, ann);
+            if !is_supported_value_ty(db, td, 0) {
+                mark_skip(plan, "unsupported local type", sp);
+                return false;
+            }
+        }
+        if db.nodes[node_id].ty_kind == TyKind.Unsupported {
+            mark_skip(plan, "unsupported local type", sp);
             return false;
         }
     }
-    if k == AstKind.AssignStmt {
-        if db.nodes[node_id].op_tok == TOK_REBIND {
-            mark_skip(plan, "reference rebind .=", sp);
+    if k == AstKind.AssignStmt { return check_assign_stmt(db, st, plan, node_id); }
+    if k == AstKind.IndexExpr {
+        let base = db.nodes[node_id].first;
+        if base < 0 || (db.nodes[base].ty_kind != TyKind.ByteSlice && db.nodes[base].ty_kind != TyKind.ByteBuf) {
+            mark_skip(plan, "non-byte indexing", sp);
             return false;
         }
-        if is_abort_assign_op(db.nodes[node_id].op_tok) {
+        plan.may_abort = true;
+    }
+    if k == AstKind.CastExpr {
+        let td = parse_type_desc(db, text_of(db, db.nodes[node_id].aux_span));
+        if !is_scalar_ty_kind(td.kind) {
+            mark_skip(plan, "unsupported cast target", sp);
+            return false;
+        }
+        if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
             plan.may_abort = true;
         }
-    }
-    if k == AstKind.CastExpr && !is_scalar_val_type(db.nodes[node_id].val_type) {
-        mark_skip(plan, "non-scalar cast target", sp);
-        return false;
     }
     if k == AstKind.BinaryExpr {
         let op = db.nodes[node_id].op_tok;
-        if !is_supported_bin_op(op) {
-            mark_skip(plan, "unsupported binary operator", sp);
-            return false;
-        }
-        if is_abort_bin_op(op) {
-            if in_cond {
-                mark_skip(plan, "aborting operand under short-circuit or conditional", sp);
-                return false;
-            }
+        if !is_supported_bin_op(op) { mark_skip(plan, "unsupported binary operator", sp); return false; }
+        if op == TOK_DIV || op == TOK_MOD { plan.may_abort = true; }
+        if st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind) {
             plan.may_abort = true;
         }
     }
+    if k == AstKind.UnaryExpr && db.nodes[node_id].op_tok == TOK_MINUS {
+        if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) { plan.may_abort = true; }
+    }
     if k == AstKind.Ident {
         let txt = trim_ascii_ws(text_of(db, sp));
-        if txt.len > 0 && txt[0] == '"' {
-            mark_skip(plan, "string literal", sp);
+        if txt.len > 0 && txt[0] == '"' { mark_skip(plan, "string literal", sp); return false; }
+        let sym = find_symbol(db, txt);
+        if sym >= 0 && db.symbols[sym].kind == SymKind.ConstSym {
+            let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span));
+            if is_scalar_ty_kind(td.kind) || td.kind == TyKind.Void {
+                push_unique_i32(st.used_consts, sym);
+            }
+        }
+    }
+    if k == AstKind.StructLit {
+        let sym = find_symbol(db, trim_ascii_ws(text_of(db, sp)));
+        if sym < 0 || !struct_is_supported(db, sym, 0) {
+            mark_skip(plan, "unsupported struct literal", sp);
             return false;
         }
+        record_used_type(db, st, TypeDesc { kind: TyKind.Struct, sym_id: sym, .. }, 0);
     }
     return true;
 }
 
-recursive fn walk_body_node(
-    db:       const CompilerDb&,
-    st:       AnalysisState&,
-    plan_idx: i32,
-    node_id:  i32,
-    in_cond:  bool,
-) {
+recursive fn walk_body_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32) {
     guard node_id >= 0 && node_id < db.nodes.len else { return; }
     guard !st.plans[plan_idx].skipped else { return; }
     if check_unsupported_kind(db, st.plans[plan_idx], node_id) { return; }
-    if !check_stmt_constraints(db, st.plans[plan_idx], node_id, in_cond) { return; }
-
+    if !check_node_constraints(db, st, st.plans[plan_idx], node_id) { return; }
     let k = db.nodes[node_id].kind;
     if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
-        check_call_node(db, st, plan_idx, node_id, in_cond);
+        check_call_node(db, st, plan_idx, node_id);
     }
-    let child_cond = if k == AstKind.BinaryExpr {
-        let op = db.nodes[node_id].op_tok;
-        in_cond || op == TOK_ANDAND || op == TOK_OROR
-    } else if k == AstKind.IfExpr {
-        true
-    } else {
-        in_cond
-    };
-    if k == AstKind.WhileStmt {
-        let cond_n = db.nodes[node_id].first;
-        let body_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
-        walk_body_node(db, st, plan_idx, cond_n, true);
-        walk_body_node(db, st, plan_idx, body_n, in_cond);
-        return;
+    if k == AstKind.FieldExpr && db.nodes[node_id].ty_kind == TyKind.Enum {
+        record_used_type(db, st, TypeDesc { kind: TyKind.Enum, sym_id: db.nodes[node_id].ty_sym, .. }, 0);
     }
     var child = db.nodes[node_id].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         let next_c = db.nodes[child].next;
-        walk_body_node(db, st, plan_idx, child, child_cond);
+        walk_body_node(db, st, plan_idx, child);
         child = next_c;
+    }
+}
+
+fn collect_header_types(db: const CompilerDb&, st: AnalysisState&, fn_node: i32) {
+    var child = db.nodes[fn_node].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.ParamDecl {
+            let td = parse_type_desc(db, text_of(db, db.nodes[child].aux_span));
+            record_used_type(db, st, td, 0);
+        }
+        child = db.nodes[child].next;
+    }
+    let raw = trim_ascii_ws(text_of(db, db.nodes[fn_node].aux_span));
+    if raw.len == 0 || raw == "void" { return; }
+    var rest = raw;
+    for step in 16 {
+        let part, tail, has_comma = split_at_str(rest, ",");
+        record_used_type(db, st, parse_type_desc(db, part), 0);
+        if !has_comma { break; }
+        rest = tail;
     }
 }
 
 fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&) {
     for fi in db.files.len {
-        if !db.files[fi].is_target { continue; }
         let mod_id = db.files[fi].root_node;
         guard mod_id >= 0 && mod_id < db.nodes.len else { continue; }
         var cur = db.nodes[mod_id].first;
@@ -325,9 +444,10 @@ fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&) {
             guard cur >= 0 && cur < db.nodes.len else { break; }
             if db.nodes[cur].kind == AstKind.FnDecl {
                 st.plans.push(FnPlan {
-                    fn_node: cur,
-                    fn_sym:  db.nodes[cur].ref_sym,
-                    file_id: fi as i32,
+                    fn_node:  cur,
+                    fn_sym:   db.nodes[cur].ref_sym,
+                    file_id:  fi as i32,
+                    selected: db.files[fi].is_target,
                     ..
                 });
             }
@@ -336,11 +456,26 @@ fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&) {
     }
 }
 
+fn fn_matches_filter(name: const u8[:], filter_csv: const u8[:]) -> bool {
+    let f = trim_ascii_ws(filter_csv);
+    if f.len == 0 || f == "*" { return true; }
+    var rest = f;
+    for step in 32 {
+        let pat, tail, has_comma = split_at_str(rest, ",");
+        let p = trim_ascii_ws(pat);
+        if p.len > 0 && glob_match(p, name) { return true; }
+        if !has_comma { break; }
+        rest = tail;
+    }
+    return false;
+}
+
 fn mark_overloads(db: const CompilerDb&, st: AnalysisState&) {
     for i in st.plans.len {
+        if !st.plans[i].selected { continue; }
         let ni = trim_ascii_ws(text_of(db, db.nodes[st.plans[i].fn_node].span));
         for j in st.plans.len {
-            if i == j { continue; }
+            if i == j || !st.plans[j].selected { continue; }
             let nj = trim_ascii_ws(text_of(db, db.nodes[st.plans[j].fn_node].span));
             if ni == nj {
                 mark_skip(st.plans[i], "overload", db.nodes[st.plans[i].fn_node].span);
@@ -351,17 +486,15 @@ fn mark_overloads(db: const CompilerDb&, st: AnalysisState&) {
 
 fn collect_fn_callees(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32) {
     st.plans[plan_idx].callee_start = st.callees.len as i32;
-    st.plans[plan_idx].cond_start = st.cond_callees.len as i32;
     if !st.plans[plan_idx].skipped && st.plans[plan_idx].body_node >= 0 {
-        walk_body_node(db, st, plan_idx, st.plans[plan_idx].body_node, false);
+        walk_body_node(db, st, plan_idx, st.plans[plan_idx].body_node);
     }
     st.plans[plan_idx].callee_count = sub_i32(st.callees.len as i32, st.plans[plan_idx].callee_start);
-    st.plans[plan_idx].cond_count = sub_i32(st.cond_callees.len as i32, st.plans[plan_idx].cond_start);
 }
 
 recursive fn dfs_cycle(db: const CompilerDb&, st: AnalysisState&, idx: i32) {
     let vs = st.plans[idx].visit_state;
-    if vs == 2 || st.plans[idx].skipped { return; }
+    if vs == 2 || !st.plans[idx].selected || st.plans[idx].skipped { return; }
     st.plans[idx].visit_state = 1;
     let c_start = st.plans[idx].callee_start;
     let c_count = st.plans[idx].callee_count;
@@ -381,7 +514,7 @@ recursive fn dfs_cycle(db: const CompilerDb&, st: AnalysisState&, idx: i32) {
 fn propagate_one_round(db: const CompilerDb&, st: AnalysisState&) -> bool {
     var changed = false;
     for i in st.plans.len {
-        if st.plans[i].skipped { continue; }
+        if !st.plans[i].selected || st.plans[i].skipped { continue; }
         let cs = st.plans[i].callee_start;
         let cc = st.plans[i].callee_count;
         for k in cc {
@@ -398,33 +531,18 @@ fn propagate_one_round(db: const CompilerDb&, st: AnalysisState&) -> bool {
                 changed = true;
             }
         }
-        if st.plans[i].skipped { continue; }
-        let qs = st.plans[i].cond_start;
-        let qc = st.plans[i].cond_count;
-        for k in qc {
-            let t = st.cond_callees[add_i32(qs, k)];
-            if t >= 0 && t < st.plans.len && st.plans[t].may_abort {
-                mark_skip(
-                    st.plans[i],
-                    "aborting operand under short-circuit or conditional",
-                    db.nodes[st.plans[i].fn_node].span,
-                );
-                changed = true;
-                break;
-            }
-        }
     }
     return changed;
 }
 
 recursive fn dfs_topo(st: AnalysisState&, idx: i32) {
-    if st.plans[idx].skipped || st.plans[idx].visit_state == 2 { return; }
+    if !st.plans[idx].selected || st.plans[idx].skipped || st.plans[idx].visit_state == 2 { return; }
     st.plans[idx].visit_state = 1;
     let cs = st.plans[idx].callee_start;
     let cc = st.plans[idx].callee_count;
     for k in cc {
         let t = st.callees[add_i32(cs, k)];
-        if t >= 0 && t < st.plans.len && !st.plans[t].skipped && st.plans[t].visit_state == 0 {
+        if t >= 0 && t < st.plans.len && st.plans[t].selected && !st.plans[t].skipped && st.plans[t].visit_state == 0 {
             dfs_topo(st, t);
         }
     }
@@ -433,28 +551,96 @@ recursive fn dfs_topo(st: AnalysisState&, idx: i32) {
     st.topo.push(idx);
 }
 
-fn analyze_functions(db: const CompilerDb&, st: AnalysisState&) {
+recursive fn node_may_abort(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.IndexExpr { return true; }
+    if k == AstKind.BinaryExpr {
+        let op = db.nodes[node_id].op_tok;
+        if op == TOK_DIV || op == TOK_MOD { return true; }
+        if st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind) { return true; }
+    }
+    if k == AstKind.UnaryExpr && db.nodes[node_id].op_tok == TOK_MINUS {
+        if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) { return true; }
+    }
+    if k == AstKind.CastExpr && st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
+        return true;
+    }
+    if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
+        let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+        if name == "assert" && k == AstKind.CallExpr { return true; }
+        let idx = find_plan_by_name(db, st, name);
+        if idx >= 0 && idx < st.plans.len && st.plans[idx].may_abort { return true; }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if node_may_abort(db, st, child) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+fn analyze_functions(db: const CompilerDb&, st: AnalysisState&, filter_csv: const u8[:]) {
     collect_target_fns(db, st);
-    mark_overloads(db, st);
+    let has_filter = trim_ascii_ws(filter_csv).len > 0 && trim_ascii_ws(filter_csv) != "*";
     for i in st.plans.len {
-        if !st.plans[i].skipped {
+        let is_targ = db.files[st.plans[i].file_id].is_target;
+        let name = trim_ascii_ws(text_of(db, db.nodes[st.plans[i].fn_node].span));
+        st.plans[i].selected = is_targ && (!has_filter || fn_matches_filter(name, filter_csv));
+    }
+    for i in st.plans.len {
+        if st.plans[i].selected {
             check_fn_header(db, st.plans[i]);
         }
     }
-    for i in st.plans.len {
-        collect_fn_callees(db, st, i as i32);
+    let max_rounds = add_i32(st.plans.len as i32, 2);
+    for round in max_rounds {
+        st.callees.clear();
+        for i in st.plans.len {
+            if st.plans[i].selected {
+                collect_fn_callees(db, st, i as i32);
+            } else {
+                st.plans[i].callee_start = 0;
+                st.plans[i].callee_count = 0;
+            }
+        }
+        if !has_filter && db.files.len <= 1 { break; }
+        var added = false;
+        for i in st.plans.len {
+            if !st.plans[i].selected || st.plans[i].skipped { continue; }
+            let cs = st.plans[i].callee_start;
+            let cc = st.plans[i].callee_count;
+            for k in cc {
+                let t = st.callees[add_i32(cs, k)];
+                if t >= 0 && t < st.plans.len && !st.plans[t].selected {
+                    st.plans[t].selected = true;
+                    check_fn_header(db, st.plans[t]);
+                    added = true;
+                }
+            }
+        }
+        if !added { break; }
     }
+    mark_overloads(db, st);
     for i in st.plans.len {
         dfs_cycle(db, st, i as i32);
     }
-    let max_rounds = add_i32(st.plans.len as i32, 2);
     for round in max_rounds {
         if !propagate_one_round(db, st) { break; }
     }
+    st.used_types.clear();
+    st.used_consts.clear();
+    st.record_callees = false;
     for i in st.plans.len {
-        st.plans[i].visit_state = 0;
+        if st.plans[i].selected && !st.plans[i].skipped {
+            collect_header_types(db, st, st.plans[i].fn_node);
+            if st.plans[i].body_node >= 0 {
+                walk_body_node(db, st, i as i32, st.plans[i].body_node);
+            }
+        }
     }
-    for i in st.plans.len {
-        dfs_topo(st, i as i32);
-    }
+    st.record_callees = true;
+    for i in st.plans.len { st.plans[i].visit_state = 0; }
+    for i in st.plans.len { dfs_topo(st, i as i32); }
 }

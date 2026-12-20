@@ -3,10 +3,10 @@
 
 // RUN: goose build -O2 -o %t.exe %s
 // RUN: %t.exe
-// CHECK: struct_skip_ok
+// CHECK: float_skip_ok
 // CHECK: unknown_skip_ok
 // CHECK: rec_skip_ok
-// CHECK: short_circuit_skip_ok
+// CHECK: defer_skip_ok
 // CHECK: caller_skip_ok
 
 import std;
@@ -41,10 +41,10 @@ fn check_skip(src: const u8[:], out_needle: const u8[:], diag_needle: const u8[:
 
 fn main() {
     check_skip(
-        "struct Pt { x: i32 } fn f(p: Pt) -> i32 { return 0; }",
-        "-- hiss: skipped f: unsupported non-scalar parameter type",
-        "non-scalar parameter type",
-        "struct_skip_ok",
+        "fn f(x: f64) -> f64 { return x; }",
+        "-- hiss: skipped f: unsupported unsupported parameter type",
+        "unsupported parameter type",
+        "float_skip_ok",
     );
     check_skip(
         "fn g(x: i32) { print(x); }",
@@ -59,10 +59,10 @@ fn main() {
         "rec_skip_ok",
     );
     check_skip(
-        "fn guard_div(a: i32, b: i32) -> bool { if b != 0 && a / b > 1 { return true; } return false; }",
-        "-- hiss: skipped guard_div: unsupported aborting operand under short-circuit or conditional",
-        "aborting operand under short-circuit or conditional",
-        "short_circuit_skip_ok",
+        "fn h(x: i32) -> i32 { defer { return 0; }; return x; }",
+        "-- hiss: skipped h: unsupported defer statement",
+        "defer statement",
+        "defer_skip_ok",
     );
     check_skip(
         "fn bad(x: i32) { print(x); } fn ok_caller(x: i32) -> i32 { bad(x); return x; }",

@@ -2,25 +2,30 @@
 
 ## Repository architecture and module map
 
-`hiss` translates Goose programs into Lean 4 verification models. Phase 0
-targets Goose release-build scalar functions (`docs/goose_spec.md` §6.2–6.3).
+`hiss` translates Goose programs into Lean 4 verification models. Release-build
+semantics (`docs/goose_spec.md` §6.2, §6.3, §10.4) are default, with opt-in
+`--mode debug` for checked signed ops and range-checked `as` casts.
 
 | Path | Responsibility |
 | --- | --- |
-| `model/db.goose` | Flat index-tree AST/token/symbol arena (`CompilerDb`) and slice helpers |
-| `config/loader.goose` | `Config` struct and bounded string helpers |
+| `model/db.goose` | Flat index-tree AST/token/symbol arena (`CompilerDb`), `TyKind`, and slice helpers |
+| `config/loader.goose` | `Config` struct (`debug_mode`, `follow_imports`) and bounded string helpers |
 | `frontend/lexer.goose` | Comment-stripping Goose lexer with 1-based line:col spans |
-| `frontend/parser.goose` | Precedence-climbing Goose parser with Rust/Goose precedence (§6.1) |
+| `frontend/parser.goose` | Precedence-climbing Goose parser (`for`, `match`, struct defaults, `..`, §6.1) |
 | `frontend/imports.goose` | Import graph resolver and `add_source_text` in-memory entry point |
 | `frontend/hir.goose` | Symbol registration, cast target classification, function metadata |
-| `sema/aborts.goose` | Phase 0 validator, cycle check, may-abort fixpoint, nested-action check, topo sort |
-| `emit/lean_fmt.goose` | Scalar types, operators, literals, `«keyword»` mangling, namespace derivation |
-| `emit/lean.goose` | Deterministic Lean 4 module emitter and diagnostic formatting |
-| `hiss.goose` | Package root and public API (`lean_of_source`, `lean_of_file`, `check_file`) |
-| `cli/main.goose` | Standalone CLI (`lean`, `check`, `--version`) |
-| `lean/Hiss/Prelude.lean` | Lean 4 release-build semantics library (no Mathlib) |
+| `sema/types.goose` | Type inference, §6.1 unification, and §6.3 implicit integer widening (`coerce_ty`) |
+| `sema/aborts.goose` | Validator, `--fn` closure, cycle check, may-abort fixpoint, topo sort |
+| `emit/lean_fmt.goose` | Types, operators, debug helpers, literals, `«keyword»` mangling, namespaces |
+| `emit/lean_ctrl.goose` | Inline expression emitter and monadic short-circuit/conditional lowering |
+| `emit/lean.goose` | Deterministic Lean 4 module emitter (`inductive`, `structure`, `def`, `for`, `match`, mut-refs) |
+| `hiss.goose` | Package root and public API (`EmitOptions`, `lean_of_source*`, `lean_of_file*`, `check_file*`) |
+| `cli/main.goose` | Standalone CLI (`lean`, `check`, `--fn`, `--mode`, `--follow-imports`, `--root`, `--strict`) |
+| `lean/Hiss/Prelude.lean` | Lean 4 release and debug semantics library with `BitVec` simp lemmas (no Mathlib) |
 | `lean/HissTests/` | Golden generated modules (`Gen/`) and handwritten proofs (`Props.lean`) |
+| `lean/AnserProofs/` | Generated `anser` core models (`Gen/`, 6 modules / 34 fns) and Lean 4 proofs |
 | `tools/lean_gen.py` | Regenerates and verifies golden files under `lean/HissTests/Gen/` |
+| `tools/verify_anser.py` | Regenerates and verifies `lean/AnserProofs/Gen/` when `anser` checkout is present |
 
 ### Acyclic import rules (strict)
 

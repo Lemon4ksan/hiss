@@ -7,11 +7,13 @@
 namespace Hiss
 
 /-- Runtime abort reasons modeled by `Hiss.Res`.
-See `docs/goose_spec.md` §6.2 (integer division/overflow) and §6.3 (conversions). -/
+See `docs/goose_spec.md` §6.2 (integer division/overflow), §6.3 (conversions),
+and §10.4 (slice/array bounds checks). -/
 inductive Abort where
   | divByZero
   | overflow
   | castRange
+  | outOfBounds
   | assertFailed
   | abort
   deriving DecidableEq, Repr, Inhabited
@@ -157,6 +159,78 @@ def castChecked {α β : Type} [GooseInt α] [GooseInt β] (a : α) : Res β :=
   else
     .error .castRange
 
+/-- Checked integer addition for debug-build semantics (`docs/goose_spec.md` §6.2).
+Signed overflow aborts with `.overflow`; unsigned arithmetic wraps in every build. -/
+def addChecked {α : Type} [GooseInt α] (a b : α) : Res α :=
+  let res := GooseInt.toInt a + GooseInt.toInt b
+  let out : α := GooseInt.ofIntWrap res
+  if GooseInt.signed α && GooseInt.toInt out != res then
+    .error .overflow
+  else
+    .ok out
+
+/-- Checked integer subtraction for debug-build semantics (`docs/goose_spec.md` §6.2). -/
+def subChecked {α : Type} [GooseInt α] (a b : α) : Res α :=
+  let res := GooseInt.toInt a - GooseInt.toInt b
+  let out : α := GooseInt.ofIntWrap res
+  if GooseInt.signed α && GooseInt.toInt out != res then
+    .error .overflow
+  else
+    .ok out
+
+/-- Checked integer multiplication for debug-build semantics (`docs/goose_spec.md` §6.2). -/
+def mulChecked {α : Type} [GooseInt α] (a b : α) : Res α :=
+  let res := GooseInt.toInt a * GooseInt.toInt b
+  let out : α := GooseInt.ofIntWrap res
+  if GooseInt.signed α && GooseInt.toInt out != res then
+    .error .overflow
+  else
+    .ok out
+
+/-- Checked integer unary negation for debug-build semantics (`docs/goose_spec.md` §6.2). -/
+def negChecked {α : Type} [GooseInt α] (a : α) : Res α :=
+  let res := -GooseInt.toInt a
+  let out : α := GooseInt.ofIntWrap res
+  if GooseInt.signed α && GooseInt.toInt out != res then
+    .error .overflow
+  else
+    .ok out
+
+/-- Checked truncating division for debug-build semantics (`docs/goose_spec.md` §6.2).
+Aborts on zero divisor and on signed `MIN / -1` at every signed width. -/
+def divChecked {α : Type} [GooseInt α] (a b : α) : Res α :=
+  let ai := GooseInt.toInt a
+  let bi := GooseInt.toInt b
+  if bi == 0 then
+    .error .divByZero
+  else
+    let q := Int.tdiv ai bi
+    let out : α := GooseInt.ofIntWrap q
+    if GooseInt.signed α && GooseInt.toInt out != q then
+      .error .overflow
+    else
+      .ok out
+
+/-- Length of a slice or array as `Int64` (`docs/goose_spec.md` §10.4). -/
+def len {α : Type} (a : Array α) : Int64 :=
+  Int64.ofNat a.size
+
+/-- Bounds-checked slice or array indexing (`docs/goose_spec.md` §10.4).
+Returns `.error .outOfBounds` if `i < 0` or `i >= a.size`. -/
+def get {α : Type} (a : Array α) (i : Int64) : Res α :=
+  if h1 : 0 ≤ i.toInt then
+    if h2 : i.toInt.toNat < a.size then
+      .ok a[i.toInt.toNat]
+    else
+      .error .outOfBounds
+  else
+    .error .outOfBounds
+
+/-- Iteration count for a half-open `Int64` range `lo..hi` (`docs/goose_spec.md` §6.5).
+Returns `0` when `hi <= lo`. -/
+def rangeCount (lo hi : Int64) : Nat :=
+  if hi.toInt ≤ lo.toInt then 0 else (hi.toInt - lo.toInt).toNat
+
 /-- Runtime assertion (`docs/goose_spec.md` §4.3 / §10 / built-in `assert`). -/
 def assert (c : Bool) : Res Unit :=
   if c then .ok () else .error .assertFailed
@@ -172,9 +246,202 @@ theorem emod_zero {α : Type} [GooseInt α] (a b : α) (h : GooseInt.toInt b = 0
   simp [Hiss.emod, h]
 
 @[simp]
+theorem get_of_bounds {α : Type} (a : Array α) (i : Int64)
+    (h1 : 0 ≤ i.toInt) (h2 : i.toInt.toNat < a.size) :
+    Hiss.get a i = .ok a[i.toInt.toNat] := by
+  unfold Hiss.get
+  rw [dite_eq_left h1, dite_eq_left h2]
+
+@[simp]
+theorem get_of_neg {α : Type} (a : Array α) (i : Int64) (h : i.toInt < 0) :
+    Hiss.get a i = .error .outOfBounds := by
+  have h1 : ¬ (0 ≤ i.toInt) := by omega
+  unfold Hiss.get
+  rw [dite_eq_right h1]
+
+@[simp]
+theorem get_of_ge {α : Type} (a : Array α) (i : Int64)
+    (h1 : 0 ≤ i.toInt) (h2 : a.size ≤ i.toInt.toNat) :
+    Hiss.get a i = .error .outOfBounds := by
+  have hn : ¬ (i.toInt.toNat < a.size) := by omega
+  unfold Hiss.get
+  rw [dite_eq_left h1, dite_eq_right hn]
+
+@[simp]
+theorem rangeCount_of_le {lo hi : Int64} (h : hi.toInt ≤ lo.toInt) :
+    Hiss.rangeCount lo hi = 0 := by
+  simp [Hiss.rangeCount, h]
+
+@[simp] theorem id_run_pure {α : Type} (x : α) : (pure x : Id α).run = x := rfl
+@[simp] theorem id_run_cond {α : Type} (c : Bool) (t e : Id α) :
+    (bif c then t else e).run = bif c then t.run else e.run := by cases c <;> rfl
+@[simp] theorem id_run_ite {α : Type} (c : Prop) [Decidable c] (t e : Id α) :
+    (if c then t else e).run = if c then t.run else e.run := by split <;> rfl
+
+@[simp]
 theorem assert_true : Hiss.assert true = .ok () := rfl
 
 @[simp]
 theorem assert_false : Hiss.assert false = .error .assertFailed := rfl
+
+theorem int64_toInt_ofNat_lt {n : Nat} (h : n < 2 ^ 63) :
+    (Int64.ofNat n).toInt = (n : Int) := by
+  have h1 : (Int64.ofNat n).toBitVec = BitVec.ofNat 64 n := rfl
+  rw [Int64.toInt, h1, BitVec.toInt_eq_toNat_bmod, BitVec.toNat_ofNat]
+  rw [Nat.mod_eq_of_lt (by omega)]
+  unfold Int.bmod
+  have hlt : (n : Int) % (2 ^ 64 : Nat) = (n : Int) := by
+    rw [show (n : Int) % (2 ^ 64 : Nat) = ((n % 2 ^ 64 : Nat) : Int) by rfl, Nat.mod_eq_of_lt (by omega)]
+  dsimp only
+  split <;> omega
+
+@[simp] theorem goose_int_toInt_u8 (x : UInt8) : GooseInt.toInt x = (x.toNat : Int) := rfl
+@[simp] theorem goose_int_toInt_u16 (x : UInt16) : GooseInt.toInt x = (x.toNat : Int) := rfl
+@[simp] theorem goose_int_toInt_u32 (x : UInt32) : GooseInt.toInt x = (x.toNat : Int) := rfl
+@[simp] theorem goose_int_toInt_u64 (x : UInt64) : GooseInt.toInt x = (x.toNat : Int) := rfl
+@[simp] theorem goose_int_toInt_i8 (x : Int8) : GooseInt.toInt x = x.toInt := rfl
+@[simp] theorem goose_int_toInt_i16 (x : Int16) : GooseInt.toInt x = x.toInt := rfl
+@[simp] theorem goose_int_toInt_i32 (x : Int32) : GooseInt.toInt x = x.toInt := rfl
+@[simp] theorem goose_int_toInt_i64 (x : Int64) : GooseInt.toInt x = x.toInt := rfl
+
+@[simp] theorem shift_count_nat (n : Nat) : ShiftCount.toIntCount n = (n : Int) := rfl
+@[simp] theorem shift_count_u32 (x : UInt32) : ShiftCount.toIntCount x = (x.toNat : Int) := rfl
+@[simp] theorem shift_count_u64 (x : UInt64) : ShiftCount.toIntCount x = (x.toNat : Int) := rfl
+@[simp] theorem shift_count_i32 (x : Int32) : ShiftCount.toIntCount x = x.toInt := rfl
+@[simp] theorem shift_count_i64 (x : Int64) : ShiftCount.toIntCount x = x.toInt := rfl
+
+@[simp] theorem cast_u8_u32_eq (x : UInt8) :
+    (Hiss.cast x : UInt32) = UInt32.ofBitVec (x.toBitVec.setWidth 32) := by
+  apply UInt32.eq_of_toBitVec_eq
+  change BitVec.ofInt 32 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 32
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u32_u8_eq (x : UInt32) :
+    (Hiss.cast x : UInt8) = UInt8.ofBitVec (x.toBitVec.setWidth 8) := by
+  apply UInt8.eq_of_toBitVec_eq
+  change BitVec.ofInt 8 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 8
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u16_u32_eq (x : UInt16) :
+    (Hiss.cast x : UInt32) = UInt32.ofBitVec (x.toBitVec.setWidth 32) := by
+  apply UInt32.eq_of_toBitVec_eq
+  change BitVec.ofInt 32 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 32
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u32_u16_eq (x : UInt32) :
+    (Hiss.cast x : UInt16) = UInt16.ofBitVec (x.toBitVec.setWidth 16) := by
+  apply UInt16.eq_of_toBitVec_eq
+  change BitVec.ofInt 16 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 16
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u32_u64_eq (x : UInt32) :
+    (Hiss.cast x : UInt64) = UInt64.ofBitVec (x.toBitVec.setWidth 64) := by
+  apply UInt64.eq_of_toBitVec_eq
+  change BitVec.ofInt 64 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 64
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u64_u32_eq (x : UInt64) :
+    (Hiss.cast x : UInt32) = UInt32.ofBitVec (x.toBitVec.setWidth 32) := by
+  apply UInt32.eq_of_toBitVec_eq
+  change BitVec.ofInt 32 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 32
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_i64_u64_eq (x : Int64) : (Hiss.cast x : UInt64) = UInt64.ofBitVec x.toBitVec := by
+  change UInt64.ofBitVec (BitVec.ofInt 64 x.toBitVec.toInt) = UInt64.ofBitVec x.toBitVec
+  rw [BitVec.ofInt_toInt]
+
+@[simp] theorem cast_u64_i64_eq (x : UInt64) : (Hiss.cast x : Int64) = Int64.ofBitVec x.toBitVec := by
+  change Int64.ofBitVec (BitVec.ofInt 64 (x.toNat : Int)) = Int64.ofBitVec x.toBitVec
+  rw [BitVec.ofInt_natCast]
+  apply congrArg Int64.ofBitVec
+  apply BitVec.eq_of_toNat_eq
+  simp
+
+private theorem int_emod_nat_eq (n w : Nat) :
+    ((n : Int).emod (w : Int)).toNat = n % w := by
+  rw [show (n : Int).emod (w : Int) = (n : Int) % (w : Int) from rfl, ← Int.natCast_emod]
+  rfl
+
+private theorem int_fdiv_nat_eq (a b : Nat) :
+    Int.fdiv (a : Int) (b : Int) = ((a / b : Nat) : Int) := by
+  cases a with
+  | zero => cases b <;> simp [Int.fdiv]
+  | succ a' => cases b <;> simp [Int.fdiv]
+
+@[simp] theorem shl_u32_nat_eq (x : UInt32) (n : Nat) :
+    Hiss.shl x n = x <<< (UInt32.ofNat (n % 32)) := by
+  apply UInt32.eq_of_toBitVec_eq
+  change BitVec.ofInt 32 ((x.toNat : Int) * ((2 ^ ((n : Int).emod (32 : Nat)).toNat : Nat) : Int)) =
+    x.toBitVec <<< ((UInt32.ofNat (n % 32)).toBitVec % 32)
+  rw [int_emod_nat_eq, ← Int.natCast_mul, BitVec.ofInt_natCast]
+  have hm : ((UInt32.ofNat (n % 32)).toBitVec % 32).toNat = n % 32 := by
+    change ((n % 32) % 2 ^ 32) % 32 = n % 32
+    omega
+  rw [BitVec.shiftLeft_eq', hm]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_ofNat, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+
+@[simp] theorem shr_u32_nat_eq (x : UInt32) (n : Nat) :
+    Hiss.shr x n = x >>> (UInt32.ofNat (n % 32)) := by
+  apply UInt32.eq_of_toBitVec_eq
+  change BitVec.ofInt 32 (Int.fdiv (x.toNat : Int) ((2 ^ ((n : Int).emod (32 : Nat)).toNat : Nat) : Int)) =
+    x.toBitVec >>> ((UInt32.ofNat (n % 32)).toBitVec % 32)
+  rw [int_emod_nat_eq, int_fdiv_nat_eq, BitVec.ofInt_natCast]
+  have hm : ((UInt32.ofNat (n % 32)).toBitVec % 32).toNat = n % 32 := by
+    change ((n % 32) % 2 ^ 32) % 32 = n % 32
+    omega
+  rw [BitVec.ushiftRight_eq', hm]
+  apply BitVec.eq_of_toNat_eq
+  have hlt : x.toNat / 2 ^ (n % 32) < 2 ^ 32 :=
+    Nat.lt_of_le_of_lt (Nat.div_le_self _ _) x.toBitVec.isLt
+  simp [BitVec.toNat_ofNat, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, Nat.mod_eq_of_lt hlt]
+
+@[simp] theorem shl_u64_nat_eq (x : UInt64) (n : Nat) :
+    Hiss.shl x n = x <<< (UInt64.ofNat (n % 64)) := by
+  apply UInt64.eq_of_toBitVec_eq
+  change BitVec.ofInt 64 ((x.toNat : Int) * ((2 ^ ((n : Int).emod (64 : Nat)).toNat : Nat) : Int)) =
+    x.toBitVec <<< ((UInt64.ofNat (n % 64)).toBitVec % 64)
+  rw [int_emod_nat_eq, ← Int.natCast_mul, BitVec.ofInt_natCast]
+  have hm : ((UInt64.ofNat (n % 64)).toBitVec % 64).toNat = n % 64 := by
+    change ((n % 64) % 2 ^ 64) % 64 = n % 64
+    omega
+  rw [BitVec.shiftLeft_eq', hm]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_ofNat, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+
+@[simp] theorem shr_u64_nat_eq (x : UInt64) (n : Nat) :
+    Hiss.shr x n = x >>> (UInt64.ofNat (n % 64)) := by
+  apply UInt64.eq_of_toBitVec_eq
+  change BitVec.ofInt 64 (Int.fdiv (x.toNat : Int) ((2 ^ ((n : Int).emod (64 : Nat)).toNat : Nat) : Int)) =
+    x.toBitVec >>> ((UInt64.ofNat (n % 64)).toBitVec % 64)
+  rw [int_emod_nat_eq, int_fdiv_nat_eq, BitVec.ofInt_natCast]
+  have hm : ((UInt64.ofNat (n % 64)).toBitVec % 64).toNat = n % 64 := by
+    change ((n % 64) % 2 ^ 64) % 64 = n % 64
+    omega
+  rw [BitVec.ushiftRight_eq', hm]
+  apply BitVec.eq_of_toNat_eq
+  have hlt : x.toNat / 2 ^ (n % 64) < 2 ^ 64 :=
+    Nat.lt_of_le_of_lt (Nat.div_le_self _ _) x.toBitVec.isLt
+  simp [BitVec.toNat_ofNat, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, Nat.mod_eq_of_lt hlt]
+
+@[simp] theorem shl_u64_u32_eq (x : UInt64) (b : UInt32) :
+    Hiss.shl x b = x <<< (UInt64.ofNat (b.toNat % 64)) := by
+  simpa [Hiss.shl, ShiftCount.toIntCount] using shl_u64_nat_eq x b.toNat
+
+@[simp] theorem shr_u32_u32_eq (x : UInt32) (b : UInt32) :
+    Hiss.shr x b = x >>> (UInt32.ofNat (b.toNat % 32)) := by
+  simpa [Hiss.shr, ShiftCount.toIntCount] using shr_u32_nat_eq x b.toNat
 
 end Hiss

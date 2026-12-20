@@ -11,7 +11,8 @@ import .lexer;
 import .parser;
 
 fn is_stdlib_import(name: const u8[:]) -> bool {
-    if name == "std" || name == "os" || name == "json" { return true; }
+    if name == "std" || name == "os" || name == "json" || name == "math" { return true; }
+    if name == "io" || name == "random" || name == "threads" { return true; }
     return name == "dictionary" || name == "slot_pool" || name == "slice_pool";
 }
 
@@ -241,6 +242,8 @@ fn resolve_import_disk_path(
     dotted_to_slash(imp_text, slash_rel, last_seg);
     if try_dotted_in_base(cur_dir, slash_rel[..], last_seg[..], out) { return true; }
     if try_dotted_in_base(root_dir, slash_rel[..], last_seg[..], out) { return true; }
+    let parent = parent_of_dir(cur_dir);
+    if try_dotted_in_base(parent, slash_rel[..], last_seg[..], out) { return true; }
     return try_dotted_in_base("../..", slash_rel[..], last_seg[..], out);
 }
 
@@ -270,26 +273,9 @@ fn should_follow_import(
 ) -> bool {
     if is_stdlib_import(imp_text) { return false; }
     if db.files[parent_fid].is_target { return true; }
-    if slice_starts_with(imp_text, "rfc.") || imp_text == "rfc" || imp_text == "core" { return true; }
-    if slice_starts_with(imp_text, "core.") || slice_starts_with(imp_text, ".") { return true; }
-    let p_disp = text_of(db, db.files[parent_fid].path_span);
-    if slice_starts_with(p_disp, "core/") || slice_starts_with(p_disp, "rfc/") { return true; }
-    if p_disp == "wing.goose" || p_disp == "core.goose" {
-        return target_pkg_matches_import(db, imp_text);
-    }
+    if slice_starts_with(imp_text, ".") { return true; }
     if target_pkg_matches_import(db, imp_text) { return true; }
-    for i in db.files.len {
-        if db.files[i].is_target {
-            return false;
-        }
-    }
-    for j in cfg.include.len {
-        let pat = cfg.include[j][..];
-        if pat.len > 0 && glob_match(pat, imp_text) {
-            return true;
-        }
-    }
-    return false;
+    return true;
 }
 
 fn resolve_and_load_dep(

@@ -29,6 +29,25 @@ namespace Hiss.Tests
 #guard (Hiss.castChecked (300 : Int64) : Res UInt8) == .error .castRange
 #guard (Hiss.castChecked (200 : Int64) : Res UInt8) == .ok (200 : UInt8)
 
+-- Debug checked arithmetic (§6.2)
+#guard Hiss.addChecked (Int32.maxValue) (1 : Int32) == .error .overflow
+#guard Hiss.addChecked (2 : Int32) (3 : Int32) == .ok (5 : Int32)
+#guard Hiss.addChecked (0xFF : UInt8) (1 : UInt8) == .ok (0 : UInt8)
+#guard Hiss.subChecked (Int32.minValue) (1 : Int32) == .error .overflow
+#guard Hiss.mulChecked (Int16.maxValue) (2 : Int16) == .error .overflow
+#guard Hiss.negChecked (Int32.minValue) == .error .overflow
+#guard Hiss.divChecked (Int32.minValue) (-1 : Int32) == .error .overflow
+#guard Hiss.divChecked (7 : Int32) (0 : Int32) == .error .divByZero
+
+-- Slice/array length, bounds-checked indexing, and ranges (§6.5, §10.4)
+#guard Hiss.len (#[10, 20, 30] : Array UInt8) == (3 : Int64)
+#guard Hiss.get (#[10, 20, 30] : Array UInt8) 1 == .ok (20 : UInt8)
+#guard Hiss.get (#[10, 20, 30] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.get (#[10, 20, 30] : Array UInt8) 3 == .error .outOfBounds
+#guard Hiss.rangeCount 2 5 == 3
+#guard Hiss.rangeCount 5 2 == 0
+#guard Hiss.rangeCount (-2) 2 == 4
+
 -- Assert
 #guard Hiss.assert true == .ok ()
 #guard Hiss.assert false == .error .assertFailed
