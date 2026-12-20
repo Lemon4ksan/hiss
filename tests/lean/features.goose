@@ -75,6 +75,7 @@
 // CHECK: ns_alias_resolve_ok
 // CHECK: ns_alias_keeps_decl_ns_ok
 // CHECK: ct_barrier_extern_ok
+// CHECK: let_bool_cmp_ok
 
 import std;
 import hiss from "../..";
@@ -552,6 +553,12 @@ fn main() {
         "extern fn ct_barrier_u64(val: u64) -> u64 = \"wing_ct_barrier_u64\"; fn ct_mask_u64(bit: u64) -> u64 { return ct_barrier_u64(0 - (bit & 1)); }",
         "id (0 - (bit &&& 1))",
         "ct_barrier_extern_ok",
+        rel,
+    );
+    check_emit(
+        "fn is_small(a: i64, b: i64) -> bool { var small = a < b; return small; }",
+        "let mut small : Bool := a < b",
+        "let_bool_cmp_ok",
         rel,
     );
 }

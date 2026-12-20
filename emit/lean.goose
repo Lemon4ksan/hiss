@@ -288,6 +288,8 @@ fn write_let_stmt(
         write_lean_type(ann, out);
     } else if db.nodes[node_id].ty_kind == TyKind.I64 && rhs >= 0 && db.nodes[rhs].kind == AstKind.IntLit {
         out.append(" : Int64");
+    } else if db.nodes[node_id].ty_kind == TyKind.Bool && slice_find(lhs_raw, ",") < 0 {
+        out.append(" : Bool");
     }
     out.append(" := ");
     out.append(rv[..]);
