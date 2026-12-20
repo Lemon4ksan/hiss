@@ -61,18 +61,18 @@ jobs:
         with:
           path: |
             ~/.goose
-            /opt/goose-v2026.4-linux-x64
-          key: ${{ runner.os }}-goose-v2026.4
+            /opt/goose-v2026.6-linux-x64
+          key: ${{ runner.os }}-goose-v2026.6
 
       - name: Bootstrap Goose compiler
         run: |
-          if [ ! -f /opt/goose-v2026.4-linux-x64/goose ]; then
+          if [ ! -f /opt/goose-v2026.6-linux-x64/goose ]; then
             sudo mkdir -p /opt
             curl -sSL --retry 5 --retry-delay 2 --retry-connrefused \
-              https://github.com/aardappel/goose/releases/download/v2026.4/goose-v2026.4-linux-x64.tar.gz \
+              https://github.com/aardappel/goose/releases/download/v2026.6/goose-v2026.6-linux-x64.tar.gz \
               | sudo tar -xz -C /opt
           fi
-          sudo ln -sf /opt/goose-v2026.4-linux-x64/goose /usr/local/bin/goose
+          sudo ln -sf /opt/goose-v2026.6-linux-x64/goose /usr/local/bin/goose
 
       - name: Bootstrap goose-lit
         run: |

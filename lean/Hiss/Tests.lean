@@ -28,6 +28,13 @@ namespace Hiss.Tests
 #guard (Hiss.cast (-1 : Int32) : Int64) == (-1 : Int64)
 #guard (Hiss.castChecked (300 : Int64) : Res UInt8) == .error .castRange
 #guard (Hiss.castChecked (200 : Int64) : Res UInt8) == .ok (200 : UInt8)
+#guard (Hiss.castChecked (-1 : Int32) : Res UInt32) == .error .castRange
+#guard (Hiss.cast (-1 : Int32) : UInt32) == (0xFFFFFFFF : UInt32)
+#guard (Hiss.cast (0x123456789ABCDEF0 : Int64) : Int32) == (0x9ABCDEF0 : Int32)
+#guard (Hiss.cast (0xAB : UInt8) : UInt16) == (0xAB : UInt16)
+#guard (Hiss.cast (0x12AB : UInt16) : UInt8) == (0xAB : UInt8)
+#guard (Hiss.cast (0xAB : UInt8) : UInt64) == (0xAB : UInt64)
+#guard Hiss.div (Int8.minValue) (-1 : Int8) == .ok (Int8.minValue)
 
 -- Debug checked arithmetic (§6.2)
 #guard Hiss.addChecked (Int32.maxValue) (1 : Int32) == .error .overflow

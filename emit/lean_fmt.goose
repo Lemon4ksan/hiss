@@ -56,6 +56,7 @@ fn is_lean_kw_part2(s: const u8[:]) -> bool {
 }
 
 fn is_lean_keyword(s: const u8[:]) -> bool {
+    guard s.len >= 2 && s.len <= 9 else { return false; }
     return is_lean_kw_part1(s) || is_lean_kw_part2(s);
 }
 

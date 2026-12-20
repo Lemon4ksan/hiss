@@ -13,6 +13,7 @@
 // CHECK: debug_add_ok
 // CHECK: debug_cast_ok
 // CHECK: filter_ok
+// CHECK: call_sc_arg_ok
 
 import std;
 import hiss from "../..";
@@ -117,5 +118,11 @@ fn main() {
         "def outer",
         "filter_ok",
         flt,
+    );
+    check_emit(
+        "fn sink(c: bool) {} fn caller(a: i32, b: i32) { sink(b != 0 && (a / b) > 0); }",
+        "let _h0 ← if",
+        "call_sc_arg_ok",
+        rel,
     );
 }

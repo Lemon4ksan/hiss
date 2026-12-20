@@ -310,6 +310,22 @@ theorem int64_toInt_ofNat_lt {n : Nat} (h : n < 2 ^ 63) :
 @[simp] theorem shift_count_i32 (x : Int32) : ShiftCount.toIntCount x = x.toInt := rfl
 @[simp] theorem shift_count_i64 (x : Int64) : ShiftCount.toIntCount x = x.toInt := rfl
 
+@[simp] theorem cast_u8_u16_eq (x : UInt8) :
+    (Hiss.cast x : UInt16) = UInt16.ofBitVec (x.toBitVec.setWidth 16) := by
+  apply UInt16.eq_of_toBitVec_eq
+  change BitVec.ofInt 16 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 16
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u16_u8_eq (x : UInt16) :
+    (Hiss.cast x : UInt8) = UInt8.ofBitVec (x.toBitVec.setWidth 8) := by
+  apply UInt8.eq_of_toBitVec_eq
+  change BitVec.ofInt 8 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 8
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
 @[simp] theorem cast_u8_u32_eq (x : UInt8) :
     (Hiss.cast x : UInt32) = UInt32.ofBitVec (x.toBitVec.setWidth 32) := by
   apply UInt32.eq_of_toBitVec_eq
@@ -319,6 +335,22 @@ theorem int64_toInt_ofNat_lt {n : Nat} (h : n < 2 ^ 63) :
   simp [BitVec.toNat_setWidth]
 
 @[simp] theorem cast_u32_u8_eq (x : UInt32) :
+    (Hiss.cast x : UInt8) = UInt8.ofBitVec (x.toBitVec.setWidth 8) := by
+  apply UInt8.eq_of_toBitVec_eq
+  change BitVec.ofInt 8 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 8
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u8_u64_eq (x : UInt8) :
+    (Hiss.cast x : UInt64) = UInt64.ofBitVec (x.toBitVec.setWidth 64) := by
+  apply UInt64.eq_of_toBitVec_eq
+  change BitVec.ofInt 64 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 64
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u64_u8_eq (x : UInt64) :
     (Hiss.cast x : UInt8) = UInt8.ofBitVec (x.toBitVec.setWidth 8) := by
   apply UInt8.eq_of_toBitVec_eq
   change BitVec.ofInt 8 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 8
@@ -342,6 +374,22 @@ theorem int64_toInt_ofNat_lt {n : Nat} (h : n < 2 ^ 63) :
   apply BitVec.eq_of_toNat_eq
   simp [BitVec.toNat_setWidth]
 
+@[simp] theorem cast_u16_u64_eq (x : UInt16) :
+    (Hiss.cast x : UInt64) = UInt64.ofBitVec (x.toBitVec.setWidth 64) := by
+  apply UInt64.eq_of_toBitVec_eq
+  change BitVec.ofInt 64 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 64
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_u64_u16_eq (x : UInt64) :
+    (Hiss.cast x : UInt16) = UInt16.ofBitVec (x.toBitVec.setWidth 16) := by
+  apply UInt16.eq_of_toBitVec_eq
+  change BitVec.ofInt 16 (x.toBitVec.toNat : Int) = x.toBitVec.setWidth 16
+  rw [BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_setWidth]
+
 @[simp] theorem cast_u32_u64_eq (x : UInt32) :
     (Hiss.cast x : UInt64) = UInt64.ofBitVec (x.toBitVec.setWidth 64) := by
   apply UInt64.eq_of_toBitVec_eq
@@ -357,6 +405,40 @@ theorem int64_toInt_ofNat_lt {n : Nat} (h : n < 2 ^ 63) :
   rw [BitVec.ofInt_natCast]
   apply BitVec.eq_of_toNat_eq
   simp [BitVec.toNat_setWidth]
+
+@[simp] theorem cast_i32_u32_eq (x : Int32) : (Hiss.cast x : UInt32) = UInt32.ofBitVec x.toBitVec := by
+  change UInt32.ofBitVec (BitVec.ofInt 32 x.toBitVec.toInt) = UInt32.ofBitVec x.toBitVec
+  rw [BitVec.ofInt_toInt]
+
+@[simp] theorem cast_u32_i32_eq (x : UInt32) : (Hiss.cast x : Int32) = Int32.ofBitVec x.toBitVec := by
+  change Int32.ofBitVec (BitVec.ofInt 32 (x.toNat : Int)) = Int32.ofBitVec x.toBitVec
+  rw [BitVec.ofInt_natCast]
+  apply congrArg Int32.ofBitVec
+  apply BitVec.eq_of_toNat_eq
+  simp
+
+@[simp] theorem cast_i32_i64_eq (x : Int32) :
+    (Hiss.cast x : Int64) = Int64.ofBitVec (x.toBitVec.signExtend 64) := by
+  rw [← Int64.toBitVec_inj]
+  change BitVec.ofInt 64 x.toBitVec.toInt = x.toBitVec.signExtend 64
+  apply BitVec.eq_of_toInt_eq
+  rw [BitVec.toInt_ofInt, BitVec.toInt_signExtend_of_le (by omega)]
+  have h1 := x.toBitVec.isLt
+  rw [BitVec.toInt_eq_toNat_bmod]
+  unfold Int.bmod
+  dsimp only
+  split <;> (try split) <;> omega
+
+@[simp] theorem cast_i64_i32_eq (x : Int64) :
+    (Hiss.cast x : Int32) = Int32.ofBitVec (x.toBitVec.setWidth 32) := by
+  rw [← Int32.toBitVec_inj]
+  change BitVec.ofInt 32 x.toBitVec.toInt = x.toBitVec.setWidth 32
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_ofInt, BitVec.toNat_setWidth, BitVec.toInt_eq_toNat_bmod]
+  have h1 := x.toBitVec.isLt
+  unfold Int.bmod
+  dsimp only
+  split <;> omega
 
 @[simp] theorem cast_i64_u64_eq (x : Int64) : (Hiss.cast x : UInt64) = UInt64.ofBitVec x.toBitVec := by
   change UInt64.ofBitVec (BitVec.ofInt 64 x.toBitVec.toInt) = UInt64.ofBitVec x.toBitVec

@@ -463,9 +463,40 @@ fn subtree_node_count(db: const CompilerDb&, root: i32) -> i32 {
     return db.nodes.len as i32;
 }
 
+const SYM_IDX_COLLISION: i32 = -2;
+
+fn index_sym_key(db: CompilerDb&, key: const u8[:], id: i32) {
+    guard key.len > 0 else { return; }
+    let h = hash(key);
+    var existing: i32 = -1;
+    var found = false;
+    let e = db.sym_index.get(h);
+    if e != null {
+        existing = e;
+        found = true;
+    }
+    if found {
+        if existing != id {
+            db.sym_index.insert(h, SYM_IDX_COLLISION);
+        }
+        return;
+    }
+    db.sym_index.insert(h, id);
+}
+
 fn add_symbol(db: CompilerDb&, sym: Symbol) -> i32 {
     let id = db.symbols.len as i32;
+    let is_global = sym.kind != SymKind.LocalSym && sym.kind != SymKind.ParamSym;
+    let name_sp = sym.name_span;
+    let qual_sp = sym.qual_span;
     db.symbols.push(sym);
+    if is_global {
+        index_sym_key(db, trim_ascii_ws(text_of(db, name_sp)), id);
+        let qn = trim_ascii_ws(text_of(db, qual_sp));
+        if qn != trim_ascii_ws(text_of(db, name_sp)) {
+            index_sym_key(db, qn, id);
+        }
+    }
     return id;
 }
 
@@ -477,8 +508,28 @@ fn sym_matches_name(db: const CompilerDb&, id: i32, name: const u8[:]) -> bool {
 
 fn find_symbol(db: CompilerDb&, name: const u8[:]) -> i32 {
     guard name.len > 0 else { return -1; }
+    let h = hash(name);
+    var cached: i32 = -1;
+    var found = false;
+    let e = db.sym_index.get(h);
+    if e != null {
+        cached = e;
+        found = true;
+    }
+    if !found {
+        return -1;
+    }
+    if cached >= 0 && sym_matches_name(db, cached, name) {
+        return cached;
+    }
+    if cached != SYM_IDX_COLLISION {
+        return -1;
+    }
     for i in db.symbols.len {
         let idx = i as i32;
+        if db.symbols[idx].kind == SymKind.LocalSym || db.symbols[idx].kind == SymKind.ParamSym {
+            continue;
+        }
         if sym_matches_name(db, idx, name) {
             return idx;
         }

@@ -9,23 +9,26 @@ import hiss from "..";
 
 struct CliArgs {
     cmd:            u8[..16]  = [],
-    in_path:        u8[..256] = [],
-    out_path:       u8[..256] = [],
+    in_path:        u8[..512] = [],
+    out_path:       u8[..512] = [],
     ns:             u8[..128] = [],
-    fn_filter:      u8[..256] = [],
-    root_dir:       u8[..256] = [],
+    fn_filter:      u8[..512] = [],
+    root_dir:       u8[..512] = [],
     debug_mode:     bool      = false,
     follow_imports: bool      = false,
     strict:         bool      = false,
 }
 
-fn set_str<B>(dst: B&, src: const u8[:]) {
+fn set_str<B>(dst: B&, src: const u8[:]) -> bool {
+    guard src.len <= dst.cap else {
+        write_stderr("hiss: error: argument exceeds buffer limit\n");
+        return false;
+    }
     dst.clear();
     for b in src {
-        if dst.len < dst.cap {
-            dst.push(b);
-        }
+        dst.push(b);
     }
+    return true;
 }
 
 fn print_usage() {
@@ -49,10 +52,10 @@ fn parse_flag_with_val(a: const u8[:], i: i64, argc: i64, buf: u8[>..]&, out: Cl
     }
     if i + 1 >= argc { return true, false; }
     let v = read_arg(i + 1, buf);
-    if a == "-o" { set_str(out.out_path, v); return true, true; }
-    if a == "--namespace" { set_str(out.ns, v); return true, true; }
-    if a == "--fn" { set_str(out.fn_filter, v); return true, true; }
-    if a == "--root" { set_str(out.root_dir, v); return true, true; }
+    if a == "-o" { return true, set_str(out.out_path, v); }
+    if a == "--namespace" { return true, set_str(out.ns, v); }
+    if a == "--fn" { return true, set_str(out.fn_filter, v); }
+    if a == "--root" { return true, set_str(out.root_dir, v); }
     if v == "debug" { out.debug_mode = true; return true, true; }
     if v == "release" { out.debug_mode = false; return true, true; }
     return true, false;
@@ -62,16 +65,16 @@ fn parse_cli(out: CliArgs&) -> bool, bool {
     let argc = arg_count();
     if argc <= 1 { return false, false; }
     var buf: u8[>..] = [];
+    var cur: u8[>..] = [];
     var i:   i64     = 1;
     let first = read_arg(i, buf);
     if first == "--version" || first == "version" { return true, true; }
     if first == "--help" || first == "-h" || first == "help" { return false, true; }
     if first != "lean" && first != "check" { return false, false; }
-    set_str(out.cmd, first);
+    guard set_str(out.cmd, first) else { return false, false; }
     i = i + 1;
     for step in argc {
         if i >= argc { break; }
-        var cur: u8[>..] = [];
         let a = read_arg(i, cur);
         let took, ok = parse_flag_with_val(a, i, argc, buf, out);
         if !ok { return false, false; }
@@ -79,7 +82,11 @@ fn parse_cli(out: CliArgs&) -> bool, bool {
         if a == "--strict" { out.strict = true; i = i + 1; continue; }
         if a == "--follow-imports" { out.follow_imports = true; i = i + 1; continue; }
         if a.len > 0 && a[0] == '-' { return false, false; }
-        if out.in_path.len == 0 { set_str(out.in_path, a); i = i + 1; continue; }
+        if out.in_path.len == 0 {
+            guard set_str(out.in_path, a) else { return false, false; }
+            i = i + 1;
+            continue;
+        }
         return false, false;
     }
     return out.in_path.len > 0, false;
@@ -87,9 +94,9 @@ fn parse_cli(out: CliArgs&) -> bool, bool {
 
 fn make_opts(args: const CliArgs&) -> hiss::EmitOptions {
     var opts = hiss::default_emit_options();
-    set_str(opts.ns, args.ns[..]);
-    set_str(opts.fn_filter, args.fn_filter[..]);
-    set_str(opts.root_dir, args.root_dir[..]);
+    let _ = set_str(opts.ns, args.ns[..]);
+    let _ = set_str(opts.fn_filter, args.fn_filter[..]);
+    let _ = set_str(opts.root_dir, args.root_dir[..]);
     opts.debug_mode = args.debug_mode;
     opts.follow_imports = args.follow_imports;
     return opts;

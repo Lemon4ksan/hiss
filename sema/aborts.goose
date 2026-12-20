@@ -29,12 +29,18 @@ struct FnPlan {
     callee_count:  i32       = 0,
 }
 
+const NODE_ABORT_UNKNOWN: u8 = 0;
+const NODE_ABORT_PURE:    u8 = 1;
+const NODE_ABORT_MAY:     u8 = 2;
+
 struct AnalysisState {
     plans:          FnPlan[>..]&,
     callees:        i32[>..]&,
     topo:           i32[>..]&,
     used_types:     i32[>..]&,
     used_consts:    i32[>..]&,
+    sym_to_plan:    i32[>..]&,
+    node_abort:     u8[>..]&,
     debug_mode:     bool = false,
     record_callees: bool = true,
 }
@@ -233,6 +239,19 @@ fn find_plan_by_name(db: const CompilerDb&, st: const AnalysisState&, name: cons
     return -1;
 }
 
+fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> i32 {
+    guard node_id >= 0 && node_id < db.nodes.len else { return -1; }
+    let sym = db.nodes[node_id].ref_sym;
+    if sym >= 0 && sym < st.sym_to_plan.len {
+        let pidx = st.sym_to_plan[sym];
+        if pidx >= 0 {
+            return pidx;
+        }
+    }
+    let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    return find_plan_by_name(db, st, name);
+}
+
 fn is_supported_bin_op(op: u8) -> bool {
     if op == TOK_PLUS || op == TOK_MINUS || op == TOK_MUL || op == TOK_DIV || op == TOK_MOD {
         return true;
@@ -263,7 +282,7 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
             return;
         }
     }
-    let callee_idx = find_plan_by_name(db, st, name);
+    let callee_idx = find_plan_by_node(db, st, node_id);
     if callee_idx < 0 {
         mark_skip_callee(st.plans[plan_idx], "call to unknown or stdlib fn ", name, sp);
         return;
@@ -436,6 +455,10 @@ fn collect_header_types(db: const CompilerDb&, st: AnalysisState&, fn_node: i32)
 }
 
 fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&) {
+    st.sym_to_plan.clear();
+    for s in db.symbols.len {
+        st.sym_to_plan.push(-1);
+    }
     for fi in db.files.len {
         let mod_id = db.files[fi].root_node;
         guard mod_id >= 0 && mod_id < db.nodes.len else { continue; }
@@ -443,13 +466,18 @@ fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&) {
         for step in db.nodes.len {
             guard cur >= 0 && cur < db.nodes.len else { break; }
             if db.nodes[cur].kind == AstKind.FnDecl {
+                let fn_sym = db.nodes[cur].ref_sym;
+                let plan_idx = st.plans.len as i32;
                 st.plans.push(FnPlan {
                     fn_node:  cur,
-                    fn_sym:   db.nodes[cur].ref_sym,
+                    fn_sym:   fn_sym,
                     file_id:  fi as i32,
                     selected: db.files[fi].is_target,
                     ..
                 });
+                if fn_sym >= 0 && fn_sym < st.sym_to_plan.len && st.sym_to_plan[fn_sym] < 0 {
+                    st.sym_to_plan[fn_sym] = plan_idx;
+                }
             }
             cur = db.nodes[cur].next;
         }
@@ -551,32 +579,66 @@ recursive fn dfs_topo(st: AnalysisState&, idx: i32) {
     st.topo.push(idx);
 }
 
-recursive fn node_may_abort(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+recursive fn compute_node_abort(db: const CompilerDb&, st: AnalysisState&, node_id: i32) -> bool {
     guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    if node_id < st.node_abort.len {
+        let cached = st.node_abort[node_id];
+        if cached != NODE_ABORT_UNKNOWN {
+            return cached == NODE_ABORT_MAY;
+        }
+    }
+    var aborts = false;
     let k = db.nodes[node_id].kind;
-    if k == AstKind.IndexExpr { return true; }
-    if k == AstKind.BinaryExpr {
+    if k == AstKind.IndexExpr {
+        aborts = true;
+    } else if k == AstKind.BinaryExpr {
         let op = db.nodes[node_id].op_tok;
-        if op == TOK_DIV || op == TOK_MOD { return true; }
-        if st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind) { return true; }
-    }
-    if k == AstKind.UnaryExpr && db.nodes[node_id].op_tok == TOK_MINUS {
-        if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) { return true; }
-    }
-    if k == AstKind.CastExpr && st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
-        return true;
-    }
-    if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
+        if op == TOK_DIV || op == TOK_MOD { aborts = true; }
+        else if st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind) { aborts = true; }
+    } else if k == AstKind.UnaryExpr && db.nodes[node_id].op_tok == TOK_MINUS {
+        if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) { aborts = true; }
+    } else if k == AstKind.CastExpr && st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
+        aborts = true;
+    } else if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
         let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
-        if name == "assert" && k == AstKind.CallExpr { return true; }
-        let idx = find_plan_by_name(db, st, name);
-        if idx >= 0 && idx < st.plans.len && st.plans[idx].may_abort { return true; }
+        if name == "assert" && k == AstKind.CallExpr {
+            aborts = true;
+        } else {
+            let idx = find_plan_by_node(db, st, node_id);
+            if idx >= 0 && idx < st.plans.len && st.plans[idx].may_abort { aborts = true; }
+        }
     }
     var child = db.nodes[node_id].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
-        if node_may_abort(db, st, child) { return true; }
+        if compute_node_abort(db, st, child) { aborts = true; }
         child = db.nodes[child].next;
+    }
+    if node_id < st.node_abort.len {
+        st.node_abort[node_id] = if aborts { NODE_ABORT_MAY } else { NODE_ABORT_PURE };
+    }
+    return aborts;
+}
+
+fn fill_node_abort_cache(db: const CompilerDb&, st: AnalysisState&) {
+    st.node_abort.clear();
+    for i in db.nodes.len {
+        st.node_abort.push(NODE_ABORT_UNKNOWN);
+    }
+    for i in st.plans.len {
+        if st.plans[i].selected && !st.plans[i].skipped && st.plans[i].body_node >= 0 {
+            compute_node_abort(db, st, st.plans[i].body_node);
+        }
+    }
+}
+
+fn node_may_abort(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    if node_id < st.node_abort.len {
+        let cached = st.node_abort[node_id];
+        if cached != NODE_ABORT_UNKNOWN {
+            return cached == NODE_ABORT_MAY;
+        }
     }
     return false;
 }
@@ -641,6 +703,7 @@ fn analyze_functions(db: const CompilerDb&, st: AnalysisState&, filter_csv: cons
         }
     }
     st.record_callees = true;
+    fill_node_abort_cache(db, st);
     for i in st.plans.len { st.plans[i].visit_state = 0; }
     for i in st.plans.len { dfs_topo(st, i as i32); }
 }

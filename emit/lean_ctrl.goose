@@ -17,6 +17,7 @@ struct EmitCtx {
     mut_ref_count: i32            = 0,
     mut_ref_names: u8[..64][..16] = [],
     in_abort_fn:   bool           = false,
+    buf_overflow:  bool           = false,
 }
 
 fn fresh_tmp(ec: EmitCtx&, buf: u8[>..]&) {
@@ -26,8 +27,8 @@ fn fresh_tmp(ec: EmitCtx&, buf: u8[>..]&) {
     ec.tmp_counter = inc_i32(ec.tmp_counter);
 }
 
-fn is_abort_callee(db: const CompilerDb&, st: const AnalysisState&, name: const u8[:]) -> bool {
-    let idx = find_plan_by_name(db, st, name);
+fn is_abort_callee_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    let idx = find_plan_by_node(db, st, node_id);
     guard idx >= 0 && idx < st.plans.len else { return false; }
     return st.plans[idx].may_abort;
 }
@@ -215,7 +216,7 @@ fn write_call_inline(
 ) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let is_assert = name == "assert" && db.nodes[node_id].kind == AstKind.CallExpr;
-    let monadic = !is_assert && is_abort_callee(db, st, name);
+    let monadic = !is_assert && is_abort_callee_node(db, st, node_id);
     if monadic { out.append("(← "); } else if paren { out.append("("); }
     if is_assert { out.append("Hiss.assert"); } else { write_lean_ident(out, name); }
     var child = db.nodes[node_id].first;
@@ -306,12 +307,53 @@ recursive fn write_inline_expr(
     write_inline_raw(db, st, node_id, out, paren);
 }
 
-fn bapp<B>(dst: B&, src: const u8[:]) {
+fn bapp<B>(ec: EmitCtx&, dst: B&, src: const u8[:]) {
+    if src.len > dst.cap - dst.len {
+        ec.buf_overflow = true;
+    }
     for b in src {
         if dst.len < dst.cap {
             dst.push(b);
         }
     }
+}
+
+fn write_tmp_name(ec: EmitCtx&, dst: u8[..64]&) {
+    dst.clear();
+    dst.push('_');
+    dst.push('h');
+    var n = ec.tmp_counter;
+    ec.tmp_counter = inc_i32(ec.tmp_counter);
+    if n == 0 {
+        dst.push('0');
+        return;
+    }
+    var rev: u8[..16] = [];
+    for step in 12 {
+        guard n > 0 else { break; }
+        let d = (n % 10) as u8;
+        rev.push('0' + d);
+        n = n / 10;
+    }
+    for step in rev.len {
+        let idx = sub_i64(dec_i64(rev.len), step);
+        if dst.len < dst.cap {
+            dst.push(rev[idx]);
+        } else {
+            ec.buf_overflow = true;
+        }
+    }
+}
+
+fn bapp_lean_ident<B>(ec: EmitCtx&, dst: B&, name: const u8[:]) {
+    let t = trim_ascii_ws(name);
+    if is_lean_keyword(t) {
+        bapp(ec, dst, "«");
+        bapp(ec, dst, t);
+        bapp(ec, dst, "»");
+        return;
+    }
+    bapp(ec, dst, t);
 }
 
 fn finish_lowered(
@@ -322,12 +364,7 @@ fn finish_lowered(
     val:    u8[..2048]&,
 ) {
     var tmp: u8[..64] = [];
-    tmp.push('_');
-    tmp.push('h');
-    var num: u8[>..] = [];
-    format_int(num, ec.tmp_counter);
-    bapp(tmp, num[..]);
-    ec.tmp_counter = inc_i32(ec.tmp_counter);
+    write_tmp_name(ec, tmp);
     write_indent(out, depth);
     out.append("let ");
     out.append(tmp[..]);
@@ -335,7 +372,7 @@ fn finish_lowered(
     out.append(action);
     out.append("\n");
     val.clear();
-    bapp(val, tmp[..]);
+    bapp(ec, val, tmp[..]);
 }
 
 recursive fn lower_short_circuit(
@@ -353,16 +390,7 @@ recursive fn lower_short_circuit(
     var lv: u8[..2048] = [];
     lower_expr_buf(db, st, ec, lhs, depth, out, lv);
     var tmp: u8[..64] = [];
-    tmp.push('_');
-    tmp.push('h');
-    var num: u8[..32] = [];
-    {
-        var nb: u8[>..] = [];
-        format_int(nb, ec.tmp_counter);
-        bapp(num, nb[..]);
-    }
-    bapp(tmp, num[..]);
-    ec.tmp_counter = inc_i32(ec.tmp_counter);
+    write_tmp_name(ec, tmp);
     write_indent(out, depth);
     out.append("let ");
     out.append(tmp[..]);
@@ -388,7 +416,7 @@ recursive fn lower_short_circuit(
         out.append("\n");
     }
     val.clear();
-    bapp(val, tmp[..]);
+    bapp(ec, val, tmp[..]);
 }
 
 recursive fn lower_if_expr(
@@ -406,14 +434,7 @@ recursive fn lower_if_expr(
     var cv: u8[..2048] = [];
     lower_expr_buf(db, st, ec, cond_n, depth, out, cv);
     var tmp: u8[..64] = [];
-    tmp.push('_');
-    tmp.push('h');
-    {
-        var nb: u8[>..] = [];
-        format_int(nb, ec.tmp_counter);
-        bapp(tmp, nb[..]);
-    }
-    ec.tmp_counter = inc_i32(ec.tmp_counter);
+    write_tmp_name(ec, tmp);
     write_indent(out, depth);
     out.append("let ");
     out.append(tmp[..]);
@@ -435,7 +456,7 @@ recursive fn lower_if_expr(
     out.append(ev[..]);
     out.append("\n");
     val.clear();
-    bapp(val, tmp[..]);
+    bapp(ec, val, tmp[..]);
 }
 
 recursive fn lower_bin_expr(
@@ -465,34 +486,38 @@ recursive fn lower_bin_expr(
     };
     var act: u8[..2048] = [];
     if dbg_fn.len > 0 || op == TOK_DIV || op == TOK_MOD {
-        if dbg_fn.len > 0 { bapp(act, dbg_fn); }
-        else { bapp(act, if op == TOK_DIV { "Hiss.div" } else { "Hiss.emod" }); }
-        bapp(act, " (");
-        bapp(act, lv[..]);
-        bapp(act, ") (");
-        bapp(act, rv[..]);
-        bapp(act, ")");
+        if dbg_fn.len > 0 { bapp(ec, act, dbg_fn); }
+        else { bapp(ec, act, if op == TOK_DIV { "Hiss.div" } else { "Hiss.emod" }); }
+        bapp(ec, act, " (");
+        bapp(ec, act, lv[..]);
+        bapp(ec, act, ") (");
+        bapp(ec, act, rv[..]);
+        bapp(ec, act, ")");
         finish_lowered(out, ec, depth, act[..], val);
         return;
     }
     val.clear();
     if op == TOK_SHL || op == TOK_SHR {
-        bapp(val, if op == TOK_SHL { "(Hiss.shl (" } else { "(Hiss.shr (" });
-        bapp(val, lv[..]);
-        bapp(val, ") (");
-        bapp(val, rv[..]);
-        bapp(val, "))");
+        bapp(ec, val, if op == TOK_SHL { "(Hiss.shl (" } else { "(Hiss.shr (" });
+        bapp(ec, val, lv[..]);
+        bapp(ec, val, ") (");
+        bapp(ec, val, rv[..]);
+        bapp(ec, val, "))");
         return;
     }
-    bapp(val, "((");
-    bapp(val, lv[..]);
-    bapp(val, ")");
-    var opb: u8[>..] = [];
-    write_lean_bin_op(opb, op);
-    bapp(val, opb[..]);
-    bapp(val, "(");
-    bapp(val, rv[..]);
-    bapp(val, "))");
+    bapp(ec, val, "((");
+    bapp(ec, val, lv[..]);
+    bapp(ec, val, ")");
+    var opb: u8[..16] = [];
+    {
+        var tmp_op: u8[>..] = [];
+        write_lean_bin_op(tmp_op, op);
+        bapp(ec, opb, tmp_op[..]);
+    }
+    bapp(ec, val, opb[..]);
+    bapp(ec, val, "(");
+    bapp(ec, val, rv[..]);
+    bapp(ec, val, "))");
 }
 
 recursive fn lower_call_expr(
@@ -506,29 +531,27 @@ recursive fn lower_call_expr(
 ) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     var call_buf: u8[..2048] = [];
-    {
-        var nb: u8[>..] = [];
-        write_lean_ident(nb, name);
-        bapp(call_buf, nb[..]);
-    }
+    bapp_lean_ident(ec, call_buf, name);
     var child = db.nodes[node_id].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         var av: u8[..2048] = [];
         lower_expr_buf(db, st, ec, child, depth, out, av);
-        bapp(call_buf, " (");
-        bapp(call_buf, av[..]);
-        bapp(call_buf, ")");
+        bapp(ec, call_buf, " (");
+        bapp(ec, call_buf, av[..]);
+        bapp(ec, call_buf, ")");
         child = db.nodes[child].next;
     }
-    if is_abort_callee(db, st, name) {
+    let pidx = find_plan_by_node(db, st, node_id);
+    let monadic = pidx >= 0 && pidx < st.plans.len && st.plans[pidx].may_abort;
+    if monadic {
         finish_lowered(out, ec, depth, call_buf[..], val);
         return;
     }
     val.clear();
-    bapp(val, "(");
-    bapp(val, call_buf[..]);
-    bapp(val, ")");
+    bapp(ec, val, "(");
+    bapp(ec, val, call_buf[..]);
+    bapp(ec, val, ")");
 }
 
 recursive fn lower_expr_buf(
@@ -540,12 +563,12 @@ recursive fn lower_expr_buf(
     out:     u8[>..]&,
     val:     u8[..2048]&,
 ) {
-    guard node_id >= 0 && node_id < db.nodes.len else { val.clear(); bapp(val, "0"); return; }
+    guard node_id >= 0 && node_id < db.nodes.len else { val.clear(); bapp(ec, val, "0"); return; }
     if !node_may_abort(db, st, node_id) {
         var tmp: u8[>..] = [];
         write_inline_expr(db, st, node_id, tmp, false);
         val.clear();
-        bapp(val, tmp[..]);
+        bapp(ec, val, tmp[..]);
         return;
     }
     let k = db.nodes[node_id].kind;
@@ -562,11 +585,11 @@ recursive fn lower_expr_buf(
         lower_expr_buf(db, st, ec, base, depth, out, bv);
         lower_expr_buf(db, st, ec, idx, depth, out, iv);
         var act: u8[..2048] = [];
-        bapp(act, "Hiss.get (");
-        bapp(act, bv[..]);
-        bapp(act, ") (");
-        bapp(act, iv[..]);
-        bapp(act, ")");
+        bapp(ec, act, "Hiss.get (");
+        bapp(ec, act, bv[..]);
+        bapp(ec, act, ") (");
+        bapp(ec, act, iv[..]);
+        bapp(ec, act, ")");
         finish_lowered(out, ec, depth, act[..], raw);
     } else if k == AstKind.UnaryExpr {
         let op = db.nodes[node_id].op_tok;
@@ -574,14 +597,14 @@ recursive fn lower_expr_buf(
         lower_expr_buf(db, st, ec, db.nodes[node_id].first, depth, out, sv);
         if op == TOK_MINUS && st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
             var act: u8[..2048] = [];
-            bapp(act, "Hiss.negChecked (");
-            bapp(act, sv[..]);
-            bapp(act, ")");
+            bapp(ec, act, "Hiss.negChecked (");
+            bapp(ec, act, sv[..]);
+            bapp(ec, act, ")");
             finish_lowered(out, ec, depth, act[..], raw);
         } else {
-            bapp(raw, if op == TOK_MINUS { "(-(" } else if op == TOK_BANG { "(!(" } else { "(~~~(" });
-            bapp(raw, sv[..]);
-            bapp(raw, "))");
+            bapp(ec, raw, if op == TOK_MINUS { "(-(" } else if op == TOK_BANG { "(!(" } else { "(~~~(" });
+            bapp(ec, raw, sv[..]);
+            bapp(ec, raw, "))");
         }
     } else if k == AstKind.CastExpr {
         let lhs = db.nodes[node_id].first;
@@ -590,37 +613,37 @@ recursive fn lower_expr_buf(
         lower_expr_buf(db, st, ec, lhs, depth, out, lv);
         if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
             var act: u8[..2048] = [];
-            bapp(act, "(Hiss.castChecked (");
-            bapp(act, lv[..]);
-            bapp(act, ") : Res ");
-            bapp(act, tname);
-            bapp(act, ")");
+            bapp(ec, act, "(Hiss.castChecked (");
+            bapp(ec, act, lv[..]);
+            bapp(ec, act, ") : Res ");
+            bapp(ec, act, tname);
+            bapp(ec, act, ")");
             finish_lowered(out, ec, depth, act[..], raw);
         } else {
-            bapp(raw, "(Hiss.cast (");
-            bapp(raw, lv[..]);
-            bapp(raw, ") : ");
-            bapp(raw, tname);
-            bapp(raw, ")");
+            bapp(ec, raw, "(Hiss.cast (");
+            bapp(ec, raw, lv[..]);
+            bapp(ec, raw, ") : ");
+            bapp(ec, raw, tname);
+            bapp(ec, raw, ")");
         }
     } else if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
         lower_call_expr(db, st, ec, node_id, depth, out, raw);
     } else {
         var tmp: u8[>..] = [];
         write_inline_raw(db, st, node_id, tmp, false);
-        bapp(raw, tmp[..]);
+        bapp(ec, raw, tmp[..]);
     }
     val.clear();
     let cty = db.nodes[node_id].coerce_ty;
     if cty != TyKind.Unknown && is_int_ty(cty) {
-        bapp(val, "(Hiss.cast ");
-        bapp(val, raw[..]);
-        bapp(val, " : ");
-        bapp(val, lean_ty_kind_name(cty));
-        bapp(val, ")");
+        bapp(ec, val, "(Hiss.cast ");
+        bapp(ec, val, raw[..]);
+        bapp(ec, val, " : ");
+        bapp(ec, val, lean_ty_kind_name(cty));
+        bapp(ec, val, ")");
         return;
     }
-    bapp(val, raw[..]);
+    bapp(ec, val, raw[..]);
 }
 
 fn lower_expr_to_val(

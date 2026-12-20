@@ -89,7 +89,7 @@ fn write_mut_ref_rebind_call(
         return false;
     }
     let cname = trim_ascii_ws(text_of(db, db.nodes[rhs].span));
-    let pidx = find_plan_by_name(db, st, cname);
+    let pidx = find_plan_by_node(db, st, rhs);
     guard pidx >= 0 && st.plans[pidx].mut_ref_count > 0 else { return false; }
     let callee = st.plans[pidx];
     var mr_tmps: u8[..64][..16] = [];
@@ -115,6 +115,22 @@ fn write_mut_ref_rebind_call(
         } else {
             break;
         }
+    }
+    var call_args: u8[>..] = [];
+    var acur = db.nodes[rhs].first;
+    for step in db.nodes.len {
+        guard acur >= 0 && acur < db.nodes.len else { break; }
+        call_args.append(" ");
+        if needs_sc_lower(db, st, acur) {
+            var av: u8[>..] = [];
+            lower_expr_to_val(db, st, ec, acur, depth, out, av);
+            call_args.append("(");
+            call_args.append(av[..]);
+            call_args.append(")");
+        } else {
+            write_inline_expr(db, st, acur, call_args, true);
+        }
+        acur = db.nodes[acur].next;
     }
     write_indent(out, depth);
     out.append("let ");
@@ -145,13 +161,7 @@ fn write_mut_ref_rebind_call(
     if total_outs > 1 { out.append(")"); }
     out.append(if callee.may_abort { " ← " } else { " := " });
     write_lean_ident(out, cname);
-    var acur = db.nodes[rhs].first;
-    for step in db.nodes.len {
-        guard acur >= 0 && acur < db.nodes.len else { break; }
-        out.append(" ");
-        write_inline_expr(db, st, acur, out, true);
-        acur = db.nodes[acur].next;
-    }
+    out.append(call_args[..]);
     out.append("\n");
     for i in mr_tmps.len {
         write_indent(out, depth);
@@ -435,17 +445,27 @@ fn write_call_stmt(
         }
     }
     if write_mut_ref_rebind_call(db, st, ec, node_id, "", depth, out) { return; }
-    let monadic = is_abort_callee(db, st, name);
-    write_indent(out, depth);
-    out.append(if monadic { "let _ ← " } else { "let _ := " });
-    write_lean_ident(out, name);
+    let monadic = is_abort_callee_node(db, st, node_id);
+    var call_args: u8[>..] = [];
     var child = db.nodes[node_id].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
-        out.append(" ");
-        write_inline_expr(db, st, child, out, true);
+        call_args.append(" ");
+        if needs_sc_lower(db, st, child) {
+            var av: u8[>..] = [];
+            lower_expr_to_val(db, st, ec, child, depth, out, av);
+            call_args.append("(");
+            call_args.append(av[..]);
+            call_args.append(")");
+        } else {
+            write_inline_expr(db, st, child, call_args, true);
+        }
         child = db.nodes[child].next;
     }
+    write_indent(out, depth);
+    out.append(if monadic { "let _ ← " } else { "let _ := " });
+    write_lean_ident(out, name);
+    out.append(call_args[..]);
     out.append("\n");
 }
 
@@ -455,7 +475,6 @@ recursive fn write_if_stmt(
     ec:      EmitCtx&,
     node_id: i32,
     depth:   i32,
-    is_elif: bool,
     out:     u8[>..]&,
 ) {
     let cond_n = db.nodes[node_id].first;
@@ -464,7 +483,7 @@ recursive fn write_if_stmt(
     {
         var cv: u8[>..] = [];
         emit_cond_val(db, st, ec, cond_n, depth, out, cv);
-        if !is_elif { write_indent(out, depth); }
+        write_indent(out, depth);
         out.append("if ");
         out.append(cv[..]);
         out.append(" then\n");
@@ -474,7 +493,7 @@ recursive fn write_if_stmt(
         write_indent(out, depth);
         if db.nodes[else_n].kind == AstKind.IfStmt {
             out.append("else\n");
-            write_if_stmt(db, st, ec, else_n, add_i32(depth, 1), false, out);
+            write_if_stmt(db, st, ec, else_n, add_i32(depth, 1), out);
         } else {
             out.append("else\n");
             write_block_stmts(db, st, ec, else_n, add_i32(depth, 1), out);
@@ -495,7 +514,7 @@ recursive fn write_stmt(
     if k == AstKind.LetDecl { write_let_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.AssignStmt { write_assign_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.ReturnStmt { write_return_stmt(db, st, ec, node_id, depth, out); return; }
-    if k == AstKind.IfStmt { write_if_stmt(db, st, ec, node_id, depth, false, out); return; }
+    if k == AstKind.IfStmt { write_if_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.ForStmt { write_for_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.GuardStmt {
         let cond_n = db.nodes[node_id].first;
@@ -613,7 +632,7 @@ fn write_fn_def(
     st:   const AnalysisState&,
     plan: const FnPlan,
     out:  u8[>..]&,
-) {
+) -> bool {
     var ec = EmitCtx {
         tmp_counter:   0,
         ret_is_void:   plan.ret_is_void,
@@ -681,7 +700,7 @@ fn write_fn_def(
             }
             out.append(")\n");
         }
-        return;
+        return !ec.buf_overflow;
     }
     write_block_stmts(db, st, ec, plan.body_node, 1, out);
     if plan.body_node >= 0 && plan.body_node < db.nodes.len {
@@ -691,6 +710,7 @@ fn write_fn_def(
             out.append("  return default\n");
         }
     }
+    return !ec.buf_overflow;
 }
 
 fn write_type_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32, out: u8[>..]&) {
@@ -819,9 +839,21 @@ fn emit_lean_module(
     for ci in st.used_consts.len {
         write_const_decl(db, st, st.used_consts[ci], out);
     }
+    var fn_buf: u8[>..] = [];
     for ti in st.topo.len {
-        write_fn_def(db, st, st.plans[st.topo[ti]], out);
-        out.append("\n");
+        let p = st.plans[st.topo[ti]];
+        fn_buf.clear();
+        if write_fn_def(db, st, p, fn_buf) {
+            out.append(fn_buf[..]);
+            out.append("\n");
+        } else {
+            any_skipped = true;
+            var ov = p;
+            copy_bounded_str(ov.skip_reason, "expression exceeds lowering buffer");
+            ov.skip_line = db.nodes[p.fn_node].span.line;
+            ov.skip_col = db.nodes[p.fn_node].span.col;
+            write_skip_entry(db, ov, out, diags);
+        }
     }
     out.append("end ");
     out.append(ns_buf[..]);

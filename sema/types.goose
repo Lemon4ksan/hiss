@@ -138,6 +138,10 @@ fn parse_ret_type_list(
 }
 
 fn find_fn_decl_by_name(db: const CompilerDb&, name: const u8[:]) -> i32 {
+    let sym = find_symbol(db, name);
+    if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.FnSym {
+        return db.symbols[sym].decl_node;
+    }
     for i in db.symbols.len {
         if db.symbols[i].kind != SymKind.FnSym { continue; }
         if sym_matches_name(db, i as i32, name) {
@@ -266,10 +270,8 @@ fn infer_bin_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeDe
 }
 
 fn infer_call_args(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fn_node: i32) {
-    let is_ufcs = db.nodes[node_id].kind == AstKind.UfcsCallExpr;
     var arg_n = db.nodes[node_id].first;
     var param_n = if fn_node >= 0 { db.nodes[fn_node].first } else { -1 };
-    var idx: i32 = 0;
     for step in db.nodes.len {
         guard arg_n >= 0 && arg_n < db.nodes.len else { break; }
         var p_ty = unknown_ty();
@@ -278,11 +280,10 @@ fn infer_call_args(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fn_node: i32) {
             param_n = db.nodes[param_n].next;
         }
         let at = infer_expr(db, ctx, arg_n, p_ty);
-        if is_int_ty(p_ty.kind) && is_int_or_lit(at.kind) && (!is_ufcs || idx >= 0) {
+        if is_int_ty(p_ty.kind) && is_int_or_lit(at.kind) {
             mark_coercion(db, arg_n, p_ty.kind);
         }
         arg_n = db.nodes[arg_n].next;
-        idx = inc_i32(idx);
     }
 }
 
@@ -454,7 +455,6 @@ fn type_let_multi(db: CompilerDb&, ctx: TypeCtx&, lhs_span: Span, rhs_id: i32) {
     var at_off = lhs_span.at;
     for idx in 16 {
         let part, tail, has_comma = split_at_str(rest, ",");
-        let name_t = trim_ascii_ws(part);
         let sp = Span { file_id: lhs_span.file_id, at: at_off, len: part.len as i32, line: lhs_span.line, col: lhs_span.col };
         let td = if idx < rks.len {
             TypeDesc { kind: rks[idx], sym_id: rsyms[idx], .. }
@@ -462,7 +462,6 @@ fn type_let_multi(db: CompilerDb&, ctx: TypeCtx&, lhs_span: Span, rhs_id: i32) {
             unknown_ty()
         };
         push_local(ctx, sp, td, false);
-        let _ = name_t;
         if !has_comma { break; }
         at_off = add_i32(at_off, add_i32(part.len as i32, 1));
         rest = tail;

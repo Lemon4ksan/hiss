@@ -66,6 +66,34 @@ just build-cli
 ./bin/hiss check tests/fixtures/basic.goose
 ```
 
+## Connecting `hiss`
+
+### As a Lean 4 Lake dependency
+
+Add `hiss` to your project's `lakefile.toml`:
+
+```toml
+[[require]]
+name = "hiss"
+git = "https://github.com/Lemon4ksan/hiss"
+rev = "v0.1.0"
+subDir = "lean"
+```
+
+Then match `lean-toolchain` (`leanprover/lean4:v4.37.1`) and run `lake update && lake build`.
+Generated files import `Hiss` (`Hiss.Prelude`), with no Mathlib dependency.
+
+### As a CLI binary
+
+Download the prebuilt archive (`linux-x64`, `macos-arm64`, or `windows-x64`) and
+`SHA256SUMS.txt` from the [v0.1.0 release](https://github.com/Lemon4ksan/hiss/releases/tag/v0.1.0),
+or build locally with `just build-cli` (requires Goose `v2026.6+`).
+
+### As a Goose package
+
+Import `hiss` from its checkout directory (`import hiss from "../path/to/hiss";`)
+and call `hiss::lean_of_source`, `hiss::lean_of_file_opts`, or `hiss::check_file_opts`.
+
 CLI flags:
 
 - `hiss lean <file.goose> [-o out.lean] [--namespace N] [--fn glob,...] [--mode release|debug] [--follow-imports] [--root dir] [--strict]`

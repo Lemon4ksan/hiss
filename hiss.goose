@@ -28,8 +28,8 @@ fn version() -> const u8[:] {
 
 struct EmitOptions {
     ns:             u8[..128] = [],
-    fn_filter:      u8[..256] = [],
-    root_dir:       u8[..256] = [],
+    fn_filter:      u8[..512] = [],
+    root_dir:       u8[..512] = [],
     debug_mode:     bool      = false,
     follow_imports: bool      = false,
 }
@@ -56,12 +56,16 @@ fn run_pipeline_on_db(
     var topo:        i32[>..]    = [];
     var used_types:  i32[>..]    = [];
     var used_consts: i32[>..]    = [];
+    var sym_to_plan: i32[>..]    = [];
+    var node_abort:  u8[>..]     = [];
     var st = AnalysisState {
         plans:       plans,
         callees:     callees,
         topo:        topo,
         used_types:  used_types,
         used_consts: used_consts,
+        sym_to_plan: sym_to_plan,
+        node_abort:  node_abort,
         debug_mode:  opts.debug_mode,
     };
     analyze_functions(cdb, st, opts.fn_filter[..]);
@@ -230,12 +234,16 @@ fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&
     var topo:        i32[>..]    = [];
     var used_types:  i32[>..]    = [];
     var used_consts: i32[>..]    = [];
+    var sym_to_plan: i32[>..]    = [];
+    var node_abort:  u8[>..]     = [];
     var st = AnalysisState {
         plans:       plans,
         callees:     callees,
         topo:        topo,
         used_types:  used_types,
         used_consts: used_consts,
+        sym_to_plan: sym_to_plan,
+        node_abort:  node_abort,
         debug_mode:  opts.debug_mode,
     };
     analyze_functions(cdb, st, opts.fn_filter[..]);
