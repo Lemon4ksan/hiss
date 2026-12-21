@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 100" width="740" height="100" role="img" aria-label="hiss Goose-to-Lean 4 pipeline">
+<title>hiss Goose-to-Lean 4 pipeline</title>
+<defs><marker id="harr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L7,4 L0,7 z" fill="#57606a"/></marker></defs>
+<rect x="16" y="24" width="146" height="52" rx="2" fill="#f6f8fa" stroke="#1f2328" stroke-width="1"/>
+<text x="89.0" y="46.0" text-anchor="middle" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">.goose source</text>
+<text x="89.0" y="63.0" text-anchor="middle" fill="#59636e" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11">bounded subset</text>
+<line x1="162" y1="50" x2="196" y2="50" stroke="#57606a" stroke-width="1.2" marker-end="url(#harr)"/>
+<rect x="200" y="24" width="152" height="52" rx="2" fill="#f6f8fa" stroke="#1f2328" stroke-width="1"/>
+<text x="276.0" y="46.0" text-anchor="middle" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">CompilerDb</text>
+<text x="276.0" y="63.0" text-anchor="middle" fill="#59636e" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11">arena AST + HIR</text>
+<line x1="352" y1="50" x2="386" y2="50" stroke="#57606a" stroke-width="1.2" marker-end="url(#harr)"/>
+<rect x="390" y="24" width="152" height="52" rx="2" fill="#e6f4f1" stroke="#0f766e" stroke-width="1.5"/>
+<text x="466.0" y="46.0" text-anchor="middle" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">Sema &amp; Aborts</text>
+<text x="466.0" y="63.0" text-anchor="middle" fill="#59636e" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11">release / debug model</text>
+<line x1="542" y1="50" x2="576" y2="50" stroke="#57606a" stroke-width="1.2" marker-end="url(#harr)"/>
+<rect x="580" y="24" width="144" height="52" rx="2" fill="#f6f8fa" stroke="#1f2328" stroke-width="1"/>
+<text x="652.0" y="46.0" text-anchor="middle" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">Lean 4 Output</text>
+<text x="652.0" y="63.0" text-anchor="middle" fill="#59636e" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11">Prelude.lean (no Mathlib)</text>
+</svg>
