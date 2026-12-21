@@ -12,6 +12,7 @@ Goose-to-Lean 4 translator and verification model generator written in [Goose](h
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pipeline-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/pipeline-light.svg">
     <img alt="hiss Goose-to-Lean 4 pipeline" src=".github/assets/pipeline-light.svg" width="740">
   </picture>
 </p>
@@ -111,4 +112,6 @@ See [ARCHITECTURE.md](ARCHITECTURE.md), [docs/design.md](docs/design.md), [ROADM
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE). Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
+Apache License 2.0. See [LICENSE](LICENSE).
+
+Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
