@@ -165,16 +165,56 @@ fn bin_op_prec(k: u8) -> i32 {
     return 0;
 }
 
+fn is_generic_arg_tok(k: u8) -> bool {
+    if k == TOK_IDENT || k == TOK_CONST || k == TOK_NUMBER { return true; }
+    if k == TOK_COLONCOLON || k == TOK_COMMA || k == TOK_DOTDOT { return true; }
+    if k == TOK_LBRACKET || k == TOK_RBRACKET || k == TOK_AMP { return true; }
+    return k == TOK_LT || k == TOK_GT;
+}
+
+fn find_generic_call_gt(db: const CompilerDb&, lt_idx: i32, end_tok: i32) -> i32 {
+    var depth: i32 = 1;
+    let rem = sub_i32(sub_i32(end_tok, lt_idx), 1);
+    guard rem > 0 else { return -1; }
+    for step in rem {
+        let idx = add_i32(inc_i32(lt_idx), step);
+        let k = tok_kind(db, idx);
+        guard is_generic_arg_tok(k) else { return -1; }
+        if k == TOK_LT {
+            depth = inc_i32(depth);
+        } else if k == TOK_GT {
+            depth = dec_i32(depth);
+            if depth == 0 {
+                let after = inc_i32(idx);
+                if after < end_tok && tok_kind(db, after) == TOK_LPAREN {
+                    return idx;
+                }
+                return -1;
+            }
+        }
+    }
+    return -1;
+}
+
 fn find_lowest_bin_op(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
     let count = sub_i32(end_tok, start_tok);
     guard count > 1 else { return -1; }
-    var depth:     i32 = 0;
-    var best_idx:  i32 = -1;
-    var best_prec: i32 = 100;
+    var depth:      i32 = 0;
+    var skip_until: i32 = -1;
+    var best_idx:   i32 = -1;
+    var best_prec:  i32 = 100;
     for step in count {
         let idx = add_i32(start_tok, step);
+        if idx <= skip_until { continue; }
         let k = tok_kind(db, idx);
         let prev_k = if idx > start_tok { tok_kind(db, dec_i32(idx)) } else { 0 };
+        if depth == 0 && k == TOK_LT && prev_k == TOK_IDENT {
+            let gt_idx = find_generic_call_gt(db, idx, end_tok);
+            if gt_idx > idx {
+                skip_until = gt_idx;
+                continue;
+            }
+        }
         let prec = bin_op_prec(k);
         if depth == 0 && idx > start_tok && prec > 0 && is_operand_end_tok(prev_k) {
             if prec <= best_prec {
@@ -471,7 +511,12 @@ recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
         let inner_e = dec_i32(e);
         let inner = if inner_s < inner_e { span_of_range(db, inner_s, inner_e) } else { Span { .. } };
         let id = new_node(db, AstKind.ArrayLit, inner);
-        if array_lit_has_expr_elems(db, inner_s, inner_e) {
+        let semi = find_top_level_tok(db, inner_s, inner_e, TOK_SEMI);
+        if semi > inner_s && inc_i32(semi) < inner_e {
+            db.nodes[id].flags = ARRAY_LIT_FLAG_REPEAT;
+            append_child(db, id, parse_expr(db, inner_s, semi));
+            append_child(db, id, parse_expr(db, inc_i32(semi), inner_e));
+        } else if array_lit_has_expr_elems(db, inner_s, inner_e) {
             var cur = inner_s;
             let bound = sub_i32(inner_e, inner_s);
             for step in bound {
@@ -1120,7 +1165,16 @@ fn parse_top_item(db: CompilerDb&, file_id: i32, mod_id: i32, cur: i32, limit_to
     let k = tok_kind(db, cur);
     if k == TOK_NAMESPACE {
         let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
-        let ns_span = tok_at(db, inc_i32(cur)).span;
+        let ns_tok = inc_i32(cur);
+        guard ns_tok < semi else { return inc_i32(semi); }
+        let ns_span = tok_at(db, ns_tok).span;
+        let eq_tok = inc_i32(ns_tok);
+        if eq_tok < semi && tok_kind(db, eq_tok) == TOK_ASSIGN && inc_i32(eq_tok) < semi {
+            let alias_node = new_node(db, AstKind.Namespace, ns_span);
+            db.nodes[alias_node].aux_span = span_of_range(db, inc_i32(eq_tok), semi);
+            append_child(db, mod_id, alias_node);
+            return inc_i32(semi);
+        }
         db.files[file_id].ns_span = ns_span;
         append_child(db, mod_id, new_node(db, AstKind.Namespace, ns_span));
         return inc_i32(semi);

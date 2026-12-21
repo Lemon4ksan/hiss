@@ -225,29 +225,30 @@ enum CastMode {
     TruncateAsBang,
 }
 
-const FN_FLAG_RECURSIVE:   u8 = 1;
-const FN_FLAG_GENERIC:     u8 = 2;
-const FN_FLAG_EXTERN:      u8 = 4;
-const FN_FLAG_GEN_BUF:     u8 = 8;
-const RET_FLAG_FROM:       u8 = 1;
-const FOR_FLAG_RANGE:      u8 = 1;
-const FOR_FLAG_ELEM:       u8 = 2;
-const FOR_FLAG_TWO_ARG:    u8 = 4;
-const FOR_FLAG_CONST:      u8 = 8;
-const FOR_FLAG_ELEM_IDX:   u8 = 16;
-const SLICE_FLAG_HAS_LO:   u8 = 1;
-const SLICE_FLAG_HAS_HI:   u8 = 2;
-const SLICE_FLAG_COLON:    u8 = 4;
-const STRUCT_LIT_HAS_REST: u8 = 1;
-const MATCH_FLAG_EXPR:     u8 = 1;
-const SYM_FLAG_CONST_REF:  u8 = 1;
-const SYM_FLAG_MUT_REF:    u8 = 2;
-const SYM_FLAG_IS_VAR:     u8 = 4;
-const ASSIGN_FLAG_FIELD:   u8 = 1;
-const ASSIGN_FLAG_INDEX:   u8 = 2;
-const ASSIGN_FLAG_IMMUT:   u8 = 4;
-const IDENT_FLAG_IMMUT:    u8 = 1;
-const IDENT_FLAG_BUF:      u8 = 2;
+const FN_FLAG_RECURSIVE:     u8 = 1;
+const FN_FLAG_GENERIC:       u8 = 2;
+const FN_FLAG_EXTERN:        u8 = 4;
+const FN_FLAG_GEN_BUF:       u8 = 8;
+const RET_FLAG_FROM:         u8 = 1;
+const FOR_FLAG_RANGE:        u8 = 1;
+const FOR_FLAG_ELEM:         u8 = 2;
+const FOR_FLAG_TWO_ARG:      u8 = 4;
+const FOR_FLAG_CONST:        u8 = 8;
+const FOR_FLAG_ELEM_IDX:     u8 = 16;
+const SLICE_FLAG_HAS_LO:     u8 = 1;
+const SLICE_FLAG_HAS_HI:     u8 = 2;
+const SLICE_FLAG_COLON:      u8 = 4;
+const STRUCT_LIT_HAS_REST:   u8 = 1;
+const ARRAY_LIT_FLAG_REPEAT: u8 = 1;
+const MATCH_FLAG_EXPR:       u8 = 1;
+const SYM_FLAG_CONST_REF:    u8 = 1;
+const SYM_FLAG_MUT_REF:      u8 = 2;
+const SYM_FLAG_IS_VAR:       u8 = 4;
+const ASSIGN_FLAG_FIELD:     u8 = 1;
+const ASSIGN_FLAG_INDEX:     u8 = 2;
+const ASSIGN_FLAG_IMMUT:     u8 = 4;
+const IDENT_FLAG_IMMUT:      u8 = 1;
+const IDENT_FLAG_BUF:        u8 = 2;
 
 struct AstNode {
     kind:      AstKind  = AstKind.Ident,
@@ -550,6 +551,48 @@ fn find_symbol(db: CompilerDb&, name: const u8[:]) -> i32 {
     return -1;
 }
 
+fn resolve_ns_alias(db: const CompilerDb&, file_id: i32, name: const u8[:], out: u8[..256]&) -> bool {
+    let sep = slice_find(name, "::");
+    guard sep > 0 && add_i64(sep, 2) <= name.len
+        && file_id >= 0 && file_id < db.files.len else { return false; }
+    let mod_id = db.files[file_id].root_node;
+    guard mod_id >= 0 && mod_id < db.nodes.len else { return false; }
+    let prefix = trim_ascii_ws(name[..sep]);
+    let rest = name[add_i64(sep, 2)..];
+    var child = db.nodes[mod_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.Namespace && db.nodes[child].aux_span.len > 0 {
+            if trim_ascii_ws(text_of(db, db.nodes[child].span)) == prefix {
+                let target = trim_ascii_ws(text_of(db, db.nodes[child].aux_span));
+                guard target.len <= out.cap - 2 && rest.len <= out.cap - 2 - target.len else {
+                    return false;
+                }
+                out.clear();
+                for b in target {
+                    if out.len < out.cap { out.push(b); }
+                }
+                if out.len < out.cap { out.push(':'); }
+                if out.len < out.cap { out.push(':'); }
+                for b in rest {
+                    if out.len < out.cap { out.push(b); }
+                }
+                return true;
+            }
+        }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+fn find_symbol_in_file(db: CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
+    var resolved: u8[..256] = [];
+    if resolve_ns_alias(db, file_id, name, resolved) {
+        return find_symbol(db, resolved[..]);
+    }
+    return find_symbol(db, name);
+}
+
 fn find_symbol_near(db: CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
     guard name.len > 0 else { return -1; }
     for i in db.symbols.len {
@@ -822,6 +865,11 @@ fn is_read_u64le_builtin(name: const u8[:]) -> bool {
     return strip_ns_prefix(name) == "read_u64le";
 }
 
+fn is_ct_barrier_builtin(name: const u8[:]) -> bool {
+    let base = strip_ns_prefix(name);
+    return base == "ct_barrier_u8" || base == "ct_barrier_u32" || base == "ct_barrier_u64";
+}
+
 fn is_bounded_byte_vec_ty(t: const u8[:]) -> bool {
     guard slice_starts_with(t, "u8[..") && slice_ends_with(t, "]") else { return false; }
     guard t.len > 6 else { return false; }
@@ -874,7 +922,8 @@ fn count_call_args(db: const CompilerDb&, call_node: i32) -> i32 {
 }
 
 fn is_scalar_builtin_name(name: const u8[:]) -> bool {
-    return is_minmax_builtin(name) || is_bit_builtin(name) || is_mulhi_u64_builtin(name) || is_read_u64le_builtin(name);
+    return is_minmax_builtin(name) || is_bit_builtin(name) || is_mulhi_u64_builtin(name)
+        || is_read_u64le_builtin(name) || is_ct_barrier_builtin(name);
 }
 
 fn glob_match(pattern: const u8[:], text: const u8[:]) -> bool {

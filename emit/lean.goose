@@ -288,6 +288,12 @@ fn write_let_stmt(
         write_lean_type(ann, out);
     } else if db.nodes[node_id].ty_kind == TyKind.I64 && rhs >= 0 && db.nodes[rhs].kind == AstKind.IntLit {
         out.append(" : Int64");
+    } else if db.nodes[node_id].ty_kind == TyKind.Bool && slice_find(lhs_raw, ",") < 0 && rhs >= 0 {
+        let rk = db.nodes[rhs].kind;
+        let op = db.nodes[rhs].op_tok;
+        if rk == AstKind.BinaryExpr && (op == TOK_LT || op == TOK_LE || op == TOK_GT || op == TOK_GE) {
+            out.append(" : Bool");
+        }
     }
     out.append(" := ");
     out.append(rv[..]);
@@ -1476,7 +1482,7 @@ fn write_const_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32
     let rhs = db.nodes[node_id].first;
     guard rhs >= 0 else { return; }
     let raw_ty = trim_ascii_ws(text_of(db, sym.type_span));
-    if db.nodes[rhs].kind == AstKind.ArrayLit && raw_ty.len > 0 {
+    if db.nodes[rhs].kind == AstKind.ArrayLit && raw_ty.len > 0 && (db.nodes[rhs].flags & ARRAY_LIT_FLAG_REPEAT) == 0 {
         let arr_raw = trim_ascii_ws(text_of(db, db.nodes[rhs].span));
         if count_array_elems(arr_raw) > 256 {
             write_chunked_array_const(text_of(db, sym.name_span), raw_ty, arr_raw, out);

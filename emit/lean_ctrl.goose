@@ -671,6 +671,22 @@ recursive fn write_inline_raw(
     if k == AstKind.MatchStmt { write_match_expr_inline(db, st, node_id, out); return; }
     if k == AstKind.StructLit { write_struct_lit_inline(db, st, node_id, out); return; }
     if k == AstKind.ArrayLit && db.nodes[node_id].first >= 0 {
+        if (db.nodes[node_id].flags & ARRAY_LIT_FLAG_REPEAT) != 0 {
+            let val_n = db.nodes[node_id].first;
+            let cnt_n = db.nodes[val_n].next;
+            out.append("(Array.replicate ");
+            if cnt_n >= 0 && db.nodes[cnt_n].kind == AstKind.IntLit {
+                write_expr_atom(db, cnt_n, out);
+            } else {
+                out.append("(");
+                write_inline_expr(db, st, cnt_n, out, false);
+                out.append(").toNatClampNeg");
+            }
+            out.append(" (");
+            write_inline_expr(db, st, val_n, out, false);
+            out.append("))");
+            return;
+        }
         out.append("#[");
         var cur = db.nodes[node_id].first;
         var first = true;

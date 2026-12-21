@@ -86,6 +86,7 @@ fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
     if base == "popcount" { return "Hiss.popcount"; }
     if base == "mulhi_u64" { return "Hiss.mulhi_u64"; }
     if base == "read_u64le" { return "Hiss.read_u64le"; }
+    if base == "ct_barrier_u8" || base == "ct_barrier_u32" || base == "ct_barrier_u64" { return "id"; }
     return "";
 }
 
@@ -340,21 +341,6 @@ fn write_lean_array_lit(raw: const u8[:], out: u8[>..]&) {
     let t = trim_ascii_ws(raw);
     if t.len == 0 {
         out.append("#[]");
-        return;
-    }
-    let val_p, cnt_p, has_semi = split_at_str(t, ";");
-    if has_semi {
-        let vp = trim_ascii_ws(val_p);
-        let cp = trim_ascii_ws(cnt_p);
-        out.append("(Array.replicate ");
-        write_lean_int_lit(out, cp);
-        out.append(" (");
-        if slice_find(vp, "{") >= 0 {
-            out.append("default");
-        } else {
-            write_lean_array_elem(vp, out);
-        }
-        out.append("))");
         return;
     }
     var rest = t;

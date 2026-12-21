@@ -70,6 +70,12 @@
 // CHECK: repeat_array_lit_ok
 // CHECK: kw_matches_ok
 // CHECK: defer_block_ok
+// CHECK: minmax_generic_ok
+// CHECK: repeat_struct_field_ok
+// CHECK: ns_alias_resolve_ok
+// CHECK: ns_alias_keeps_decl_ns_ok
+// CHECK: ct_barrier_extern_ok
+// CHECK: let_bool_cmp_ok
 
 import std;
 import hiss from "../..";
@@ -517,6 +523,42 @@ fn main() {
         "fn sk(input: const u8[:], pos: i64&) -> i64 { var p = pos; defer { pos = p; } let n = input.len; p = n; return n - 1; }",
         "let n := Hiss.len input\n  p := n\n  let _h0 := n - 1\n  pos := p",
         "defer_block_ok",
+        rel,
+    );
+    check_emit(
+        "fn clamp_rev(period: i64, slen: i64) -> i64 { return max<i64>(0, min(period, slen)); }",
+        "Hiss.max 0 (Hiss.min period slen)",
+        "minmax_generic_ok",
+        rel,
+    );
+    check_emit(
+        "struct Entry { x: u16 = 0, } struct Tbl { es: Entry[4] = [Entry { x: 7, .. }; 4], } fn mk() -> Tbl { return Tbl { .. }; }",
+        "(Array.replicate 4 (({ x := 7 } : Entry)))",
+        "repeat_struct_field_ok",
+        rel,
+    );
+    check_emit(
+        "namespace wing_core; namespace core = wing_core; fn sub_sat_i64(a: i64, b: i64) -> i64 { if a < b { return 0; } return a - b; } fn apparent(resp: i64, dt: i64) -> i64 { return max(0, core::sub_sat_i64(resp, dt)); }",
+        "Hiss.max 0 (sub_sat_i64 resp dt)",
+        "ns_alias_resolve_ok",
+        rel,
+    );
+    check_emit(
+        "namespace wing_core; namespace core = wing_core; fn f(x: i64) -> i64 { return x; }",
+        "namespace wing_core",
+        "ns_alias_keeps_decl_ns_ok",
+        rel,
+    );
+    check_emit(
+        "extern fn ct_barrier_u64(val: u64) -> u64 = \"wing_ct_barrier_u64\"; fn ct_mask_u64(bit: u64) -> u64 { return ct_barrier_u64(0 - (bit & 1)); }",
+        "id (0 - (bit &&& 1))",
+        "ct_barrier_extern_ok",
+        rel,
+    );
+    check_emit(
+        "fn is_small(a: i64, b: i64) -> bool { var small = a < b; return small; }",
+        "let mut small : Bool := a < b",
+        "let_bool_cmp_ok",
         rel,
     );
 }
