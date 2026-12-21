@@ -10,11 +10,8 @@
 Goose-to-Lean 4 translator and verification model generator written in [Goose](https://github.com/aardappel/goose). Emits deterministic Lean 4 (`v4.37.1`) modules with zero Mathlib dependency.
 
 <p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pipeline-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/pipeline-light.svg">
-    <img alt="hiss Goose-to-Lean 4 pipeline" src=".github/assets/pipeline-light.svg" width="740">
-  </picture>
+  <img src=".github/assets/pipeline-dark.svg#gh-dark-mode-only" alt="hiss Goose-to-Lean 4 pipeline" width="740">
+  <img src=".github/assets/pipeline-light.svg#gh-light-mode-only" alt="hiss Goose-to-Lean 4 pipeline" width="740">
 </p>
 
 ## Quick start
