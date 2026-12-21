@@ -1,69 +1,20 @@
 # hiss
 
-[![Goose
-Language](https://img.shields.io/badge/lang-goose-blue.svg?style=flat-square)](https://github.com/aardappel/goose)
-[![License](https://img.shields.io/badge/license-Apache%202.0-lightgrey.svg?style=flat-square)](LICENSE)
-[![CI](https://img.shields.io/github/actions/workflow/status/Lemon4ksan/hiss/ci.yml?branch=main&style=flat-square)](https://github.com/Lemon4ksan/hiss/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Lemon4ksan/hiss?style=flat-square)](https://github.com/Lemon4ksan/hiss/releases)
-[![Platform: Linux
-x64](https://img.shields.io/badge/platform-Linux%20x64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/hiss/releases)
-[![Platform: macOS
-arm64](https://img.shields.io/badge/platform-macOS%20arm64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/hiss/releases)
-[![Platform: Windows
-x64](https://img.shields.io/badge/platform-Windows%20x64-blue.svg?style=flat-square)](https://github.com/Lemon4ksan/hiss/releases)
+<p>
+  <a href="https://github.com/Lemon4ksan/hiss/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemon4ksan/hiss/ci.yml?branch=main&style=flat-square" alt="CI"></a>
+  <a href="https://github.com/Lemon4ksan/hiss/releases"><img src="https://img.shields.io/github/v/release/Lemon4ksan/hiss?style=flat-square" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-lightgrey.svg?style=flat-square" alt="License"></a>
+  <a href="https://github.com/aardappel/goose"><img src="https://img.shields.io/badge/goose-v2026.6+-1f2328.svg?style=flat-square" alt="Goose"></a>
+</p>
 
-Goose-to-Lean 4 translator and verification model generator written in the
-[Goose programming language](https://github.com/aardappel/goose).
+Goose-to-Lean 4 translator and verification model generator written in [Goose](https://github.com/aardappel/goose). Emits deterministic Lean 4 (`v4.37.1`) modules with zero Mathlib dependency.
 
-## Architecture
-
-`hiss` parses Goose source files into flat, index-linked arenas inside
-`CompilerDb` (`AstNode[>..]`, `Token[>..]`, `Symbol[>..]`), runs lexical type
-inference and effect analysis, and emits deterministic Lean 4 modules backed by
-`lean/Hiss/Prelude.lean`.
-
-Global symbols are indexed through `dictionary<u64, i32>` with a collision
-sentinel (`-2`) that preserves declaration-order lookup without scanning all
-symbols on every identifier. Function plans map directly from `fn_sym` via
-`sym_to_plan`, and may-abort flags are memoized once per AST node after
-fixpoint propagation.
-
-The emitter models Goose release-build semantics by default
-(`docs/goose_spec.md` §6.2, §6.3, §10.4), with opt-in `--mode debug` for
-checked signed arithmetic and range-checked `as` casts. Aborting operands inside
-`&&`, `||`, `if` expressions, `while` conditions, and call arguments are
-hoisted into explicit branching `do` blocks using bounded `u8[..2048]` scratch
-buffers. If an expression overflows its lowering buffer, `hiss` skips the whole
-function with a diagnostic rather than emitting partial or truncated Lean code.
-
-## Subsystems
-
-| Subsystem | Implementation scope |
-| :--- | :--- |
-| Frontend (`frontend/`, `model/`) | Comment-stripping lexer, precedence-climbing parser (§6.1), `--follow-imports` resolver, HIR symbol registration, and collision-safe O(1) `sym_index`. |
-| Type inference (`sema/types.goose`) | Lexical scoping, §6.1 operand unification, multi-return `let` binding, struct/enum/slice/bytebuf resolution, and §6.3 implicit integer widening (`coerce_ty`). |
-| Effect analysis (`sema/aborts.goose`) | Feature validation, `--fn <glob,...>` transitive callee closure, overload/cycle rejection, may-abort fixpoint (`release` and `debug`), and memoized `node_abort` cache. |
-| Emitter (`emit/`) | Deterministic `inductive`, `structure`, top-level `def` consts, `for` loops (`Hiss.rangeCount`), `match`, `mut_ref` tuple rebinding, `«keyword»` mangling, and monadic short-circuit lowering with overflow guards. |
-| Lean 4 runtime (`lean/Hiss/`) | Release and debug semantics (`Hiss.Res`, `div`, `emod`, `shl`, `shr`, `cast`, `castChecked`, `*Checked`, `len`, `get`, `rangeCount`, `assert`) with `BitVec` `@[simp]` lemmas and zero Mathlib dependency. |
-| CLI and tooling (`cli/`, `tools/`) | Standalone CLI (`lean`, `check`, `--version`), strict argument bounds checks, golden generator (`tools/lean_gen.py`), `anser` verifier (`tools/verify_anser.py`), and SPDX header checker (`tools/licensing.py`). |
-
-### Supported language subset
-
-- **Types:** `bool`, `i8..i64`, `u8..u64`, `void`, multiple returns (`-> A, B`),
-  value-field `struct`, plain `enum`, scalar `const`, `const u8[:]` read-only
-  slices, `u8[>..]&` byte builders, mutable scalar ref params (`T&`).
-- **Statements:** `let`, `var`, `=`, compound assigns, `++`, `--`, `if`/`else`,
-  `guard ... else`, `for` (ranges and byte elements), `while`, `loop`, `break`,
-  `continue`, `match`, `return`, `assert(c)`, expression calls.
-- **Expressions:** integer/hex/binary/char/bool literals, unary `- ! ~`, binary
-  `+ - * / % == != < <= > >= && || & | ^ << >>`, implicit integer widening
-  (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`,
-  calls, and UFCS calls.
-
-Generics, overloads, recursion, `defer`, `return from`, floats, externs,
-`const for`, non-byte indexing, reference rebinding `.=`, and field/index
-assignment skip the enclosing function with a header comment and stderr
-diagnostic.
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pipeline-dark.svg">
+    <img alt="hiss Goose-to-Lean 4 pipeline" src=".github/assets/pipeline-light.svg" width="740">
+  </picture>
+</p>
 
 ## Quick start
 
@@ -100,9 +51,6 @@ theorem emod_div_by_zero (a : Int32) : emod a 0 = .error .divByZero := by
 
 ### 2. Connect from Lean 4 (Lake)
 
-Add `hiss` to `lakefile.toml` and match `lean-toolchain`
-(`leanprover/lean4:v4.37.1`):
-
 ```toml
 [[require]]
 name = "hiss"
@@ -111,79 +59,56 @@ rev = "v0.4.1"
 subDir = "lean"
 ```
 
-Run `lake update && lake build`. Generated modules import `Hiss`
-(`Hiss.Prelude`) directly with no Mathlib dependency.
+Run `lake update && lake build`. Download prebuilt `linux-x64`, `macos-arm64`, or `windows-x64` binaries from the [v0.4.1 release](https://github.com/Lemon4ksan/hiss/releases/tag/v0.4.1), or build with `just build-cli`.
 
-### 3. CLI binary and Goose package
+## Subsystems
 
-Download prebuilt `linux-x64`, `macos-arm64`, or `windows-x64` archives and
-`SHA256SUMS.txt` from the
-[v0.4.1 release](https://github.com/Lemon4ksan/hiss/releases/tag/v0.4.1), or
-build locally with Goose `v2026.6+`:
+| Subsystem | Files | Scope |
+| :--- | :--- | :--- |
+| Frontend | `frontend/`, `model/` | Lexer, precedence-climbing parser, `--follow-imports`, arena `CompilerDb`, O(1) `sym_index`. |
+| Type inference | `sema/types.goose` | Lexical scoping, multi-return `let`, structs/enums/slices, §6.3 integer widening. |
+| Effect analysis | `sema/aborts.goose` | `--fn <glob,...>` callee closure, cycle/overload checks, may-abort fixpoint. |
+| Emitter | `emit/` | Deterministic `inductive`/`structure`/`def`, `match`, `mut_ref` rebinding, short-circuit lowering. |
+| Lean 4 runtime | `lean/Hiss/` | Release/debug `Hiss.Res` semantics, `BitVec` `@[simp]` lemmas, zero Mathlib. |
+| CLI & tooling | `cli/`, `tools/` | `hiss lean`, `hiss check`, `tools/lean_gen.py`, `tools/verify_anser.py`. |
 
-```bash
-just build-cli
-./bin/hiss lean tests/fixtures/basic.goose --namespace HissTests.Gen.Basic
-./bin/hiss check tests/fixtures/basic.goose
-```
+<details>
+<summary>Supported Goose subset and skipped constructs</summary>
 
-CLI flags:
+- Types: `bool`, `i8..i64`, `u8..u64`, `void`, multi-returns, value-field `struct`, plain `enum`, scalar `const`, `const u8[:]`, `u8[>..]&`, mutable scalar `T&`.
+- Statements: `let`, `var`, assignments, `++`/`--`, `if`/`else`, `guard ... else`, `for`, `while`, `loop`, `break`, `continue`, `match`, `return`, `assert(c)`.
+- Expressions: integer/hex/binary/char/bool literals, unary/binary ops, implicit widening (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`, calls, UFCS.
+- Skipped with stderr diagnostic: generics, overloads, recursion, `defer`, `return from`, floats, externs, `const for`, non-byte indexing, reference rebinding `.=`, field/index assignment.
 
-- `hiss lean <file.goose> [-o out.lean] [--namespace N] [--fn glob,...] [--mode release|debug] [--follow-imports] [--root dir] [--strict]`
-- `hiss check <file.goose> [--fn glob,...] [--mode release|debug] [--follow-imports] [--root dir]`
-- `hiss --version` / `hiss version`
-
-To embed `hiss` from Goose, import the checkout directory
-(`import hiss from "../path/to/hiss";`) and call `hiss::lean_of_source`,
-`hiss::lean_of_file_opts`, or `hiss::check_file_opts`.
-
-Tested with Goose `v2026.6` and Lean `v4.37.1` on Linux `x86_64`, macOS
-`arm64`, and Windows `x86_64`.
-
-## Build and test
-
-With [`just`](https://github.com/casey/just) installed:
-
-```bash
-just check            # Goose typecheck and CRAP checks via goose-lit
-just crap             # Full CRAP radar (ceiling 25.0)
-just test             # Goose LIT test suites (including basic.goose ground truth)
-just lean-gen-check   # Verify golden Lean files under lean/HissTests/Gen/
-just anser-gen-check  # Verify generated anser models when anser checkout is present
-just lean-test        # Regenerate fixtures and build Hiss, HissTests, and HissAnserProofs
-just fmt-check        # Verify Goose formatting
-just license-check    # Verify Apache-2.0 SPDX headers
-```
+</details>
 
 ## Verification suite (`HissAnserProofs`)
 
-`tools/verify_anser.py` translates 6 modules (34 functions) from the `anser`
-browser into `lean/HissAnserProofs/Gen/` with `--strict`, and `lean/HissAnserProofs/`
-proves properties over them on Lean 4 core only (`Std.Tactic.BVDecide`, zero
-`sorry`, zero `axiom`):
+`tools/verify_anser.py` translates 6 modules (34 functions) from `anser` into `lean/HissAnserProofs/Gen/` with `--strict`, proved on Lean 4 core only (zero `sorry`, zero `axiom`):
 
-| Module | Functions | Proved highlights |
+| Module | Functions | Highlights |
 | :--- | :---: | :--- |
-| `Utf8.lean` (`dom/utf8.goose`) | 11 | `ascii_lower_byte` idempotence/ASCII preservation, `hex_digit_val < 16`, `decode_utf8_advances`, `append_decode_roundtrip` |
-| `SelectorParser.lean` (`selector/parser.goose`) | 9 | saturating `u16` add monoid laws, `spec_gt` strict weak order, `sel_hex_val < 16` |
-| `SelectorMatcher.lean` (`selector/matcher.goose`) | 1 | `a = 0` identity plus proven `i32` wraparound counterexample `sel_an_plus_b_i32_wrap_bug` |
-| `Cascade.lean` (`css/rule_index.goose`) | 4 | `matched_decl_lt` strict order, CSS Cascade Level 5 8-band order, Bloom bit invariants |
-| `Wal.lean` (`storage/wal.goose`) | 5 | IEEE 802.3 CRC32 vector, short-read guard, `u32`/`i64` LE encode/decode round-trips |
+| `Utf8.lean` (`dom/utf8.goose`) | 11 | `ascii_lower_byte` idempotence, `hex_digit_val < 16`, `decode_utf8_advances`, roundtrip |
+| `SelectorParser.lean` (`selector/parser.goose`) | 9 | saturating `u16` add laws, `spec_gt` strict weak order, `sel_hex_val < 16` |
+| `SelectorMatcher.lean` (`selector/matcher.goose`) | 1 | `a = 0` identity plus `i32` wraparound counterexample `sel_an_plus_b_i32_wrap_bug` |
+| `Cascade.lean` (`css/rule_index.goose`) | 4 | `matched_decl_lt` strict order, CSS Cascade L5 8-band order, Bloom bits |
+| `Wal.lean` (`storage/wal.goose`) | 5 | IEEE 802.3 CRC32 vector, short-read guard, LE encode/decode roundtrips |
 | `Policy.lean` (`dom/policy.goose`) | 4 | policy name/value/length validation properties |
 
-## Documentation
+## Build and test
 
-- [Architecture](ARCHITECTURE.md): Data flow, module map, acyclic import order,
-  and frontend provenance.
-- [Design and semantics](docs/design.md): Release/debug arithmetic rules,
-  lowering strategy, and findings from `anser` verification.
-- [Roadmap](ROADMAP.md): Completed capabilities and planned phases.
-- [Contributing](CONTRIBUTING.md) and [Security policy](SECURITY.md):
-  Development workflow and vulnerability disclosure.
+```bash
+just check
+just crap
+just test
+just lean-gen-check
+just lean-test
+just fmt-check
+just license-check
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md), [docs/design.md](docs/design.md), [ROADMAP.md](ROADMAP.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 
 ## License
 
-`hiss` uses the Apache License, Version 2.0. See [LICENSE](LICENSE) for
-details.
-
-Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
+Apache License 2.0. See [LICENSE](LICENSE). Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
