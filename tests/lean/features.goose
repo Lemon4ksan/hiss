@@ -89,6 +89,7 @@
 // CHECK: rec_partial_ok
 // CHECK: nested_slice_ok
 // CHECK: slice_ret_safe_ok
+// CHECK: mut_ref_call_widen_ok
 
 import std;
 import hiss from "../..";
@@ -650,6 +651,12 @@ fn main() {
         "fn f(out: u8[>..]&, s: const u8[:]) -> const u8[:] { out.push(0); return s; }",
         "return (s, out)",
         "slice_ret_safe_ok",
+        rel,
+    );
+    check_emit(
+        "fn get4(c: i64&) -> u32 { c += 4; return 7; } fn wide(c: i64&) -> u64 { let x: u64 = get4(c); return x; }",
+        "let x := (Hiss.cast _h",
+        "mut_ref_call_widen_ok",
         rel,
     );
 }
