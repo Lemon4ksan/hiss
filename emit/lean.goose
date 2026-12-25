@@ -237,6 +237,7 @@ fn emit_mut_ref_rebind_lhs(
     lhs_raw: const u8[:],
     is_let:  bool,
     is_mut:  bool,
+    via_tmp: bool,
     callee:  const FnPlan,
     ec:      EmitCtx&,
     rt_buf:  u8[>..]&,
@@ -261,7 +262,7 @@ fn emit_mut_ref_rebind_lhs(
     for step in inc_i64(lhs_raw.len) {
         let part, tail, has_comma = split_at_str(rest, ",");
         if !first { out.append(", "); }
-        if is_let && !is_mut {
+        if is_let && !is_mut && !via_tmp {
             write_lean_ident(out, part);
         } else {
             var tb: u8[..64] = [];
@@ -293,6 +294,11 @@ fn write_mut_ref_rebind_call(
     let pidx = find_plan_by_node(db, st, node_id);
     guard pidx >= 0 && st.plans[pidx].mut_ref_count > 0 else { return false; }
     let callee = st.plans[pidx];
+    // The result widened to the binding's type (`let x: u64 = f(r)` with f
+    // returning u32): bound to a temporary, then cast, as write_inline_expr
+    // casts a call without mutable refs.
+    let coerce = db.nodes[node_id].coerce_ty;
+    let cast_ret = coerce != TyKind.Unknown && is_int_ty(coerce) && callee.ret_count == 1;
     var mr_buf:   u8[>..]  = [];
     var mr_offs:  i32[>..] = [];
     var mr_lens:  i32[>..] = [];
@@ -326,7 +332,7 @@ fn write_mut_ref_rebind_call(
     if total_outs > 1 { out.append("("); }
     var first = true;
     emit_mut_ref_rebind_lhs(
-        lhs_raw, is_let, is_mut, callee, ec,
+        lhs_raw, is_let, is_mut, cast_ret, callee, ec,
         rt_buf, rt_offs, rt_lens, tg_buf, tg_offs, tg_lens, out, first,
     );
     for i in mr_offs.len {
@@ -343,10 +349,19 @@ fn write_mut_ref_rebind_call(
         let tgt = get_str_list(tg_buf[..], tg_offs[..], tg_lens[..], i);
         if tgt == "_" { continue; }
         write_indent(out, depth);
-        if is_let && is_mut { out.append("let mut "); }
+        if is_let { out.append(if is_mut { "let mut " } else { "let " }); }
         write_lean_ident(out, tgt);
         out.append(" := ");
-        out.append(get_str_list(rt_buf[..], rt_offs[..], rt_lens[..], i));
+        let tmp = get_str_list(rt_buf[..], rt_offs[..], rt_lens[..], i);
+        if cast_ret && i == 0 {
+            out.append("(Hiss.cast ");
+            out.append(tmp);
+            out.append(" : ");
+            out.append(lean_ty_kind_name(coerce));
+            out.append(")");
+        } else {
+            out.append(tmp);
+        }
         out.append("\n");
     }
     for i in mr_offs.len {

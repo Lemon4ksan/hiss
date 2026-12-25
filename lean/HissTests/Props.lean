@@ -20,6 +20,8 @@ open HissTests.Gen.Basic
 #guard widen (-1) == (-1)
 #guard trunc 300 == 44
 #guard mix 0x12345678 0x0f0f0f0f == 3923430328
+-- Widened to u64, the sum does not wrap at 32 bits.
+#guard widen_ref 0 == (8589934590, 12)
 
 theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
   simp [Gen.Basic.emod, Hiss.emod]

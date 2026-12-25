@@ -14,6 +14,7 @@
 // CHECK: widen -1
 // CHECK: trunc 44
 // CHECK: mix 3923430328
+// CHECK: widen_ref 8589934590 12
 
 // Phase 0 scalar fixture translated to lean/HissTests/Gen/Basic.lean.
 import std;
@@ -75,6 +76,20 @@ fn mix(a: u32, b: u32) -> u32 {
     return (a ^ b) << 3 | (a >> 29);
 }
 
+// A u32 result widened where it is bound (let, var, assignment), from a
+// call that takes a mutable ref.
+fn get4(c: i64&) -> u32 {
+    c += 4;
+    return 0xffffffff;
+}
+
+fn widen_ref(c: i64&) -> u64 {
+    let x: u64 = get4(c);
+    var y: u64 = get4(c);
+    y = get4(c);
+    return x + y;
+}
+
 fn main() {
     print("emod ", emod(-7, 3));
     print("tdiv ", tdiv(-7, 3));
@@ -88,4 +103,6 @@ fn main() {
     print("widen ", widen(-1));
     print("trunc ", trunc(300));
     print("mix ", mix(0x12345678, 0x0f0f0f0f));
+    var c: i64 = 0;
+    print("widen_ref ", widen_ref(c), " ", c);
 }
