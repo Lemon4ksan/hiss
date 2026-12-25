@@ -26,6 +26,8 @@ open HissTests.Gen.Basic
 #guard vols 2 == 4008
 -- 255 % 8, the literals typed as the i64 Goose computes them in.
 #guard low_mask 3 == .ok 7
+-- Across the chunks of a 260-element constant.
+#guard big_at 255 == .ok 255 && big_at 256 == .ok 256 && big_at 259 == .ok 259
 
 theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
   simp [Gen.Basic.emod, Hiss.emod]

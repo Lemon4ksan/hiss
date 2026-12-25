@@ -2257,6 +2257,12 @@ fn write_const_decl(
         if db.nodes[rhs].first < 0 && count_array_elems(arr_raw) > 256 {
             return write_chunked_array_const(text_of(db, sym.name_span), raw_ty, arr_raw, out);
         }
+        if count_child_nodes(db, rhs) > 256 {
+            var name: u8[>..] = [];
+            write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), name);
+            write_chunked_array_nodes(db, st, name[..], raw_ty, rhs, out);
+            return true;
+        }
     }
     out.append("def ");
     write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), out);
@@ -2267,6 +2273,74 @@ fn write_const_decl(
     write_inline_expr(db, st, rhs, out, false);
     out.append("\n\n");
     return true;
+}
+
+fn count_child_nodes(db: const CompilerDb&, node_id: i32) -> i32 {
+    var n: i32 = 0;
+    var cur = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        n = inc_i32(n);
+        cur = db.nodes[cur].next;
+    }
+    return n;
+}
+
+// An array constant of more than 256 parsed elements, in chunks of 256
+// joined by flatten, as write_chunked_array_const writes one the parser
+// left as text: a single long #[...] takes Lean's elaborator past its
+// recursion depth (goose-crypto's CAST5_S, 2048 words).
+fn write_chunked_array_nodes(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    name:   const u8[:],
+    raw_ty: const u8[:],
+    rhs:    i32,
+    out:    u8[>..]&,
+) {
+    var chunk_idx: i32 = 0;
+    var in_chunk:  i32 = 0;
+    var opened = false;
+    var cur = db.nodes[rhs].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if !opened || in_chunk >= 256 {
+            if opened {
+                out.append("]\n\n");
+                chunk_idx = inc_i32(chunk_idx);
+            }
+            out.append("private def ");
+            out.append(name);
+            out.append("_c");
+            format_int(out, chunk_idx);
+            out.append(" : ");
+            write_lean_type(raw_ty, out);
+            out.append(" := #[");
+            opened = true;
+            in_chunk = 0;
+        } else {
+            out.append(", ");
+            if (in_chunk % 16) == 0 { out.append("\n  "); }
+        }
+        write_inline_expr(db, st, cur, out, false);
+        in_chunk = inc_i32(in_chunk);
+        cur = db.nodes[cur].next;
+    }
+    if opened { out.append("]\n\n"); }
+    out.append("def ");
+    out.append(name);
+    out.append(" : ");
+    write_lean_type(raw_ty, out);
+    out.append(" := (#[");
+    for ci in inc_i32(chunk_idx) {
+        if ci > 0 { out.append(", "); }
+        out.append(name);
+        out.append("_c");
+        format_int(out, ci);
+    }
+    out.append("] : Array (");
+    write_lean_type(raw_ty, out);
+    out.append(")).flatten\n\n");
 }
 
 fn list_has_i32(xs: const i32[:], v: i32) -> bool {
