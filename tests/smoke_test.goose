@@ -3,13 +3,19 @@
 
 // RUN: goose build -O2 -o %t.exe %s
 // RUN: %t.exe
-// CHECK: hiss 0.4.1 ok
+// CHECK: hiss version ok
 
 import std;
 import hiss from "..";
 
 fn main() {
     let ver = hiss::version();
-    assert(ver == "0.4.1");
-    print("hiss ", ver, " ok");
+    var buf: u8[>..] = [];
+    assert(read_file("version.txt", buf));
+    var end = buf.len;
+    while end > 0 && (buf[end - 1] == '\n' || buf[end - 1] == '\r' || buf[end - 1] == ' ') {
+        end--;
+    }
+    assert(ver == buf[..end]);
+    print("hiss version ok");
 }
