@@ -30,6 +30,7 @@
 // CHECK: buf_cap_skip_ok
 // CHECK: global_var_skip_ok
 // CHECK: overload_ambiguous_skip_ok
+// CHECK: unknown_ident_skip_ok
 
 import std;
 import hiss from "../..";
@@ -223,5 +224,11 @@ fn main() {
         "-- hiss: skipped f: unsupported overload the argument types do not pick: w",
         "overload the argument types do not pick",
         "overload_ambiguous_skip_ok",
+    );
+    check_skip(
+        "fn f(x: i64) -> i64 { let y = x + 1; return y + OTHER_MODULE_CONST; }",
+        "-- hiss: skipped f: unsupported unknown identifier OTHER_MODULE_CONST",
+        "unknown identifier OTHER_MODULE_CONST",
+        "unknown_ident_skip_ok",
     );
 }

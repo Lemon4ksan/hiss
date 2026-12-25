@@ -1283,6 +1283,14 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
         mark_skip(plan, "unresolved qualified symbol", sp);
         return false;
     }
+    // A name that no scope, namespace or file resolves (the HIR pass left
+    // ref_sym unset): a constant of a module that was not loaded, say, which
+    // the emitted Lean would not know either. Not in a monomorphized copy,
+    // whose names the HIR pass did not see.
+    if !plan.is_mono && sym < 0 && db.nodes[node_id].ref_sym < 0 && slice_find(txt, ".") < 0 {
+        mark_skip_callee(plan, "unknown identifier ", txt, sp);
+        return false;
+    }
     if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym {
         let decl_n = db.symbols[sym].decl_node;
         if decl_n >= 0 && decl_n < db.nodes.len && db.nodes[decl_n].kind == AstKind.LetDecl && db.nodes[decl_n].op_tok == TOK_VAR {
