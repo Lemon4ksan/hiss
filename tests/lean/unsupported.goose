@@ -29,6 +29,7 @@
 // CHECK: unres_qual_skip_ok
 // CHECK: buf_cap_skip_ok
 // CHECK: global_var_skip_ok
+// CHECK: overload_ambiguous_skip_ok
 
 import std;
 import hiss from "../..";
@@ -216,5 +217,11 @@ fn main() {
         "-- hiss: skipped f: unsupported assignment to immutable or loop binding",
         "assignment to immutable or loop binding",
         "global_var_skip_ok",
+    );
+    check_skip(
+        "fn w(x: u32) -> i64 { return 32; } fn w(x: u64) -> i64 { return 64; } fn f() -> i64 { return w(7); }",
+        "-- hiss: skipped f: unsupported overload the argument types do not pick: w",
+        "overload the argument types do not pick",
+        "overload_ambiguous_skip_ok",
     );
 }

@@ -90,6 +90,7 @@
 // CHECK: nested_slice_ok
 // CHECK: slice_ret_safe_ok
 // CHECK: mut_ref_call_widen_ok
+// CHECK: overload_types_ok
 
 import std;
 import hiss from "../..";
@@ -657,6 +658,12 @@ fn main() {
         "fn get4(c: i64&) -> u32 { c += 4; return 7; } fn wide(c: i64&) -> u64 { let x: u64 = get4(c); return x; }",
         "let x := (Hiss.cast _h",
         "mut_ref_call_widen_ok",
+        rel,
+    );
+    check_emit(
+        "struct Tea { k: u32 = 0, } struct Xtea { k: u32 = 0, } fn bl(k: const Tea&) -> i64 { return 8; } fn bl(k: const Xtea&) -> i64 { return 16; } fn both(a: const Tea&, b: const Xtea&) -> i64 { return bl(a) + bl(b); }",
+        "return (bl__Tea a) + (bl__Xtea b)",
+        "overload_types_ok",
         rel,
     );
 }

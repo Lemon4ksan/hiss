@@ -29,6 +29,7 @@ struct FnPlan {
     callee_start:     i32       = 0,
     callee_count:     i32       = 0,
     mangle_arity:     bool      = false,
+    mangle_types:     bool      = false,
     mono_name:        u8[..128] = [],
     is_mono:          bool      = false,
     is_recursive:     bool      = false,
@@ -548,6 +549,12 @@ fn plan_param_sig_matches_call(db: const CompilerDb&, fn_node: i32, call_node: i
         if has_p != has_a { return false; }
         let ptd = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
         let aty = db.nodes[a].ty_kind;
+        // Which struct or enum, where both sides know it: overloads on
+        // `const Tea&` and `const Xtea&` differ only there.
+        let asym = db.nodes[a].ty_sym;
+        if (aty == TyKind.Struct || is_enum_or_variant_ty(aty)) && ptd.kind == aty && asym >= 0 && ptd.sym_id >= 0 && asym != ptd.sym_id {
+            return false;
+        }
         if aty != TyKind.Unknown && aty != TyKind.IntLit && ptd.kind != aty {
             if !((is_int_ty(ptd.kind) && can_implicitly_widen(aty, ptd.kind)) || (is_float_ty(ptd.kind) && (is_int_ty(aty) || aty == TyKind.F32))) {
                 return false;
@@ -566,7 +573,7 @@ fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i
         let pidx = st.sym_to_plan[sym];
         if pidx >= 0 && pidx < st.plans.len {
             let p_node = st.plans[pidx].fn_node;
-            if count_fn_params(db, p_node) == count_call_args(db, node_id) {
+            if count_fn_params(db, p_node) == count_call_args(db, node_id) && !st.plans[pidx].mangle_types {
                 return pidx;
             }
         }
@@ -587,6 +594,11 @@ fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i
     };
     var ns_arity_match:  i32 = -1;
     var any_arity_match: i32 = -1;
+    // Same-arity overloads (mangle_types): the one signature the arguments
+    // match, or none when several do; never the first of the arity.
+    var ovl_match: i32 = -1;
+    var ovl_seen = false;
+    var ovl_ambiguous = false;
     for i in st.plans.len {
         let p_node = st.plans[i].fn_node;
         let pname = trim_ascii_ws(text_of(db, db.nodes[p_node].span));
@@ -594,12 +606,21 @@ fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i
         let pns = effective_fn_ns(db, p_node, st.plans[i].file_id);
         let same_ns = if has_ns { pns == want_ns } else { pns == want_ns || pns.len == 0 };
         if same_ns {
+            if st.plans[i].mangle_types {
+                ovl_seen = true;
+                if plan_param_sig_matches_call(db, p_node, node_id) {
+                    if ovl_match >= 0 { ovl_ambiguous = true; }
+                    ovl_match = i as i32;
+                }
+                continue;
+            }
             if plan_param_sig_matches_call(db, p_node, node_id) { return i as i32; }
             if ns_arity_match < 0 || pns == want_ns { ns_arity_match = i as i32; }
         } else if !has_ns && any_arity_match < 0 {
             any_arity_match = i as i32;
         }
     }
+    if ovl_seen { return if ovl_ambiguous { -1 } else { ovl_match }; }
     if ns_arity_match >= 0 { return ns_arity_match; }
     if has_ns { return -1; }
     if any_arity_match >= 0 { return any_arity_match; }
@@ -882,6 +903,10 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         }
     }
     let callee_idx = find_plan_by_node(db, st, node_id);
+    if callee_idx < 0 && calls_type_overload(db, st, node_id) {
+        mark_skip_callee(st.plans[plan_idx], "overload the argument types do not pick: ", name, sp);
+        return;
+    }
     let is_ext_builtin = callee_idx >= 0 && callee_idx < st.plans.len
         && (db.nodes[st.plans[callee_idx].fn_node].flags & FN_FLAG_EXTERN) != 0
         && check_scalar_builtin_call(db, node_id);
@@ -1491,6 +1516,44 @@ fn set_overload_mono_name(db: const CompilerDb&, plan: FnPlan&) {
     copy_bounded_str(plan.mono_name, buf[..]);
 }
 
+// Same-arity overloads that differ in their parameter types: named by
+// those types, and resolved by them at each call (find_plan_by_node).
+// Before the calls are checked, so that the checks resolve them as the
+// emitter does.
+fn mark_type_overloads(db: const CompilerDb&, st: AnalysisState&) {
+    for i in st.plans.len {
+        let n_i = st.plans[i].fn_node;
+        let ni = trim_ascii_ws(text_of(db, db.nodes[n_i].span));
+        let nsi = effective_fn_ns(db, n_i, st.plans[i].file_id);
+        let ai = count_fn_params(db, n_i);
+        for j in st.plans.len {
+            if i == j { continue; }
+            let n_j = st.plans[j].fn_node;
+            guard trim_ascii_ws(text_of(db, db.nodes[n_j].span)) == ni else { continue; }
+            guard effective_fn_ns(db, n_j, st.plans[j].file_id) == nsi else { continue; }
+            guard count_fn_params(db, n_j) == ai && !fn_param_types_equal(db, n_i, n_j) else { continue; }
+            set_overload_mono_name(db, st.plans[i]);
+            st.plans[i].mangle_types = true;
+            break;
+        }
+    }
+}
+
+// Whether the call names same-arity overloads (mangle_types) of its arity:
+// find_plan_by_node found none it matches, or several.
+fn calls_type_overload(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    let bare = strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+    let argc = count_call_args(db, node_id);
+    for i in st.plans.len {
+        if !st.plans[i].mangle_types { continue; }
+        let p_node = st.plans[i].fn_node;
+        if trim_ascii_ws(text_of(db, db.nodes[p_node].span)) == bare && count_fn_params(db, p_node) == argc {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn mark_overloads(db: const CompilerDb&, st: AnalysisState&) {
     for i in st.plans.len {
         if !st.plans[i].selected { continue; }
@@ -1509,6 +1572,7 @@ fn mark_overloads(db: const CompilerDb&, st: AnalysisState&) {
                         mark_skip(st.plans[i], "overload", db.nodes[n_i].span);
                     } else {
                         set_overload_mono_name(db, st.plans[i]);
+                        st.plans[i].mangle_types = true;
                     }
                 } else {
                     st.plans[i].mangle_arity = true;
@@ -1754,6 +1818,7 @@ fn analyze_functions_mono(
     for i in st.plans.len {
         if st.plans[i].selected { check_fn_header(db, st.plans[i]); }
     }
+    mark_type_overloads(db, st);
     close_callee_closure(db, st, has_filter, mono_templates, mono_nodes);
     mark_overloads(db, st);
     var cyc_stack: i32[>..<] = [];

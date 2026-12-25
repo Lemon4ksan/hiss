@@ -1986,7 +1986,7 @@ fn write_fn_def(
         || (db.nodes[plan.fn_node].flags & FN_FLAG_RECURSIVE) != 0;
     out.append(if is_rec { "partial def " } else { "def " });
     let ns_col = fn_has_emitted_ns_collision(db, st, plan.fn_sym);
-    write_mangled_fn_ident(db, plan.fn_node, plan.fn_sym, plan.mangle_arity, false, ns_col, out);
+    write_mangled_fn_ident(db, plan.fn_node, plan.fn_sym, plan.mangle_arity, plan.mangle_types, ns_col, out);
     var child = db.nodes[plan.fn_node].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
