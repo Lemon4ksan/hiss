@@ -18,6 +18,14 @@
 // CHECK: vols 4008
 // CHECK: low_mask 7
 // CHECK: big_at 255 256 259
+// CHECK: self_assign_ref 99 99
+// CHECK: underscore_ovl 1323
+// CHECK: cast_block_mask 7
+// CHECK: cast_if_mask 7 1
+// CHECK: cast_tilde_shift 247
+// CHECK: cast_neg_bin 253
+// CHECK: big_end_at 255 256 259
+// CHECK: kw_struct_val 47
 
 // Phase 0 scalar fixture translated to lean/HissTests/Gen/Basic.lean.
 import std;
@@ -138,6 +146,83 @@ fn big_at(i: i64) -> u32 {
     return BIG_TBL[i];
 }
 
+// Self-assigning a mut-ref variable from the call's return value must keep
+// the return value rather than overwriting it with the ref writeback.
+fn get4_i64(c: i64&) -> i64 {
+    c += 4;
+    return 99;
+}
+
+fn self_assign_ref(c: i64&) -> i64 {
+    c = get4_i64(c);
+    return c;
+}
+
+// Struct names differing only in `_` must not collide after overload mangling.
+struct Foo_A { x: i64 = 0, }
+struct FooA { x: i64 = 0, }
+
+fn tag(a: const Foo_A&) -> i64 {
+    return a.x + 10;
+}
+
+fn tag(a: const FooA&) -> i64 {
+    return a.x + 20;
+}
+
+fn underscore_ovl(n: i64) -> i64 {
+    let a = Foo_A { x: n };
+    let b = FooA { x: n };
+    return tag(a) * 100 + tag(b);
+}
+
+// Casts of untyped literal expressions through blocks, conditionals, and unary ops.
+fn cast_block_mask(k: i64) -> u8 {
+    return ({ 255 % (1 << k) }) as! u8;
+}
+
+fn cast_if_mask(k: i64) -> u8 {
+    return (if k > 2 { 255 % (1 << k) } else { 1 }) as! u8;
+}
+
+fn cast_tilde_shift(k: i64) -> u8 {
+    return (~(1 << k)) as! u8;
+}
+
+fn cast_neg_bin() -> u8 {
+    return (-(1 + 2)) as! u8;
+}
+
+// Chunked array constant whose name is a Lean keyword.
+let end: u32[260] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+    25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+    71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
+    94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+    113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130,
+    131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
+    149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166,
+    167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184,
+    185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202,
+    203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220,
+    221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
+    239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256,
+    257, 258, 259,
+];
+
+fn big_end_at(i: i64) -> u32 {
+    return end[i];
+}
+
+// Struct whose name is a Lean keyword.
+struct section { v: i64 = 0, }
+
+fn kw_struct_val(n: i64) -> i64 {
+    let s = section { v: n };
+    return s.v + 5;
+}
+
 fn main() {
     print("emod ", emod(-7, 3));
     print("tdiv ", tdiv(-7, 3));
@@ -156,4 +241,13 @@ fn main() {
     print("vols ", vols(2));
     print("low_mask ", low_mask(3));
     print("big_at ", big_at(255), " ", big_at(256), " ", big_at(259));
+    var s: i64 = 0;
+    print("self_assign_ref ", self_assign_ref(s), " ", s);
+    print("underscore_ovl ", underscore_ovl(3));
+    print("cast_block_mask ", cast_block_mask(3));
+    print("cast_if_mask ", cast_if_mask(3), " ", cast_if_mask(1));
+    print("cast_tilde_shift ", cast_tilde_shift(3));
+    print("cast_neg_bin ", cast_neg_bin());
+    print("big_end_at ", big_end_at(255), " ", big_end_at(256), " ", big_end_at(259));
+    print("kw_struct_val ", kw_struct_val(42));
 }

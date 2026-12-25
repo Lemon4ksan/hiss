@@ -31,6 +31,9 @@
 // CHECK: global_var_skip_ok
 // CHECK: overload_ambiguous_skip_ok
 // CHECK: unknown_ident_skip_ok
+// CHECK: mut_ref_widen_float_skip_ok
+// CHECK: overload_widening_ambiguous_skip_ok
+// CHECK: overload_missing_arg_match_skip_ok
 
 import std;
 import hiss from "../..";
@@ -230,5 +233,23 @@ fn main() {
         "-- hiss: skipped f: unsupported unknown identifier OTHER_MODULE_CONST",
         "unknown identifier OTHER_MODULE_CONST",
         "unknown_ident_skip_ok",
+    );
+    check_skip(
+        "fn geti(c: i64&) -> i32 { c += 1; return 7; } fn use_f(c: i64&) -> f64 { let x: f64 = geti(c); return x; }",
+        "-- hiss: skipped use_f: unsupported float widening on mut-ref call",
+        "float widening on mut-ref call",
+        "mut_ref_widen_float_skip_ok",
+    );
+    check_skip(
+        "fn w(x: u32) -> i64 { return 32; } fn w(x: i32) -> i64 { return 64; } fn f(a: u8) -> i64 { return w(a); }",
+        "-- hiss: skipped f: unsupported overload the argument types do not pick: w",
+        "overload the argument types do not pick",
+        "overload_widening_ambiguous_skip_ok",
+    );
+    check_skip(
+        "struct A { v: i64 = 0, } struct B { v: i64 = 0, } struct C { v: i64 = 0, } fn h(x: const A&) -> i64 { return x.v; } fn h(x: const B&) -> i64 { return x.v; } fn f(c: const C&) -> i64 { return h(c); }",
+        "-- hiss: skipped f: unsupported overload the argument types do not pick: h",
+        "overload the argument types do not pick",
+        "overload_missing_arg_match_skip_ok",
     );
 }

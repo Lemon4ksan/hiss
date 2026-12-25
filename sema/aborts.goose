@@ -539,31 +539,68 @@ fn find_plan_by_name(db: const CompilerDb&, st: const AnalysisState&, name: cons
     return if has_ns { -1 } else { first_leaf };
 }
 
-fn plan_param_sig_matches_call(db: const CompilerDb&, fn_node: i32, call_node: i32) -> bool {
+// Scores how well a call's arguments match a function plan's parameter types:
+// 0 = incompatible, 1 = compatible via widening/decay/literal, 2 = exact.
+fn plan_param_sig_score(db: const CompilerDb&, fn_node: i32, call_node: i32) -> i32 {
     var p = db.nodes[fn_node].first;
     var a = db.nodes[call_node].first;
+    var score: i32 = 2;
     for step in db.nodes.len {
         let has_p = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl;
         let has_a = a >= 0 && a < db.nodes.len;
-        if !has_p && !has_a { return true; }
-        if has_p != has_a { return false; }
+        if !has_p && !has_a { return score; }
+        if has_p != has_a { return 0; }
         let ptd = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
         let aty = db.nodes[a].ty_kind;
         // Which struct or enum, where both sides know it: overloads on
         // `const Tea&` and `const Xtea&` differ only there.
         let asym = db.nodes[a].ty_sym;
         if (aty == TyKind.Struct || is_enum_or_variant_ty(aty)) && ptd.kind == aty && asym >= 0 && ptd.sym_id >= 0 && asym != ptd.sym_id {
-            return false;
+            return 0;
         }
-        if aty != TyKind.Unknown && aty != TyKind.IntLit && ptd.kind != aty {
-            if !((is_int_ty(ptd.kind) && can_implicitly_widen(aty, ptd.kind)) || (is_float_ty(ptd.kind) && (is_int_ty(aty) || aty == TyKind.F32))) {
-                return false;
+        let aak = db.nodes[a].array_kind;
+        if aak != ArrayKind.None && ptd.array_kind != ArrayKind.None {
+            if ptd.array_kind != aak {
+                if ptd.array_kind == ArrayKind.Slice { score = 1; }
+                else { return 0; }
+            } else if ptd.array_kind == ArrayKind.Fixed && ptd.static_len >= 0 && db.nodes[a].arr_len >= 0 && ptd.static_len != db.nodes[a].arr_len {
+                return 0;
+            }
+        }
+        if db.nodes[a].kind == AstKind.IntLit || aty == TyKind.Unknown || aty == TyKind.IntLit {
+            score = 1;
+        } else if ptd.kind != aty {
+            if (is_int_ty(ptd.kind) && can_implicitly_widen(aty, ptd.kind)) || (is_float_ty(ptd.kind) && (is_int_ty(aty) || aty == TyKind.F32)) {
+                score = 1;
+            } else {
+                return 0;
             }
         }
         p = db.nodes[p].next;
         a = db.nodes[a].next;
     }
-    return true;
+    return score;
+}
+
+fn plan_param_sig_matches_call(db: const CompilerDb&, fn_node: i32, call_node: i32) -> bool {
+    return plan_param_sig_score(db, fn_node, call_node) > 0;
+}
+
+fn record_ovl_candidate(
+    score:     i32,
+    idx:       i32,
+    exact_m:   i32&,
+    exact_amb: bool&,
+    widen_m:   i32&,
+    widen_amb: bool&,
+) {
+    if score == 2 {
+        if exact_m >= 0 { exact_amb = true; }
+        exact_m = idx;
+    } else if score == 1 {
+        if widen_m >= 0 { widen_amb = true; }
+        widen_m = idx;
+    }
 }
 
 fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> i32 {
@@ -594,11 +631,18 @@ fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i
     };
     var ns_arity_match:  i32 = -1;
     var any_arity_match: i32 = -1;
-    // Same-arity overloads (mangle_types): the one signature the arguments
-    // match, or none when several do; never the first of the arity.
-    var ovl_match: i32 = -1;
-    var ovl_seen = false;
-    var ovl_ambiguous = false;
+    // Same-arity overloads (mangle_types): exact match beats widening/decay;
+    // if tied or unmatched, return -1 rather than picking arbitrarily.
+    var ovl_seen:      bool = false;
+    var exact_match:   i32  = -1;
+    var exact_amb:     bool = false;
+    var widen_match:   i32  = -1;
+    var widen_amb:     bool = false;
+    var any_ovl_seen:  bool = false;
+    var any_exact_m:   i32  = -1;
+    var any_exact_amb: bool = false;
+    var any_widen_m:   i32  = -1;
+    var any_widen_amb: bool = false;
     for i in st.plans.len {
         let p_node = st.plans[i].fn_node;
         let pname = trim_ascii_ws(text_of(db, db.nodes[p_node].span));
@@ -608,21 +652,30 @@ fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i
         if same_ns {
             if st.plans[i].mangle_types {
                 ovl_seen = true;
-                if plan_param_sig_matches_call(db, p_node, node_id) {
-                    if ovl_match >= 0 { ovl_ambiguous = true; }
-                    ovl_match = i as i32;
-                }
+                record_ovl_candidate(plan_param_sig_score(db, p_node, node_id), i as i32, exact_match, exact_amb, widen_match, widen_amb);
                 continue;
             }
             if plan_param_sig_matches_call(db, p_node, node_id) { return i as i32; }
             if ns_arity_match < 0 || pns == want_ns { ns_arity_match = i as i32; }
-        } else if !has_ns && any_arity_match < 0 {
-            any_arity_match = i as i32;
+        } else if !has_ns {
+            if st.plans[i].mangle_types {
+                any_ovl_seen = true;
+                record_ovl_candidate(plan_param_sig_score(db, p_node, node_id), i as i32, any_exact_m, any_exact_amb, any_widen_m, any_widen_amb);
+            } else if any_arity_match < 0 {
+                any_arity_match = i as i32;
+            }
         }
     }
-    if ovl_seen { return if ovl_ambiguous { -1 } else { ovl_match }; }
+    if ovl_seen {
+        if exact_match >= 0 { return if exact_amb { -1 } else { exact_match }; }
+        return if widen_amb { -1 } else { widen_match };
+    }
     if ns_arity_match >= 0 { return ns_arity_match; }
     if has_ns { return -1; }
+    if any_ovl_seen {
+        if any_exact_m >= 0 { return if any_exact_amb { -1 } else { any_exact_m }; }
+        return if any_widen_amb { -1 } else { any_widen_m };
+    }
     if any_arity_match >= 0 { return any_arity_match; }
     return find_plan_by_name(db, st, name);
 }
@@ -1457,7 +1510,7 @@ fn fn_param_types_equal(db: const CompilerDb&, fn_a: i32, fn_b: i32) -> bool {
         if ha != hb { return false; }
         let ta = parse_type_desc(db, text_of(db, db.nodes[pa].aux_span), db.nodes[pa].aux_span.file_id);
         let tb = parse_type_desc(db, text_of(db, db.nodes[pb].aux_span), db.nodes[pb].aux_span.file_id);
-        if ta.kind != tb.kind || ta.sym_id != tb.sym_id || ta.elem_kind != tb.elem_kind || ta.array_kind != tb.array_kind {
+        if ta.kind != tb.kind || ta.sym_id != tb.sym_id || ta.elem_kind != tb.elem_kind || ta.array_kind != tb.array_kind || ta.static_len != tb.static_len {
             return false;
         }
         pa = db.nodes[pa].next;
@@ -1547,17 +1600,33 @@ fn mark_type_overloads(db: const CompilerDb&, st: AnalysisState&) {
     }
 }
 
-// Whether the call names same-arity overloads (mangle_types) of its arity:
-// find_plan_by_node found none it matches, or several.
+// Whether the call names same-arity overloads (mangle_types) of its arity
+// in its namespace (or any namespace if unqualified): find_plan_by_node found
+// none it matches, or several.
 fn calls_type_overload(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
-    let bare = strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+    let raw_name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    let fid = db.nodes[node_id].span.file_id;
+    var resolved: u8[>..] = [];
+    let name = if resolve_ns_alias_dyn(db, fid, raw_name, resolved) { resolved[..] } else { raw_name };
+    let has_ns = slice_find(name, "::") >= 0;
+    let bare = strip_ns_prefix(name);
+    let want_ns = if has_ns {
+        trim_ascii_ws(name[..slice_find(name, "::")])
+    } else if fid >= 0 && fid < db.files.len {
+        trim_ascii_ws(text_of(db, db.files[fid].ns_span))
+    } else {
+        ""
+    };
     let argc = count_call_args(db, node_id);
     for i in st.plans.len {
         if !st.plans[i].mangle_types { continue; }
         let p_node = st.plans[i].fn_node;
-        if trim_ascii_ws(text_of(db, db.nodes[p_node].span)) == bare && count_fn_params(db, p_node) == argc {
-            return true;
+        guard trim_ascii_ws(text_of(db, db.nodes[p_node].span)) == bare && count_fn_params(db, p_node) == argc else {
+            continue;
         }
+        let pns = effective_fn_ns(db, p_node, st.plans[i].file_id);
+        let same_ns = if has_ns { pns == want_ns } else { pns == want_ns || pns.len == 0 };
+        if same_ns || !has_ns { return true; }
     }
     return false;
 }

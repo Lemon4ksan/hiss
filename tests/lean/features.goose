@@ -93,6 +93,22 @@
 // CHECK: overload_types_ok
 // CHECK: cast_literal_operand_ok
 // CHECK: big_array_chunks_ok
+// CHECK: mangle_underscore_distinct_ok
+// CHECK: mangle_array_tags_ok
+// CHECK: mangle_fixed_len_ok
+// CHECK: mut_ref_self_assign_ok
+// CHECK: mut_ref_var_widen_ok
+// CHECK: mut_ref_discard_widen_ok
+// CHECK: cast_block_expr_lit_ok
+// CHECK: cast_if_lit_ok
+// CHECK: cast_tilde_shift_lit_ok
+// CHECK: cast_neg_bin_lit_ok
+// CHECK: cast_debug_lit_ok
+// CHECK: chunk_kw_name_ok
+// CHECK: chunk_512_exact_ok
+// CHECK: chunk_513_ok
+// CHECK: kw_struct_type_ok
+// CHECK: kw_enum_type_ok
 
 import std;
 import hiss from "../..";
@@ -681,4 +697,103 @@ fn main() {
     }
     big.append("]; fn at(i: i64) -> u32 { return TBL[i]; }");
     check_emit(big[..], "def TBL : Array UInt32 := (#[TBL_c0, TBL_c1] : Array (Array UInt32)).flatten", "big_array_chunks_ok", rel);
+    check_emit(
+        "struct Foo_A { x: i64 = 0, } struct FooA { x: i64 = 0, } fn f(a: const Foo_A&) -> i64 { return a.x; } fn f(a: const FooA&) -> i64 { return a.x + 1; } fn go(a: const Foo_A&, b: const FooA&) -> i64 { return f(a) + f(b); }",
+        "return (f__Foo_A a) + (f__FooA b)",
+        "mangle_underscore_distinct_ok",
+        rel,
+    );
+    check_emit(
+        "fn g(x: const u8[:]) -> i64 { return x.len; } fn g(x: u8[16]) -> i64 { return x.len + 1; } fn both(a: const u8[:], b: u8[16]) -> i64 { return g(a) + g(b); }",
+        "return (g__u8_sl a) + (g__u8_a16 b)",
+        "mangle_array_tags_ok",
+        rel,
+    );
+    check_emit(
+        "fn h(x: u8[16]) -> i64 { return 16; } fn h(x: u8[32]) -> i64 { return 32; } fn both(a: u8[16], b: u8[32]) -> i64 { return h(a) + h(b); }",
+        "return (h__u8_a16 a) + (h__u8_a32 b)",
+        "mangle_fixed_len_ok",
+        rel,
+    );
+    check_emit(
+        "fn get4(c: i64&) -> i64 { c += 4; return 99; } fn go(c: i64&) -> i64 { c = get4(c); return c; }",
+        "c := _h0\n  c := _h1",
+        "mut_ref_self_assign_ok",
+        rel,
+    );
+    check_emit(
+        "fn get4(c: i64&) -> u32 { c += 4; return 7; } fn go(c: i64&) -> u64 { var y: u64 = get4(c); y = get4(c); return y; }",
+        "let mut y := (Hiss.cast _h",
+        "mut_ref_var_widen_ok",
+        rel,
+    );
+    check_emit(
+        "fn get4(c: i64&) -> u32 { c += 4; return 7; } fn go(c: i64&) -> i64 { let _: u64 = get4(c); return c; }",
+        "c := _h0\n  return (c, c)",
+        "mut_ref_discard_widen_ok",
+        rel,
+    );
+    check_emit(
+        "fn m(k: i64) -> u8 { return ({ 255 % (1 << k) }) as! u8; }",
+        "(Hiss.cast ((← Hiss.emod 255 (Hiss.shl 1 k)) : Int64) : UInt8)",
+        "cast_block_expr_lit_ok",
+        rel,
+    );
+    check_emit(
+        "fn m(c: bool, k: i64) -> u8 { return (if c { 255 % (1 << k) } else { 1 }) as! u8; }",
+        "return (Hiss.cast (_h0 : Int64) : UInt8)",
+        "cast_if_lit_ok",
+        rel,
+    );
+    check_emit(
+        "fn m(k: i64) -> u8 { return (~(1 << k)) as! u8; }",
+        "(Hiss.cast ((~~~(Hiss.shl 1 k)) : Int64) : UInt8)",
+        "cast_tilde_shift_lit_ok",
+        rel,
+    );
+    check_emit(
+        "fn m() -> u8 { return (-(1 + 2)) as! u8; }",
+        "(Hiss.cast ((-(1 + 2)) : Int64) : UInt8)",
+        "cast_neg_bin_lit_ok",
+        rel,
+    );
+    check_emit(
+        "fn m(k: i64) -> u8 { return (255 % (1 << k)) as u8; }",
+        "(Hiss.castChecked ((← Hiss.emod 255 (Hiss.shl 1 k)) : Int64) : Res UInt8)",
+        "cast_debug_lit_ok",
+        dbg,
+    );
+    var big_kw: u8[>..] = [];
+    big_kw.append("let end: u32[260] = [");
+    for i in 260 {
+        big_kw.append("3, ");
+    }
+    big_kw.append("]; fn at(i: i64) -> u32 { return end[i]; }");
+    check_emit(big_kw[..], "def «end» : Array UInt32 := (#[end_c0, end_c1] : Array (Array UInt32)).flatten", "chunk_kw_name_ok", rel);
+    var big_512: u8[>..] = [];
+    big_512.append("let T512: u32[512] = [");
+    for i in 512 {
+        big_512.append("5, ");
+    }
+    big_512.append("]; fn at(i: i64) -> u32 { return T512[i]; }");
+    check_emit(big_512[..], "def T512 : Array UInt32 := (#[T512_c0, T512_c1] : Array (Array UInt32)).flatten", "chunk_512_exact_ok", rel);
+    var big_513: u8[>..] = [];
+    big_513.append("let T513: u32[513] = [");
+    for i in 513 {
+        big_513.append("6, ");
+    }
+    big_513.append("]; fn at(i: i64) -> u32 { return T513[i]; }");
+    check_emit(big_513[..], "def T513 : Array UInt32 := (#[T513_c0, T513_c1, T513_c2] : Array (Array UInt32)).flatten", "chunk_513_ok", rel);
+    check_emit(
+        "struct section { v: i64 = 0, } fn f(x: section) -> section { return section { v: x.v + 1 }; }",
+        "def f (x : «section») : «section»",
+        "kw_struct_type_ok",
+        rel,
+    );
+    check_emit(
+        "enum open { A, B } fn f(x: open) -> bool { return x == open.A; }",
+        "def f (x : «open») : Bool",
+        "kw_enum_type_ok",
+        rel,
+    );
 }

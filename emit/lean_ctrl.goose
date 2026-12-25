@@ -352,17 +352,86 @@ fn write_expr_atom(db: const CompilerDb&, node_id: i32, out: u8[>..]&) {
     write_lean_ident(out, text_of(db, sp));
 }
 
+recursive fn write_lean_type_sym(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    file_id: i32,
+    raw:     const u8[:],
+    out:     u8[>..]&,
+) {
+    let t, is_opt = strip_ty_quals(raw);
+    if is_opt {
+        out.append("Option ");
+        if lean_type_needs_parens(t) {
+            out.append("(");
+            write_lean_type_sym(db, st, file_id, t, out);
+            out.append(")");
+        } else {
+            write_lean_type_sym(db, st, file_id, t, out);
+        }
+        return;
+    }
+    if t == "u8[:]" || t == "u8[>..]" || t == "u8[>..<]" || is_bounded_byte_vec_ty(t) {
+        out.append("Array UInt8");
+        return;
+    }
+    if slice_ends_with(t, "]") {
+        let lb = find_outer_bracket(t);
+        if lb > 0 && inc_i64(lb) < t.len {
+            let elem = trim_ascii_ws(t[..lb]);
+            let dim = trim_ascii_ws(t[inc_i64(lb)..dec_i64(t.len)]);
+            if classify_array_suffix(dim) != ArrayKind.None {
+                out.append("Array ");
+                if lean_type_needs_parens(elem) {
+                    out.append("(");
+                    write_lean_type_sym(db, st, file_id, elem, out);
+                    out.append(")");
+                } else {
+                    write_lean_type_sym(db, st, file_id, elem, out);
+                }
+                return;
+            }
+        }
+    }
+    let pk = ty_kind_from_prim_name_v2(t);
+    if pk != TyKind.Unknown {
+        out.append(lean_ty_kind_name(pk));
+        return;
+    }
+    let td = parse_type_desc(db, t, file_id);
+    if (td.kind == TyKind.Struct || td.kind == TyKind.Enum) && td.sym_id >= 0 && td.sym_id < db.symbols.len {
+        write_lean_sym_ident(db, td.sym_id, sym_has_emitted_ns_collision(db, st, td.sym_id), out);
+        return;
+    }
+    write_lean_raw_ident(out, strip_ns_prefix(t));
+}
+
+fn write_struct_lit_type(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, out: u8[>..]&) {
+    let sp = db.nodes[node_id].span;
+    let sname = trim_ascii_ws(text_of(db, sp));
+    let tsym = db.nodes[node_id].ty_sym;
+    if tsym >= 0 && tsym < db.symbols.len && db.symbols[tsym].kind == SymKind.StructSym {
+        write_lean_sym_ident(db, tsym, sym_has_emitted_ns_collision(db, st, tsym), out);
+        return;
+    }
+    let sid = find_symbol_in_file(db, sp.file_id, sname);
+    if sid >= 0 && sid < db.symbols.len && db.symbols[sid].kind == SymKind.StructSym {
+        write_lean_sym_ident(db, sid, sym_has_emitted_ns_collision(db, st, sid), out);
+        return;
+    }
+    write_lean_ident(out, sname);
+}
+
 fn write_struct_lit_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
     node_id: i32,
     out:     u8[>..]&,
 ) {
-    let sname = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let first_f = db.nodes[node_id].first;
     if first_f < 0 {
         out.append("({ } : ");
-        write_lean_ident(out, sname);
+        write_struct_lit_type(db, st, node_id, out);
         out.append(")");
         return;
     }
@@ -381,7 +450,7 @@ fn write_struct_lit_inline(
         cur = db.nodes[cur].next;
     }
     out.append(" } : ");
-    write_lean_ident(out, sname);
+    write_struct_lit_type(db, st, node_id, out);
     out.append(")");
 }
 
@@ -492,6 +561,10 @@ recursive fn int_expr_types_itself(db: const CompilerDb&, node_id: i32) -> bool 
         let then_n = if a >= 0 { db.nodes[a].next } else { -1 };
         let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
         return int_expr_types_itself(db, then_n) || int_expr_types_itself(db, else_n);
+    }
+    if k == AstKind.BlockExpr {
+        let inner = unwrap_single_block_expr(db, a);
+        return int_expr_types_itself(db, inner);
     }
     return true;
 }
@@ -1035,6 +1108,19 @@ recursive fn write_inline_raw(
     if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
         write_call_inline(db, st, node_id, out, paren);
         return;
+    }
+    if k == AstKind.Ident {
+        let rsym = db.nodes[node_id].ref_sym;
+        if rsym >= 0 && rsym < db.symbols.len && db.symbols[rsym].kind == SymKind.ConstSym && !db.symbols[rsym].is_var {
+            write_lean_sym_ident(db, rsym, sym_has_emitted_ns_collision(db, st, rsym), out);
+            return;
+        }
+        let sp = db.nodes[node_id].span;
+        let sid = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
+        if sid >= 0 && sid < db.symbols.len && db.symbols[sid].kind == SymKind.ConstSym && !db.symbols[sid].is_var {
+            write_lean_sym_ident(db, sid, sym_has_emitted_ns_collision(db, st, sid), out);
+            return;
+        }
     }
     write_expr_atom(db, node_id, out);
 }
