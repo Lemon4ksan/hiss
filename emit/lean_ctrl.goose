@@ -27,6 +27,7 @@ struct EmitCtx {
     buf_overflow:     bool      = false,
     has_err:          bool      = false,
     err_msg:          u8[..128] = [],
+    fn_node:          i32       = -1,
 }
 
 fn ec_set_err(ec: EmitCtx&, msg: const u8[:]) {

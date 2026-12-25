@@ -26,6 +26,7 @@
 // CHECK: cast_neg_bin 253
 // CHECK: big_end_at 255 256 259
 // CHECK: kw_struct_val 47
+// CHECK: fill4 4
 
 // Phase 0 scalar fixture translated to lean/HissTests/Gen/Basic.lean.
 import std;
@@ -223,6 +224,15 @@ fn kw_struct_val(n: i64) -> i64 {
     return s.v + 5;
 }
 
+// A bounded buffer grown past its capacity aborts.
+fn fill4(n: i64) -> i64 {
+    var d: u8[..4] = [];
+    for i in n {
+        d.push(1);
+    }
+    return d.len;
+}
+
 fn main() {
     print("emod ", emod(-7, 3));
     print("tdiv ", tdiv(-7, 3));
@@ -250,4 +260,5 @@ fn main() {
     print("cast_neg_bin ", cast_neg_bin());
     print("big_end_at ", big_end_at(255), " ", big_end_at(256), " ", big_end_at(259));
     print("kw_struct_val ", kw_struct_val(42));
+    print("fill4 ", fill4(4));
 }

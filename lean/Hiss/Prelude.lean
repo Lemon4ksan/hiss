@@ -930,6 +930,21 @@ def resizeFill {α : Type} (a : Array α) (n : Int64) (v : α) : Res (Array α) 
   else
     .error .outOfBounds
 
+/-- `a.push(v)` on a bounded `T[..cap]` held as an `Array` (`docs/goose_spec.md` §3.3).
+Returns `.error .outOfBounds` past the capacity, as Goose aborts. -/
+def pushBounded {α : Type} (a : Array α) (v : α) (cap : Nat) : Res (Array α) :=
+  if a.size < cap then .ok (a.push v) else .error .outOfBounds
+
+/-- `a.append(xs)` on a bounded `T[..cap]` held as an `Array` (`docs/goose_spec.md` §3.3).
+Returns `.error .outOfBounds` past the capacity, as Goose aborts. -/
+def appendBounded {α : Type} (a : Array α) (xs : Array α) (cap : Nat) : Res (Array α) :=
+  if a.size + xs.size ≤ cap then .ok (a ++ xs) else .error .outOfBounds
+
+/-- `a.resize(n, v)` on a bounded `T[..cap]` held as an `Array` (`docs/goose_spec.md` §3.3):
+`resizeFill`, and `.error .outOfBounds` past the capacity. -/
+def resizeFillBounded {α : Type} (a : Array α) (n : Int64) (v : α) (cap : Nat) : Res (Array α) :=
+  if n.toInt ≤ cap then resizeFill a n v else .error .outOfBounds
+
 /-- Remove the last `n` elements (`a.pop_n(n)`, `docs/goose_spec.md` §3.3).
 Returns `.error .outOfBounds` if `n < 0` or `n > a.size`. -/
 def popN {α : Type} (a : Array α) (n : Int64) : Res (Array α) :=
