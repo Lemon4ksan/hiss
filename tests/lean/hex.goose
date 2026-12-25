@@ -5,6 +5,7 @@
 // RUN: %t.exe
 // CHECK: hex_full_ok
 // CHECK: hex_demo_skip_ok
+// CHECK: hex_demo_io_ok
 
 import std;
 import hiss from "../..";
@@ -160,5 +161,34 @@ fn main() {
         print("hex_demo_skip_ok mismatch\n", ddiags[..], "\n", dout[..]);
         exit(1);
     }
+    if has_sub(dout[..], "def main : IO Unit := HexDemo.main") {
+        print("hex_demo_skip_ok emitted top-level IO main without --io\n", dout[..]);
+        exit(1);
+    }
     print("hex_demo_skip_ok");
+
+    var io_opts = hiss::default_emit_options();
+    io_opts.allow_io = true;
+    var io_out:   u8[>..] = [];
+    var io_diags: u8[>..] = [];
+    let io_clean = hiss::lean_of_source_opts("hex_demo.goose", demo_src, io_opts, io_out, io_diags);
+    if !io_clean {
+        print("hex_demo_io_ok skipped unexpectedly\n", io_diags[..], "\n", io_out[..]);
+        exit(1);
+    }
+    require_sub(io_out[..], "def main : IO Unit := do", "hex_demo_io_ok");
+    require_sub(io_out[..], "end HexDemo\n\ndef main : IO Unit := HexDemo.main\n", "hex_demo_io_ok");
+    let pure_main_src = """
+fn main() {
+    let _ = 1;
+}
+""";
+    var pm_out:   u8[>..] = [];
+    var pm_diags: u8[>..] = [];
+    let pm_clean = hiss::lean_of_source_opts("pure_demo.goose", pure_main_src, io_opts, pm_out, pm_diags);
+    if !pm_clean || has_sub(pm_out[..], "def main : IO Unit :=") {
+        print("hex_demo_io_ok emitted IO main for pure Unit main\n", pm_diags[..], "\n", pm_out[..]);
+        exit(1);
+    }
+    print("hex_demo_io_ok");
 }
