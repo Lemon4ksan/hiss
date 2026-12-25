@@ -431,19 +431,69 @@ fn write_cast_inline(
         out.append(")");
         return;
     }
+    // The operand's own type where Lean cannot infer it (`255 % (1 << k)`
+    // as! u8: Hiss.cast, emod and shl are polymorphic, so the literals'
+    // type would be open).
+    // An untyped literal expression is an i64 in Goose.
+    let src_ty = if db.nodes[lhs].ty_kind == TyKind.IntLit { TyKind.I64 } else { db.nodes[lhs].ty_kind };
+    let ascribe = is_int_ty(src_ty) && !int_expr_types_itself(db, lhs);
     if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
         out.append("(← (Hiss.castChecked ");
-        write_inline_expr(db, st, lhs, out, true);
+        write_cast_operand_inline(db, st, lhs, ascribe, src_ty, out);
         out.append(" : Res ");
         out.append(target_name);
         out.append("))");
         return;
     }
     out.append("(Hiss.cast ");
-    write_inline_expr(db, st, lhs, out, true);
+    write_cast_operand_inline(db, st, lhs, ascribe, src_ty, out);
     out.append(" : ");
     out.append(target_name);
     out.append(")");
+}
+
+fn write_cast_operand_inline(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    lhs:     i32,
+    ascribe: bool,
+    src_ty:  TyKind,
+    out:     u8[>..]&,
+) {
+    if !ascribe {
+        write_inline_expr(db, st, lhs, out, true);
+        return;
+    }
+    out.append("(");
+    write_inline_expr(db, st, lhs, out, true);
+    out.append(" : ");
+    out.append(lean_ty_kind_name(src_ty));
+    out.append(")");
+}
+
+// Whether Lean infers an integer expression's type from the expression
+// itself: a leaf with a type of its own decides it. A literal does not; of
+// a shift only the left operand counts, Hiss.shl's result having its type;
+// an operand the sema casts (coerce_ty) is typed by the cast.
+recursive fn int_expr_types_itself(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return true; }
+    if is_int_ty(db.nodes[node_id].coerce_ty) { return true; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.IntLit || k == AstKind.CharLit { return false; }
+    let a = db.nodes[node_id].first;
+    if k == AstKind.UnaryExpr { return int_expr_types_itself(db, a); }
+    if k == AstKind.BinaryExpr {
+        let b = if a >= 0 { db.nodes[a].next } else { -1 };
+        let op = db.nodes[node_id].op_tok;
+        if op == TOK_SHL || op == TOK_SHR { return int_expr_types_itself(db, a); }
+        return int_expr_types_itself(db, a) || int_expr_types_itself(db, b);
+    }
+    if k == AstKind.IfExpr {
+        let then_n = if a >= 0 { db.nodes[a].next } else { -1 };
+        let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
+        return int_expr_types_itself(db, then_n) || int_expr_types_itself(db, else_n);
+    }
+    return true;
 }
 
 fn write_bin_inline(
@@ -1634,6 +1684,13 @@ recursive fn lower_cast_expr(
     let tname = lean_scalar_type(text_of(db, db.nodes[node_id].aux_span));
     var lv: u8[..4096] = [];
     lower_expr_buf(db, st, ec, lhs, depth, out, lv);
+    // An untyped literal expression is an i64 in Goose.
+    let src_ty = if db.nodes[lhs].ty_kind == TyKind.IntLit { TyKind.I64 } else { db.nodes[lhs].ty_kind };
+    let ascribe = is_int_ty(src_ty) && !int_expr_types_itself(db, lhs);
+    if ascribe {
+        bapp(ec, lv, " : ");
+        bapp(ec, lv, lean_ty_kind_name(src_ty));
+    }
     if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
         var act: u8[..4096] = [];
         bapp(ec, act, "(Hiss.castChecked (");

@@ -24,6 +24,8 @@ open HissTests.Gen.Basic
 #guard widen_ref 0 == (8589934590, 12)
 -- Each call reaches the overload its argument's type names.
 #guard vols 2 == 4008
+-- 255 % 8, the literals typed as the i64 Goose computes them in.
+#guard low_mask 3 == .ok 7
 
 theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
   simp [Gen.Basic.emod, Hiss.emod]

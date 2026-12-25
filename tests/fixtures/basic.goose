@@ -16,6 +16,7 @@
 // CHECK: mix 3923430328
 // CHECK: widen_ref 8589934590 12
 // CHECK: vols 4008
+// CHECK: low_mask 7
 
 // Phase 0 scalar fixture translated to lean/HissTests/Gen/Basic.lean.
 import std;
@@ -109,6 +110,11 @@ fn vols(n: i64) -> i64 {
     return vol(q) * 1000 + vol(c);
 }
 
+// A cast of a literal expression, whose type Lean cannot infer: i64.
+fn low_mask(k: i64) -> u8 {
+    return (255 % (1 << k)) as! u8;
+}
+
 fn main() {
     print("emod ", emod(-7, 3));
     print("tdiv ", tdiv(-7, 3));
@@ -125,4 +131,5 @@ fn main() {
     var c: i64 = 0;
     print("widen_ref ", widen_ref(c), " ", c);
     print("vols ", vols(2));
+    print("low_mask ", low_mask(3));
 }
