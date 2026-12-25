@@ -510,34 +510,45 @@ fn monomorphize_generics(db: CompilerDb&, mono_templates: i32[>..]&, mono_nodes:
     }
 }
 
+fn is_import_diag_msg(msg: const u8[:]) -> bool {
+    return msg == "imported module not found" || msg == "circular import cycle detected";
+}
+
+fn emit_frontend_diag(db: const CompilerDb&, node_id: i32, out: u8[>..]&) -> bool {
+    let sp = db.nodes[node_id].span;
+    let msg = text_of(db, db.nodes[node_id].aux_span);
+    let fid = sp.file_id;
+    let is_targ = fid >= 0 && fid < db.files.len && db.files[fid].is_target;
+    let is_imp = is_import_diag_msg(msg);
+    if !is_targ && is_imp {
+        return false;
+    }
+    let fatal = is_targ && !is_imp;
+    out.append(file_path_of(db, fid));
+    out.append(":");
+    format_int(out, sp.line);
+    out.append(":");
+    format_int(out, sp.col);
+    out.append(if fatal { ": hiss: error: " } else { ": hiss: warning: " });
+    out.append(msg);
+    out.append("\n");
+    return fatal;
+}
+
 fn format_frontend_diags(db: const CompilerDb&, out: u8[>..]&) -> bool {
     var has_err = false;
     for i in db.nodes.len {
         let k = db.nodes[i].kind;
         if k == AstKind.DiagNote {
-            has_err = true;
-            let sp = db.nodes[i].span;
-            out.append(file_path_of(db, sp.file_id));
-            out.append(":");
-            format_int(out, sp.line);
-            out.append(":");
-            format_int(out, sp.col);
-            out.append(": hiss: error: ");
-            out.append(text_of(db, db.nodes[i].aux_span));
-            out.append("\n");
+            if emit_frontend_diag(db, i as i32, out) {
+                has_err = true;
+            }
         } else if k == AstKind.UnresolvedHazard {
             let p = db.nodes[i].parent;
             if p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.Module {
-                has_err = true;
-                let sp = db.nodes[i].span;
-                out.append(file_path_of(db, sp.file_id));
-                out.append(":");
-                format_int(out, sp.line);
-                out.append(":");
-                format_int(out, sp.col);
-                out.append(": hiss: error: ");
-                out.append(text_of(db, db.nodes[i].aux_span));
-                out.append("\n");
+                if emit_frontend_diag(db, i as i32, out) {
+                    has_err = true;
+                }
             }
         }
     }
@@ -644,6 +655,48 @@ fn lean_of_source(
     return lean_of_source_opts(path, src, opts, out, diags);
 }
 
+fn preload_pkg_from_name(db: CompilerDb&, root_dir: const u8[:], name: const u8[:]) {
+    guard name.len > 0 else { return; }
+    try_preload_named_mod(db, root_dir, name);
+    var last_dash: i64 = -1;
+    var first_us:  i64 = -1;
+    for i in name.len {
+        if name[i] == '-' { last_dash = i; }
+        if name[i] == '_' && first_us < 0 { first_us = i; }
+    }
+    if last_dash >= 0 && inc_i64(last_dash) < name.len {
+        try_preload_named_mod(db, root_dir, name[inc_i64(last_dash)..]);
+    }
+    if first_us > 0 {
+        try_preload_named_mod(db, root_dir, name[..first_us]);
+    }
+}
+
+fn preload_target_alias_aggregators(db: CompilerDb&, root_dir: const u8[:], fid: i32) {
+    var root_nm: u8[..128] = [];
+    copy_bounded_str(root_nm, base_name_of_path(root_dir));
+    preload_pkg_from_name(db, root_dir, root_nm[..]);
+    guard fid >= 0 && fid < db.files.len else { return; }
+    var ns_buf: u8[..128] = [];
+    copy_bounded_str(ns_buf, trim_ascii_ws(text_of(db, db.files[fid].ns_span)));
+    preload_pkg_from_name(db, root_dir, ns_buf[..]);
+    let mod_id = db.files[fid].root_node;
+    guard mod_id >= 0 && mod_id < db.nodes.len else { return; }
+    var child = db.nodes[mod_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.Namespace && db.nodes[child].aux_span.len > 0 {
+            var a_buf: u8[..128] = [];
+            var t_buf: u8[..128] = [];
+            copy_bounded_str(a_buf, trim_ascii_ws(text_of(db, db.nodes[child].span)));
+            copy_bounded_str(t_buf, trim_ascii_ws(text_of(db, db.nodes[child].aux_span)));
+            preload_pkg_from_name(db, root_dir, a_buf[..]);
+            preload_pkg_from_name(db, root_dir, t_buf[..]);
+        }
+        child = db.nodes[child].next;
+    }
+}
+
 fn load_file_into_db(
     cdb:       CompilerDb&,
     path:      const u8[:],
@@ -668,6 +721,7 @@ fn load_file_into_db(
     let fid = load_and_parse_file(cdb, root_buf[..], norm_path[..], true);
     guard fid >= 0 else { return false; }
     preload_target_pkg_aggregators(cdb, root_buf[..], norm_path[..]);
+    preload_target_alias_aggregators(cdb, root_buf[..], fid);
     let initial_count = cdb.files.len;
     for i in initial_count {
         visit_file_imports(cdb, cfg, root_buf[..], i as i32);
