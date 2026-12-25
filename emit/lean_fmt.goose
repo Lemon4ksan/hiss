@@ -195,18 +195,31 @@ fn sym_kind_group(k: SymKind) -> u8 {
     return 0;
 }
 
-fn sym_has_ns_collision(db: const CompilerDb&, sym_id: i32) -> bool {
+fn ns_of_qual(qual: const u8[:]) -> const u8[:] {
+    let t = trim_ascii_ws(qual);
+    var last_sep: i64 = -1;
+    for i in t.len {
+        if add_i64(i, 1) < t.len && t[i] == ':' && t[inc_i64(i)] == ':' {
+            last_sep = i;
+        }
+    }
+    if last_sep < 0 { return ""; }
+    return trim_ascii_ws(t[..last_sep]);
+}
+
+fn sym_list_has_ns_collision(db: const CompilerDb&, ids: const i32[:], sym_id: i32) -> bool {
     guard sym_id >= 0 && sym_id < db.symbols.len else { return false; }
     let grp = sym_kind_group(db.symbols[sym_id].kind);
     guard grp != 0 else { return false; }
     let my_name = strip_ns_prefix(text_of(db, db.symbols[sym_id].name_span));
-    let my_ns = trim_ascii_ws(text_of(db, db.symbols[sym_id].qual_span));
-    for i in db.symbols.len {
-        let si = i as i32;
-        if si == sym_id || sym_kind_group(db.symbols[si].kind) != grp { continue; }
+    let my_ns = ns_of_qual(text_of(db, db.symbols[sym_id].qual_span));
+    for i in ids.len {
+        let si = ids[i];
+        if si < 0 || si >= db.symbols.len || si == sym_id { continue; }
+        if sym_kind_group(db.symbols[si].kind) != grp { continue; }
         let other_name = strip_ns_prefix(text_of(db, db.symbols[si].name_span));
         if other_name != my_name { continue; }
-        let other_ns = trim_ascii_ws(text_of(db, db.symbols[si].qual_span));
+        let other_ns = ns_of_qual(text_of(db, db.symbols[si].qual_span));
         if other_ns != my_ns { return true; }
     }
     return false;
@@ -220,11 +233,11 @@ fn write_ns_mangled_prefix(out: u8[>..]&, ns: const u8[:]) {
     out.append("__");
 }
 
-fn write_lean_sym_ident(db: const CompilerDb&, sym_id: i32, out: u8[>..]&) {
+fn write_lean_sym_ident(db: const CompilerDb&, sym_id: i32, ns_collide: bool, out: u8[>..]&) {
     guard sym_id >= 0 && sym_id < db.symbols.len else { return; }
     let raw_name = text_of(db, db.symbols[sym_id].name_span);
-    let ns = trim_ascii_ws(text_of(db, db.symbols[sym_id].qual_span));
-    if ns.len > 0 && sym_has_ns_collision(db, sym_id) {
+    let ns = ns_of_qual(text_of(db, db.symbols[sym_id].qual_span));
+    if ns.len > 0 && ns_collide {
         write_ns_mangled_prefix(out, ns);
         out.append(strip_ns_prefix(raw_name));
         return;
@@ -254,19 +267,28 @@ fn write_mangled_fn_ident(
     fn_sym:       i32,
     mangle_arity: bool,
     mangle_types: bool,
+    ns_collide:   bool,
     out:          u8[>..]&,
 ) {
-    if !mangle_arity && !mangle_types {
-        if fn_sym >= 0 { write_lean_sym_ident(db, fn_sym, out); }
-        else { write_lean_ident(out, text_of(db, db.nodes[fn_node].span)); }
-        return;
-    }
     let ns = if fn_sym >= 0 && fn_sym < db.symbols.len {
-        trim_ascii_ws(text_of(db, db.symbols[fn_sym].qual_span))
+        ns_of_qual(text_of(db, db.symbols[fn_sym].qual_span))
     } else {
         ""
     };
-    if ns.len > 0 && fn_sym >= 0 && sym_has_ns_collision(db, fn_sym) {
+    if !mangle_arity && !mangle_types {
+        if ns.len > 0 && ns_collide {
+            write_ns_mangled_prefix(out, ns);
+            out.append(strip_ns_prefix(text_of(db, db.symbols[fn_sym].name_span)));
+            return;
+        }
+        if fn_sym >= 0 {
+            write_lean_ident(out, text_of(db, db.symbols[fn_sym].name_span));
+        } else {
+            write_lean_ident(out, text_of(db, db.nodes[fn_node].span));
+        }
+        return;
+    }
+    if ns.len > 0 && ns_collide {
         write_ns_mangled_prefix(out, ns);
     }
     out.append(strip_ns_prefix(text_of(db, db.nodes[fn_node].span)));

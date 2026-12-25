@@ -943,7 +943,7 @@ fn write_for_elem_loop(
                     out.append(lean_ty_kind_name(etk));
                 } else if (etk == TyKind.Struct || etk == TyKind.Enum) && esym >= 0 && esym < db.symbols.len {
                     out.append(" : ");
-                    write_lean_sym_ident(db, esym, out);
+                    write_lean_sym_ident(db, esym, sym_has_emitted_ns_collision(db, st, esym), out);
                 }
                 out.append(" := ");
                 out.append(pn[..]);
@@ -1527,7 +1527,7 @@ recursive fn write_match_stmt(
             guard arm >= 0 && arm < db.nodes.len else { break; }
             write_indent(out, depth);
             out.append("| ");
-            write_lean_arm_pat(db, scrut_sym, arm, out);
+            write_lean_arm_pat(db, st, scrut_sym, arm, out);
             out.append(" =>\n");
             write_match_arm_body(db, st, ec, db.nodes[arm].first, add_i32(depth, 1), out, in_tail);
             arm = db.nodes[arm].next;
@@ -1546,7 +1546,7 @@ recursive fn write_match_stmt(
             break;
         }
         out.append(if first { "if " } else { "else if " });
-        write_arm_pat_cond(db, scrut_sym, stmp[..], arm, out);
+        write_arm_pat_cond(db, st, scrut_sym, stmp[..], arm, out);
         out.append(" then\n");
         write_match_arm_body(db, st, ec, db.nodes[arm].first, add_i32(depth, 1), out, in_tail);
         first = false;
@@ -1970,7 +1970,8 @@ fn write_fn_def(
         || (db.nodes[plan.fn_node].mod_flags & FN_MOD_RECURSIVE) != 0
         || (db.nodes[plan.fn_node].flags & FN_FLAG_RECURSIVE) != 0;
     out.append(if is_rec { "partial def " } else { "def " });
-    write_mangled_fn_ident(db, plan.fn_node, plan.fn_sym, plan.mangle_arity, false, out);
+    let ns_col = fn_has_emitted_ns_collision(db, st, plan.fn_sym);
+    write_mangled_fn_ident(db, plan.fn_node, plan.fn_sym, plan.mangle_arity, false, ns_col, out);
     var child = db.nodes[plan.fn_node].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
@@ -2140,7 +2141,13 @@ recursive fn decl_has_float(db: const CompilerDb&, node_id: i32) -> bool {
     return false;
 }
 
-fn write_type_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32, out: u8[>..]&) {
+fn write_type_decl(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    all_ty: const i32[:],
+    sym_id: i32,
+    out:    u8[>..]&,
+) {
     guard sym_id >= 0 && sym_id < db.symbols.len else { return; }
     let sym = db.symbols[sym_id];
     let node_id = sym.decl_node;
@@ -2148,7 +2155,7 @@ fn write_type_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32,
     let has_flt = decl_has_float(db, node_id);
     if sym.kind == SymKind.EnumSym {
         out.append("inductive ");
-        write_lean_sym_ident(db, sym_id, out);
+        write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_ty, sym_id), out);
         out.append(" where\n");
         var v = db.nodes[node_id].first;
         for step in db.nodes.len {
@@ -2184,7 +2191,7 @@ fn write_type_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32,
     }
     if sym.kind == SymKind.StructSym {
         out.append("structure ");
-        write_lean_sym_ident(db, sym_id, out);
+        write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_ty, sym_id), out);
         out.append(" where\n");
         var f = db.nodes[node_id].first;
         for step in db.nodes.len {
@@ -2216,7 +2223,13 @@ fn infer_const_lean_type(db: const CompilerDb&, sym: const Symbol, rhs: i32) -> 
     return "Int64";
 }
 
-fn write_const_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32, out: u8[>..]&) -> bool {
+fn write_const_decl(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    all_cst: const i32[:],
+    sym_id:  i32,
+    out:     u8[>..]&,
+) -> bool {
     guard sym_id >= 0 && sym_id < db.symbols.len else { return true; }
     let sym = db.symbols[sym_id];
     let node_id = sym.decl_node;
@@ -2231,7 +2244,7 @@ fn write_const_decl(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32
         }
     }
     out.append("def ");
-    write_lean_sym_ident(db, sym_id, out);
+    write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), out);
     out.append(" : ");
     if raw_ty.len > 0 { write_lean_type(raw_ty, out); }
     else { out.append(infer_const_lean_type(db, sym, rhs)); }
@@ -2424,15 +2437,15 @@ fn emit_lean_module(
     gather_all_deps(db, st, all_ty, all_cst);
     for ci in all_cst.len {
         if !is_const_array_sym(db, all_cst[ci]) {
-            let _ = write_const_decl(db, st, all_cst[ci], out);
+            let _ = write_const_decl(db, st, all_cst[..], all_cst[ci], out);
         }
     }
     for ti in all_ty.len {
-        write_type_decl(db, st, all_ty[ti], out);
+        write_type_decl(db, st, all_ty[..], all_ty[ti], out);
     }
     for ci in all_cst.len {
         if is_const_array_sym(db, all_cst[ci]) {
-            if !write_const_decl(db, st, all_cst[ci], out) {
+            if !write_const_decl(db, st, all_cst[..], all_cst[ci], out) {
                 any_skipped = true;
             }
         }

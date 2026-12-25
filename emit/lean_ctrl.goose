@@ -128,8 +128,37 @@ fn write_one_pat_bound(raw: const u8[:], is_neg: bool, out: u8[>..]&) {
     if is_neg { out.append(")"); }
 }
 
+fn fn_has_emitted_ns_collision(db: const CompilerDb&, st: const AnalysisState&, fn_sym: i32) -> bool {
+    guard fn_sym >= 0 && fn_sym < db.symbols.len else { return false; }
+    let my_name = strip_ns_prefix(text_of(db, db.symbols[fn_sym].name_span));
+    let my_ns = ns_of_qual(text_of(db, db.symbols[fn_sym].qual_span));
+    for ti in st.topo.len {
+        let os = st.plans[st.topo[ti]].fn_sym;
+        if os < 0 || os >= db.symbols.len || os == fn_sym { continue; }
+        let other_name = strip_ns_prefix(text_of(db, db.symbols[os].name_span));
+        if other_name != my_name { continue; }
+        let other_ns = ns_of_qual(text_of(db, db.symbols[os].qual_span));
+        if other_ns != my_ns { return true; }
+    }
+    return false;
+}
+
+fn sym_has_emitted_ns_collision(db: const CompilerDb&, st: const AnalysisState&, sym_id: i32) -> bool {
+    guard sym_id >= 0 && sym_id < db.symbols.len else { return false; }
+    let k = db.symbols[sym_id].kind;
+    if k == SymKind.FnSym { return fn_has_emitted_ns_collision(db, st, sym_id); }
+    if k == SymKind.StructSym || k == SymKind.EnumSym {
+        return sym_list_has_ns_collision(db, st.used_types[..], sym_id);
+    }
+    if k == SymKind.ConstSym {
+        return sym_list_has_ns_collision(db, st.used_consts[..], sym_id);
+    }
+    return false;
+}
+
 fn write_one_match_pat(
     db:        const CompilerDb&,
+    st:        const AnalysisState&,
     scrut_sym: i32,
     pat:       const u8[:],
     out:       u8[>..]&,
@@ -146,7 +175,7 @@ fn write_one_match_pat(
     }
     if scrut_sym >= 0 && scrut_sym < db.symbols.len && db.symbols[scrut_sym].kind == SymKind.EnumSym {
         if slice_find(p, ".") < 0 && slice_find(p, "::") < 0 && enum_has_variant(db, scrut_sym, p) {
-            write_lean_sym_ident(db, scrut_sym, out);
+            write_lean_sym_ident(db, scrut_sym, sym_has_emitted_ns_collision(db, st, scrut_sym), out);
             out.append(".");
             write_lean_ident(out, p);
             return;
@@ -157,6 +186,7 @@ fn write_one_match_pat(
 
 fn write_one_pat_cond_str(
     db:         const CompilerDb&,
+    st:         const AnalysisState&,
     scrut_sym:  i32,
     scrut_expr: const u8[:],
     p:          const u8[:],
@@ -167,23 +197,24 @@ fn write_one_pat_cond_str(
         out.append("((");
         out.append(scrut_expr);
         out.append(" >= ");
-        write_one_match_pat(db, scrut_sym, lo_s, out);
+        write_one_match_pat(db, st, scrut_sym, lo_s, out);
         out.append(") && (");
         out.append(scrut_expr);
         out.append(" < ");
-        write_one_match_pat(db, scrut_sym, hi_s, out);
+        write_one_match_pat(db, st, scrut_sym, hi_s, out);
         out.append("))");
         return;
     }
     out.append("(");
     out.append(scrut_expr);
     out.append(" == ");
-    write_one_match_pat(db, scrut_sym, p, out);
+    write_one_match_pat(db, st, scrut_sym, p, out);
     out.append(")");
 }
 
 recursive fn write_pat_node_cond(
     db:         const CompilerDb&,
+    st:         const AnalysisState&,
     scrut_sym:  i32,
     scrut_expr: const u8[:],
     pat_id:     i32,
@@ -198,7 +229,7 @@ recursive fn write_pat_node_cond(
         for step in db.nodes.len {
             guard child >= 0 && child < db.nodes.len else { break; }
             if !first { out.append(" || "); }
-            write_pat_node_cond(db, scrut_sym, scrut_expr, child, out);
+            write_pat_node_cond(db, st, scrut_sym, scrut_expr, child, out);
             first = false;
             child = db.nodes[child].next;
         }
@@ -221,11 +252,12 @@ recursive fn write_pat_node_cond(
         out.append("))");
         return;
     }
-    write_one_pat_cond_str(db, scrut_sym, scrut_expr, text_of(db, pn.span), out);
+    write_one_pat_cond_str(db, st, scrut_sym, scrut_expr, text_of(db, pn.span), out);
 }
 
 fn write_match_pat_cond(
     db:         const CompilerDb&,
+    st:         const AnalysisState&,
     scrut_sym:  i32,
     scrut_expr: const u8[:],
     pat_raw:    const u8[:],
@@ -238,7 +270,7 @@ fn write_match_pat_cond(
         let p = trim_ascii_ws(part);
         if p.len > 0 {
             if !first { out.append(" || "); }
-            write_one_pat_cond_str(db, scrut_sym, scrut_expr, p, out);
+            write_one_pat_cond_str(db, st, scrut_sym, scrut_expr, p, out);
             first = false;
         }
         if !has_comma { break; }
@@ -249,6 +281,7 @@ fn write_match_pat_cond(
 
 fn write_arm_pat_cond(
     db:         const CompilerDb&,
+    st:         const AnalysisState&,
     scrut_sym:  i32,
     scrut_expr: const u8[:],
     arm_id:     i32,
@@ -259,12 +292,12 @@ fn write_arm_pat_cond(
         if pat_id >= 0 && pat_id < db.nodes.len {
             let pk = db.nodes[pat_id].kind;
             if pk == AstKind.PatOr || pk == AstKind.PatRange || pk == AstKind.PatWild {
-                write_pat_node_cond(db, scrut_sym, scrut_expr, pat_id, out);
+                write_pat_node_cond(db, st, scrut_sym, scrut_expr, pat_id, out);
                 return;
             }
         }
     }
-    write_match_pat_cond(db, scrut_sym, scrut_expr, text_of(db, db.nodes[arm_id].span), out);
+    write_match_pat_cond(db, st, scrut_sym, scrut_expr, text_of(db, db.nodes[arm_id].span), out);
 }
 
 fn arm_has_variant_binder(db: const CompilerDb&, arm_id: i32) -> bool {
@@ -363,7 +396,7 @@ fn write_field_inline(
     let fname = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
     if base >= 0 && db.nodes[base].ty_kind == TyKind.Enum {
         let esym = db.nodes[base].ty_sym;
-        if esym >= 0 { write_lean_sym_ident(db, esym, out); }
+        if esym >= 0 { write_lean_sym_ident(db, esym, sym_has_emitted_ns_collision(db, st, esym), out); }
         else { write_lean_ident(out, text_of(db, db.nodes[base].span)); }
         out.append(".");
         write_lean_ident(out, fname);
@@ -467,7 +500,8 @@ fn write_bin_inline(
 
 fn write_plan_ident(db: const CompilerDb&, st: const AnalysisState&, pidx: i32, out: u8[>..]&) {
     let p = st.plans[pidx];
-    write_mangled_fn_ident(db, p.fn_node, p.fn_sym, p.mangle_arity, false, out);
+    let ns_col = fn_has_emitted_ns_collision(db, st, p.fn_sym);
+    write_mangled_fn_ident(db, p.fn_node, p.fn_sym, p.mangle_arity, false, ns_col, out);
 }
 
 fn write_call_inline(
@@ -633,6 +667,7 @@ fn is_pure_literal_match(db: const CompilerDb&, match_id: i32, need_wildcard: bo
 
 fn write_lean_match_pat_list(
     db:        const CompilerDb&,
+    st:        const AnalysisState&,
     scrut_sym: i32,
     pat_raw:   const u8[:],
     out:       u8[>..]&,
@@ -648,7 +683,7 @@ fn write_lean_match_pat_list(
         let p = trim_ascii_ws(part);
         if p.len > 0 {
             if !first { out.append(" | "); }
-            write_one_match_pat(db, scrut_sym, p, out);
+            write_one_match_pat(db, st, scrut_sym, p, out);
             first = false;
         }
         if !has_comma { break; }
@@ -656,17 +691,17 @@ fn write_lean_match_pat_list(
     }
 }
 
-fn write_lean_arm_pat(db: const CompilerDb&, scrut_sym: i32, arm_id: i32, out: u8[>..]&) {
+fn write_lean_arm_pat(db: const CompilerDb&, st: const AnalysisState&, scrut_sym: i32, arm_id: i32, out: u8[>..]&) {
     if arm_has_variant_binder(db, arm_id) {
         let pat_id = db.nodes[arm_id].extra_start;
         let vname = trim_ascii_ws(text_of(db, db.nodes[pat_id].span));
         let bname = trim_ascii_ws(text_of(db, db.nodes[pat_id].aux_span));
-        write_one_match_pat(db, scrut_sym, vname, out);
+        write_one_match_pat(db, st, scrut_sym, vname, out);
         out.append(" ");
         write_lean_ident(out, bname);
         return;
     }
-    write_lean_match_pat_list(db, scrut_sym, text_of(db, db.nodes[arm_id].span), out);
+    write_lean_match_pat_list(db, st, scrut_sym, text_of(db, db.nodes[arm_id].span), out);
 }
 
 fn unwrap_single_block_expr(db: const CompilerDb&, node_id: i32) -> i32 {
@@ -706,7 +741,7 @@ fn write_native_match_expr(
         let stop_wild = !pure_enum && (is_pat_node_wild(db, arm) || inc_i32(idx) == arm_count);
         out.append("\n  | ");
         if stop_wild { out.append("_"); }
-        else { write_lean_arm_pat(db, scrut_sym, arm, out); }
+        else { write_lean_arm_pat(db, st, scrut_sym, arm, out); }
         out.append(" => ");
         write_inline_expr(db, st, body, out, false);
         if stop_wild { break; }
@@ -745,7 +780,7 @@ fn write_do_match_expr(
         {
             var sbuf: u8[>..] = [];
             write_match_scrut_buf(db, scrut, sbuf);
-            write_arm_pat_cond(db, scrut_sym, sbuf[..], arm, out);
+            write_arm_pat_cond(db, st, scrut_sym, sbuf[..], arm, out);
         }
         out.append(" then return ");
         write_inline_expr(db, st, body, out, false);
@@ -784,7 +819,7 @@ fn write_chain_match_expr(
         {
             var sbuf: u8[>..] = [];
             write_match_scrut_buf(db, scrut, sbuf);
-            write_arm_pat_cond(db, scrut_sym, sbuf[..], arm, out);
+            write_arm_pat_cond(db, st, scrut_sym, sbuf[..], arm, out);
         }
         out.append(" then ");
         write_inline_expr(db, st, body, out, false);
@@ -1457,7 +1492,7 @@ recursive fn lower_match_expr(
         out.append("if ");
         {
             var tmp_c: u8[>..] = [];
-            write_arm_pat_cond(db, scrut_sym, stmp[..], arm, tmp_c);
+            write_arm_pat_cond(db, st, scrut_sym, stmp[..], arm, tmp_c);
             out.append(tmp_c[..]);
         }
         out.append(" then do\n");
