@@ -2389,6 +2389,16 @@ fn write_skip_entry(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&, di
     diags.append(")\n");
 }
 
+fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: const FnPlan) -> bool {
+    guard st.allow_io && plan.ret_is_void && plan.mut_ref_count == 0 && !plan.mangle_arity else {
+        return false;
+    }
+    guard count_fn_params(db, plan.fn_node) == 0 else { return false; }
+    guard fn_uses_io(db, plan.body_node) else { return false; }
+    guard strip_ns_prefix(text_of(db, db.nodes[plan.fn_node].span)) == "main" else { return false; }
+    return !fn_has_emitted_ns_collision(db, st, plan.fn_sym);
+}
+
 fn emit_lean_module(
     db:          const CompilerDb&,
     st:          const AnalysisState&,
@@ -2452,6 +2462,7 @@ fn emit_lean_module(
     }
     var fn_buf:  u8[>..] = [];
     var err_buf: u8[>..] = [];
+    var has_io_main = false;
     for ti in st.topo.len {
         let p = st.plans[st.topo[ti]];
         fn_buf.clear();
@@ -2459,6 +2470,7 @@ fn emit_lean_module(
         if write_fn_def(db, st, p, fn_buf, err_buf) {
             out.append(fn_buf[..]);
             out.append("\n");
+            if fn_is_io_entry_main(db, st, p) { has_io_main = true; }
         } else {
             any_skipped = true;
             var ov = p;
@@ -2471,5 +2483,10 @@ fn emit_lean_module(
     out.append("end ");
     out.append(ns_buf[..]);
     out.append("\n");
+    if has_io_main && ns_buf.len > 0 {
+        out.append("\ndef main : IO Unit := ");
+        out.append(ns_buf[..]);
+        out.append(".main\n");
+    }
     return !any_skipped;
 }
