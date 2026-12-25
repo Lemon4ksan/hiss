@@ -36,8 +36,15 @@ helpers for `--mode debug`:
   `u8[>..]&` lower to `Array UInt8`. `Hiss.len` returns `Int64.ofNat a.size`,
   `Hiss.get` returns `.error .outOfBounds` when `i < 0` or `i >= a.size`, and
   `u8[>..]&` parameters return updated arrays via tuple rebinding at call sites.
-- **Assertions:** `assert(c)` lowers to `Hiss.assert c : Res Unit`, returning
-  `.error .assertFailed` when `c` is false.
+  1-arg `.resize(n)` emits `Hiss.resizeShrink` (shrink-only); 2-arg
+  `.resize(n, v)` emits `Hiss.resizeFill`; `pop_n` emits `Hiss.popN`; `move_from`
+  checks equal lengths and preserves `src` (`Hiss.moveFrom`). Negative slice
+  bounds (`val[^k..]`) emit `(Hiss.len base) - k`. `buf.cap` on growable buffers
+  is skipped because `Array UInt8` has no static capacity.
+- **Assertions and built-ins:** `assert(c)` lowers to `Hiss.assert c : Res Unit`,
+  returning `.error .assertFailed` when `c` is false. `min`, `max`, `div_euclid`,
+  `rem`, `abort`, and `panic` map to `Hiss` helpers. `print` stays skipped by
+  default unless `--io` is passed.
 
 ## Embedded DSL strategy
 
@@ -60,14 +67,17 @@ helpers for `--mode debug`:
 | Implicit widening & `--mode debug` | `Hiss.cast`, `Hiss.*Checked` | Done |
 | Value `struct`, plain `enum`, scalar `const` | `structure`, `inductive`, `def` | Done |
 | `for`, `match`, aborting `&&`/`||`/`if` | `Hiss.rangeCount`, `match`, monadic lowering | Done |
-| `const u8[:]`, `u8[>..]&`, scalar `T&` | `Array UInt8`, `Hiss.{len,get}`, tuple rebind | Done |
-| Recursion, overloads, tagged `enum` | `partial def` / `termination_by`, mangling | Planned (Phase 1) |
-| General `T[k]`, `T[]`, `T[:]`, `checkfree` facts | `Array` / `(base, offset, len)` + obligations | Planned (Phase 2) |
+| `const u8[:]`, `u8[>..]&`, scalar `T&`, `const u8[:][:]` | `Array`, `Hiss.{len,get,resizeShrink,resizeFill}`, tuple rebind | Done |
+| `simd`/`inline`, generic fns, `default<T>()`, `StringLit` | Monomorphized `def` (`f__u8_128`), `Array.replicate`, byte `#[...]` | Done |
+| Recursion, overloads, tagged `enum`, tail `match` | `partial def`, param-type mangling, `inductive` fields | Done |
+| Block-scoped `defer`, recursive lvalues, `f32`/`f64` | Watermarked LIFO defer, nested updates, `Float32`/`Float` | Done |
+| `const` bool/struct LUTs, `[v; n]` defaults, `val[^1..]` | Unescaped `#[true, false]`, struct lits, `Hiss.len - k` | Done |
+| `checkfree` facts, static `CapArray` enforcement | `CapArray` / obligations | Planned (Phase 2) |
 | Index types `u32 in pool` | `{i // i < pool.size}` | Planned (Phase 2) |
-| `return E from f`, `defer`, general `T&` aliasing | `ExceptT`, exit lowering, region model | Planned (Phase 3) |
+| `return E from f`, general `T&` aliasing, nested fns | `ExceptT`, region model, state threading | Planned (Phase 3) |
 | Coroutines | Lowered state machine | Hard (future) |
 | `thread_fn`, queues, `extern fn` | `opaque` declarations and axioms | Axioms only |
-| `f32`/`f64`, `to_bytes`/`from_bytes` | `Float` / opaque | Out of scope |
+| `to_bytes`/`from_bytes`, `--io` Lean `IO` lowering | `opaque` / `IO` backend | Planned |
 
 ## Aliasing strategy (Phase 3)
 
@@ -86,8 +96,40 @@ Lean's `do` elaborator hoists `(← e)` actions out of `&&`, `||`, and `if`
 expression branches, which breaks Goose short-circuit evaluation.
 `emit/lean_ctrl.goose` detects aborting operands with `needs_sc_lower` and
 lowers `&&`, `||`, `if` expressions, and `while` conditions into explicit
-branching `do` blocks using fixed-capacity `u8[..2048]` scratch buffers so
-emitted code preserves exact Goose evaluation order.
+branching `do` blocks using fixed-capacity `u8[..4096]` scratch buffers so
+emitted code preserves exact Goose evaluation order. `defer` lowering uses a
+growable watermarked stack so nested blocks, `break`, `continue`, `return`, and
+tail expressions execute defers LIFO without leaking across sibling branches.
+
+## Repository layout for downstream proofs
+
+`hiss` keeps `lean/Hiss/` (core Prelude and tests), `lean/HissTests/` (golden
+generated modules including `Gen/Hex.lean`), `lean/HissIcuProofs/`, and a
+compact 6-module `lean/HissAnserProofs/` showcase. Downstream packages host
+their own proof suites (`goose-wing/lean/WingProofs` and
+`anser/lean/AnserWebProofs`) consuming `hiss` via Lake `subDir = "lean"`.
+
+## Monomorphization and unlock results
+
+`hiss.goose` runs a deterministic generic-function monomorphization pass
+(depth cap 16) over `GenericParam`/`GenericArg` ranges before typechecking,
+substituting `default<T>()` to concrete array types (`default<u8[128]>()`) and
+recording canonical mangled names (`encode_blocks__u8_128`,
+`decode_blocks__u8_64`). `sema/types.goose` keeps binary arithmetic at operand
+width before applying implicit widening (`b - '0'` wraps at `u8` before widening
+to `UInt32`), skips `buf.cap` on growable buffers, allows returning non-aliasing
+`const` input slices alongside mutable buffer params, and types implicit tail
+expressions (`stdlib/binary.goose`).
+
+Verified `hiss check` unlock deltas vs `v0.4.1`: `hex.goose` 2/7 → 10/10
+(`--strict`), `anser/dom/policy.goose` 4/42 → 45/45,
+`anser/css/rule_index.goose` 4/47 → 75/105, `anser/runtime/csp/csp.goose`
+8/42 → 38/58, `anser/selector/parser.goose` 9/39 → 29/42,
+`anser/storage/wal.goose` 5/42 → 23/42, `stdlib/binary.goose` 33/81 → 63/81,
+`goose-wing/h1/wire.goose` 6/64 → 65/121, `goose-wing/core/url/ip.goose`
+12/43 → 47/72, `goose-wing/http/headers/chunked_fsm.goose` 13 → 31/34,
+`goose-wing/http3/qpack_codec.goose` 9 → 17/20, and
+`goose-icu/kernel/utf8.goose` 16/16.
 
 ## Findings from `anser` browser verification
 
@@ -119,6 +161,8 @@ modules surfaced two real integer-wrap edge cases:
 ## Parser divergence from upstream `goose2rfc`
 
 `frontend/parser.goose` fixes `bin_op_prec` to match Goose/Rust precedence
-(`docs/goose_spec.md` §6.1 / Appendix D): `||` (1) < `&&` (2) < comparisons (3)
-< `|` (4) < `^` (5) < `&` (6) < `<< >>` (7) < `+ -` (8) < `* / %` (9).
-Upstream `goose2rfc` grouped bitwise and shift operators at the same level.
+(`docs/goose_spec.md` §6.1 / Appendix D): `||` (1) < `&&` (2) <
+`== != .== .!= ~=` (3) < `< <= > >=` (4) < `|` (5) < `^` (6) < `&` (7) <
+`<< >>` (8) < `+ -` (9) < `* / %` (10), with postfix `as`/`as!` binding tighter
+than unary `- ! ~ &`. Upstream `goose2rfc` grouped bitwise and shift operators
+at the same level.

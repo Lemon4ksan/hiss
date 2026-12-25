@@ -76,6 +76,19 @@
 // CHECK: ns_alias_keeps_decl_ns_ok
 // CHECK: ct_barrier_extern_ok
 // CHECK: let_bool_cmp_ok
+// CHECK: bool_array_lut_ok
+// CHECK: const_struct_array_lut_ok
+// CHECK: neg_slice_bound_ok
+// CHECK: tail_match_ok
+// CHECK: write_le_u16_ok
+// CHECK: struct_default_repeat_ok
+// CHECK: minmax_plain_ok
+// CHECK: resize_fill_ok
+// CHECK: block_defer_ok
+// CHECK: float_emit_ok
+// CHECK: rec_partial_ok
+// CHECK: nested_slice_ok
+// CHECK: slice_ret_safe_ok
 
 import std;
 import hiss from "../..";
@@ -267,7 +280,7 @@ fn main() {
     );
     check_emit(
         "fn all_ones() -> u64 { return (~0 as u64); }",
-        "~~~(0 : Int64)",
+        "~~~(0 : UInt64)",
         "tilde_zero_ok",
         rel,
     );
@@ -437,7 +450,7 @@ fn main() {
     );
     check_emit(
         "fn trunc(out: u8[>..]&, n: i64) { out.resize(n); }",
-        "out := (← Hiss.resize out (n))",
+        "out := (← Hiss.resizeShrink out (n))",
         "buf_resize_ok",
         rel,
     );
@@ -559,6 +572,84 @@ fn main() {
         "fn is_small(a: i64, b: i64) -> bool { var small = a < b; return small; }",
         "let mut small : Bool := a < b",
         "let_bool_cmp_ok",
+        rel,
+    );
+    check_emit(
+        "const LUT: bool[4] = [true, true, true, false]; fn lut_at(i: i64) -> bool { return LUT[i]; }",
+        "#[true, true, true, false]",
+        "bool_array_lut_ok",
+        rel,
+    );
+    check_emit(
+        "struct Row { name: const u8[:], val: const u8[:], } const TBL: Row[1] = [Row { name: \":a\", val: \"\" },]; fn tbl_at(i: i64) -> Row { return TBL[i]; }",
+        "name := (#[58, 97] : Array UInt8)",
+        "const_struct_array_lut_ok",
+        rel,
+    );
+    check_emit(
+        "fn tail_neg(val: const u8[:]) -> const u8[:] { return val[^1..]; }",
+        "Hiss.slice val ((Hiss.len val) - 1) (Hiss.len val)",
+        "neg_slice_bound_ok",
+        rel,
+    );
+    check_emit(
+        "fn dim(m: i32) -> i32 { match m { 2 => 28, 4, 6, 9, 11 => 30, _ => 31, } }",
+        "return 28",
+        "tail_match_ok",
+        rel,
+    );
+    check_emit(
+        "fn wr16(out: u8[>..]&, val: u16) { let bytes: u8[2] = [(val & 0xFF) as u8, ((val >> 8) & 0xFF) as u8]; out.append(bytes[..]); }",
+        "#[(Hiss.cast (val &&& 0xFF) : UInt8)",
+        "write_le_u16_ok",
+        rel,
+    );
+    check_emit(
+        "struct E { k: u32 = 0, } struct D { es: E[4] = [E { .. }; 4], buf: u8[8] = [0; 8], } fn mk_d() -> D { return D { .. }; }",
+        "(Array.replicate 4 (",
+        "struct_default_repeat_ok",
+        rel,
+    );
+    check_emit(
+        "fn mm(a: i64, b: i64) -> i64 { return max(0, min(a, b)); }",
+        "Hiss.max 0 (Hiss.min a b)",
+        "minmax_plain_ok",
+        rel,
+    );
+    check_emit(
+        "fn rfill(out: u8[>..]&, n: i64, v: u8) { out.resize(n, v); }",
+        "Hiss.resizeFill out",
+        "resize_fill_ok",
+        rel,
+    );
+    check_emit(
+        "fn bdef(c: i64&, flag: bool) -> i64 { if flag { let saved = c; defer { c = saved; }; c += 1; return c; } return c; }",
+        "if flag then\n    let saved := c",
+        "block_defer_ok",
+        rel,
+    );
+    check_emit(
+        "fn fadd(x: f64, y: f64) -> f64 { return x + y; }",
+        "Float",
+        "float_emit_ok",
+        rel,
+    );
+    check_emit(
+        "recursive fn fact(n: i32) -> i32 { if n <= 1 { return 1; } return n * fact(n - 1); }",
+        "partial def fact",
+        "rec_partial_ok",
+        rel,
+    );
+    check_emit(
+        "fn f(s: const u8[:][:]) -> i64 { return s.len; }",
+        "def f (s : Array (Array UInt8)) : Int64",
+        "nested_slice_ok",
+        rel,
+    );
+    check_emit(
+        "fn f(out: u8[>..]&, s: const u8[:]) -> const u8[:] { out.push(0); return s; }",
+        "return (s, out)",
+        "slice_ret_safe_ok",
         rel,
     );
 }

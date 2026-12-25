@@ -7,3 +7,5 @@ import HissTests.Gen.Basic
 import HissTests.Props
 import HissTests.Gen.StepSubset
 import HissTests.StepSubsetProps
+import HissTests.Gen.Hex
+import HissTests.HexProps

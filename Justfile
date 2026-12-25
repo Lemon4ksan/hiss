@@ -55,6 +55,12 @@ anser-gen-check:
 anser-proofs:
     cd lean; lake build HissAnserProofs
 
+icu-gen:
+    python tools/verify_icu.py
+
+icu-gen-check:
+    python tools/verify_icu.py --check
+
 verify-all: fmt-check check test build-cli lean-gen-check anser-gen-check license-check
     cd lean; lake build Hiss HissTests HissAnserProofs HissIcuProofs
 
