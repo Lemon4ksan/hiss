@@ -540,6 +540,8 @@ fn record_node_ty(db: CompilerDb&, node_id: i32, td: TypeDesc) -> TypeDesc {
     db.nodes[node_id].ty_kind = td.kind;
     db.nodes[node_id].ty_sym = td.sym_id;
     db.nodes[node_id].elem_ty = td.elem_kind;
+    db.nodes[node_id].array_kind = td.array_kind;
+    db.nodes[node_id].arr_len = td.static_len;
     if td.is_buf {
         db.nodes[node_id].flags = db.nodes[node_id].flags | IDENT_FLAG_BUF;
     }

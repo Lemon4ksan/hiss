@@ -298,6 +298,10 @@ fn write_mut_ref_rebind_call(
     // returning u32): bound to a temporary, then cast, as write_inline_expr
     // casts a call without mutable refs.
     let coerce = db.nodes[node_id].coerce_ty;
+    if is_float_ty(coerce) && callee.ret_count == 1 {
+        ec_set_err(ec, "float widening on mut-ref call");
+        return true;
+    }
     let cast_ret = coerce != TyKind.Unknown && is_int_ty(coerce) && callee.ret_count == 1;
     var mr_buf:   u8[>..]  = [];
     var mr_offs:  i32[>..] = [];
@@ -345,6 +349,10 @@ fn write_mut_ref_rebind_call(
     write_plan_ident(db, st, pidx, out);
     out.append(call_args[..]);
     out.append("\n");
+    for i in mr_offs.len {
+        let tmp = get_str_list(mr_buf[..], mr_offs[..], mr_lens[..], i);
+        emit_lvalue_node_set(db, st, ec, mr_nodes[i], tmp, depth, out);
+    }
     for i in rt_offs.len {
         let tgt = get_str_list(tg_buf[..], tg_offs[..], tg_lens[..], i);
         if tgt == "_" { continue; }
@@ -363,10 +371,6 @@ fn write_mut_ref_rebind_call(
             out.append(tmp);
         }
         out.append("\n");
-    }
-    for i in mr_offs.len {
-        let tmp = get_str_list(mr_buf[..], mr_offs[..], mr_lens[..], i);
-        emit_lvalue_node_set(db, st, ec, mr_nodes[i], tmp, depth, out);
     }
     return true;
 }
@@ -464,7 +468,7 @@ fn write_let_stmt(
         let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
         if ann.len > 0 {
             out.append(" : ");
-            write_lean_type(ann, out);
+            write_lean_type_sym(db, st, db.nodes[node_id].aux_span.file_id, ann, out);
         }
         out.append(" := default\n");
         write_if_expr_into_var(db, st, ec, rhs, lhs_raw, depth, false, out);
@@ -478,7 +482,7 @@ fn write_let_stmt(
     let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
     if ann.len > 0 {
         out.append(" : ");
-        write_lean_type(ann, out);
+        write_lean_type_sym(db, st, db.nodes[node_id].aux_span.file_id, ann, out);
     } else if db.nodes[node_id].ty_kind == TyKind.I64 && rhs >= 0 && db.nodes[rhs].kind == AstKind.IntLit {
         out.append(" : Int64");
     } else if db.nodes[node_id].ty_kind == TyKind.Bool && slice_find(lhs_raw, ",") < 0 && rhs_needs_bool_ann(db, rhs) {
@@ -1901,15 +1905,21 @@ recursive fn write_block_stmts(
     }
 }
 
-fn write_ret_tuple_type(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&) -> i32 {
+fn write_ret_tuple_type(
+    db:   const CompilerDb&,
+    st:   const AnalysisState&,
+    plan: const FnPlan,
+    out:  u8[>..]&,
+) -> i32 {
     var total: i32 = 0;
     if !plan.ret_is_void {
-        let raw = trim_ascii_ws(text_of(db, db.nodes[plan.fn_node].aux_span));
+        let aux_sp = db.nodes[plan.fn_node].aux_span;
+        let raw = trim_ascii_ws(text_of(db, aux_sp));
         var rest = raw;
         for step in inc_i64(raw.len) {
             let part, tail, has_comma = split_at_str(rest, ",");
             if total > 0 { out.append(" × "); }
-            write_lean_type(part, out);
+            write_lean_type_sym(db, st, aux_sp.file_id, part, out);
             total = inc_i32(total);
             if !has_comma { break; }
             rest = tail;
@@ -1919,11 +1929,12 @@ fn write_ret_tuple_type(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         if db.nodes[child].kind == AstKind.ParamDecl {
-            let raw_t = text_of(db, db.nodes[child].aux_span);
-            let td = parse_type_desc(db, raw_t);
+            let p_sp = db.nodes[child].aux_span;
+            let raw_t = text_of(db, p_sp);
+            let td = parse_type_desc(db, raw_t, p_sp.file_id);
             if is_mut_ref_param(td) {
                 if total > 0 { out.append(" × "); }
-                write_lean_type(raw_t, out);
+                write_lean_type_sym(db, st, p_sp.file_id, raw_t, out);
                 total = inc_i32(total);
             }
         }
@@ -1992,13 +2003,14 @@ fn write_fn_def(
         guard child >= 0 && child < db.nodes.len else { break; }
         if db.nodes[child].kind == AstKind.ParamDecl {
             let pname = trim_ascii_ws(text_of(db, db.nodes[child].span));
-            let raw_t = text_of(db, db.nodes[child].aux_span);
-            let td = parse_type_desc(db, raw_t);
+            let p_sp = db.nodes[child].aux_span;
+            let raw_t = text_of(db, p_sp);
+            let td = parse_type_desc(db, raw_t, p_sp.file_id);
             if is_mut_ref_param(td) { ec_push_mr(ec, pname); }
             out.append(" (");
             write_lean_ident(out, pname);
             out.append(" : ");
-            write_lean_type(raw_t, out);
+            write_lean_type_sym(db, st, p_sp.file_id, raw_t, out);
             out.append(")");
         }
         child = db.nodes[child].next;
@@ -2006,7 +2018,7 @@ fn write_fn_def(
     out.append(" : ");
     let total_outs = add_i32(plan.ret_count, plan.mut_ref_count);
     var ret_buf: u8[>..] = [];
-    write_ret_tuple_type(db, plan, ret_buf);
+    write_ret_tuple_type(db, st, plan, ret_buf);
     let mr_n = ec_mr_count(ec);
     if use_io {
         let need_paren = total_outs > 1 || slice_find(ret_buf[..], " ") >= 0;
@@ -2185,16 +2197,18 @@ fn write_type_decl(
                         out.append(" (");
                         write_lean_ident(out, text_of(db, db.nodes[pf].span));
                         out.append(" : ");
-                        write_lean_type(text_of(db, db.nodes[pf].aux_span), out);
+                        let fsp = db.nodes[pf].aux_span;
+                        write_lean_type_sym(db, st, fsp.file_id, text_of(db, fsp), out);
                         out.append(")");
                     }
                     pf = db.nodes[pf].next;
                 }
             } else {
-                let pty = trim_ascii_ws(text_of(db, db.nodes[v].aux_span));
+                let psp = db.nodes[v].aux_span;
+                let pty = trim_ascii_ws(text_of(db, psp));
                 if pty.len > 0 {
                     out.append(" (val : ");
-                    write_lean_type(pty, out);
+                    write_lean_type_sym(db, st, psp.file_id, pty, out);
                     out.append(")");
                 }
             }
@@ -2215,7 +2229,8 @@ fn write_type_decl(
                 out.append("  ");
                 write_lean_ident(out, text_of(db, db.nodes[f].span));
                 out.append(" : ");
-                write_lean_type(text_of(db, db.nodes[f].aux_span), out);
+                let fsp = db.nodes[f].aux_span;
+                write_lean_type_sym(db, st, fsp.file_id, text_of(db, fsp), out);
                 let def_n = db.nodes[f].first;
                 if def_n >= 0 {
                     out.append(" := ");
@@ -2254,20 +2269,27 @@ fn write_const_decl(
     let raw_ty = trim_ascii_ws(text_of(db, sym.type_span));
     if db.nodes[rhs].kind == AstKind.ArrayLit && raw_ty.len > 0 && (db.nodes[rhs].flags & ARRAY_LIT_FLAG_REPEAT) == 0 {
         let arr_raw = trim_ascii_ws(text_of(db, db.nodes[rhs].span));
+        let col = sym_list_has_ns_collision(db, all_cst, sym_id);
         if db.nodes[rhs].first < 0 && count_array_elems(arr_raw) > 256 {
-            return write_chunked_array_const(text_of(db, sym.name_span), raw_ty, arr_raw, out);
+            var name:       u8[>..] = [];
+            var chunk_base: u8[>..] = [];
+            write_lean_sym_ident(db, sym_id, col, name);
+            write_sym_unquoted_base(db, sym_id, col, chunk_base);
+            return write_chunked_array_const(name[..], chunk_base[..], raw_ty, arr_raw, out);
         }
         if count_child_nodes(db, rhs) > 256 {
-            var name: u8[>..] = [];
-            write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), name);
-            write_chunked_array_nodes(db, st, name[..], raw_ty, rhs, out);
+            var name:       u8[>..] = [];
+            var chunk_base: u8[>..] = [];
+            write_lean_sym_ident(db, sym_id, col, name);
+            write_sym_unquoted_base(db, sym_id, col, chunk_base);
+            write_chunked_array_nodes(db, st, name[..], chunk_base[..], raw_ty, rhs, out);
             return true;
         }
     }
     out.append("def ");
     write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), out);
     out.append(" : ");
-    if raw_ty.len > 0 { write_lean_type(raw_ty, out); }
+    if raw_ty.len > 0 { write_lean_type_sym(db, st, sym.type_span.file_id, raw_ty, out); }
     else { out.append(infer_const_lean_type(db, sym, rhs)); }
     out.append(" := ");
     write_inline_expr(db, st, rhs, out, false);
@@ -2291,12 +2313,13 @@ fn count_child_nodes(db: const CompilerDb&, node_id: i32) -> i32 {
 // left as text: a single long #[...] takes Lean's elaborator past its
 // recursion depth (goose-crypto's CAST5_S, 2048 words).
 fn write_chunked_array_nodes(
-    db:     const CompilerDb&,
-    st:     const AnalysisState&,
-    name:   const u8[:],
-    raw_ty: const u8[:],
-    rhs:    i32,
-    out:    u8[>..]&,
+    db:         const CompilerDb&,
+    st:         const AnalysisState&,
+    name:       const u8[:],
+    chunk_base: const u8[:],
+    raw_ty:     const u8[:],
+    rhs:        i32,
+    out:        u8[>..]&,
 ) {
     var chunk_idx: i32 = 0;
     var in_chunk:  i32 = 0;
@@ -2310,7 +2333,7 @@ fn write_chunked_array_nodes(
                 chunk_idx = inc_i32(chunk_idx);
             }
             out.append("private def ");
-            out.append(name);
+            out.append(chunk_base);
             out.append("_c");
             format_int(out, chunk_idx);
             out.append(" : ");
@@ -2334,7 +2357,7 @@ fn write_chunked_array_nodes(
     out.append(" := (#[");
     for ci in inc_i32(chunk_idx) {
         if ci > 0 { out.append(", "); }
-        out.append(name);
+        out.append(chunk_base);
         out.append("_c");
         format_int(out, ci);
     }
@@ -2479,7 +2502,7 @@ fn write_skip_entry(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&, di
 }
 
 fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: const FnPlan) -> bool {
-    guard st.allow_io && plan.ret_is_void && plan.mut_ref_count == 0 && !plan.mangle_arity else {
+    guard st.allow_io && plan.ret_is_void && plan.mut_ref_count == 0 && !plan.mangle_arity && !plan.mangle_types else {
         return false;
     }
     guard count_fn_params(db, plan.fn_node) == 0 else { return false; }

@@ -109,7 +109,7 @@ recursive fn write_lean_type(raw: const u8[:], out: u8[>..]&) {
             }
         }
     }
-    out.append(lean_scalar_type(t));
+    write_lean_raw_ident(out, lean_scalar_type(t));
 }
 
 fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
@@ -233,6 +233,16 @@ fn write_ns_mangled_prefix(out: u8[>..]&, ns: const u8[:]) {
     out.append("__");
 }
 
+fn write_sym_unquoted_base(db: const CompilerDb&, sym_id: i32, ns_collide: bool, out: u8[>..]&) {
+    guard sym_id >= 0 && sym_id < db.symbols.len else { return; }
+    let raw_name = text_of(db, db.symbols[sym_id].name_span);
+    let ns = ns_of_qual(text_of(db, db.symbols[sym_id].qual_span));
+    if ns.len > 0 && ns_collide {
+        write_ns_mangled_prefix(out, ns);
+    }
+    out.append(strip_ns_prefix(raw_name));
+}
+
 fn write_lean_sym_ident(db: const CompilerDb&, sym_id: i32, ns_collide: bool, out: u8[>..]&) {
     guard sym_id >= 0 && sym_id < db.symbols.len else { return; }
     let raw_name = text_of(db, db.symbols[sym_id].name_span);
@@ -245,10 +255,44 @@ fn write_lean_sym_ident(db: const CompilerDb&, sym_id: i32, ns_collide: bool, ou
     write_lean_ident(out, raw_name);
 }
 
-fn write_mangled_param_ty(raw_ty: const u8[:], out: u8[>..]&) {
-    let t, _ = strip_ty_quals(raw_ty);
+fn write_mangled_array_tag(dim: const u8[:], out: u8[>..]&) {
+    let ak = classify_array_suffix(dim);
+    if ak == ArrayKind.Slice { out.append("_sl"); return; }
+    if ak == ArrayKind.Grow { out.append("_gv"); return; }
+    if ak == ArrayKind.GrowShrink { out.append("_gs"); return; }
+    if ak == ArrayKind.Bounded {
+        out.append("_bv");
+        let n = trim_ascii_ws(if slice_starts_with(dim, "..") { dim[2..] } else { dim });
+        for b in n {
+            if (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { out.push(b); }
+        }
+        return;
+    }
+    if ak == ArrayKind.Fixed {
+        out.append("_a");
+        for b in dim {
+            if (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { out.push(b); }
+        }
+        return;
+    }
+    out.push('_');
+}
+
+recursive fn write_mangled_param_ty(raw_ty: const u8[:], out: u8[>..]&) {
+    let t, is_opt = strip_ty_quals(raw_ty);
+    if is_opt { out.append("opt_"); }
+    if slice_ends_with(t, "]") {
+        let lb = find_outer_bracket(t);
+        if lb > 0 && inc_i64(lb) < t.len {
+            let elem = trim_ascii_ws(t[..lb]);
+            let dim = trim_ascii_ws(t[inc_i64(lb)..dec_i64(t.len)]);
+            write_mangled_param_ty(elem, out);
+            write_mangled_array_tag(dim, out);
+            return;
+        }
+    }
     for b in t {
-        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9');
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
         if ok { out.push(b); }
         else if b == '[' || b == ']' || b == ':' || b == '.' || b == '>' || b == '<' || b == ' ' {
             if out.len == 0 || out[dec_i64(out.len)] != '_' { out.push('_'); }
@@ -678,10 +722,11 @@ fn count_array_elems(raw: const u8[:]) -> i32 {
 }
 
 fn write_chunked_array_const(
-    name:   const u8[:],
-    raw_ty: const u8[:],
-    raw:    const u8[:],
-    out:    u8[>..]&,
+    name:       const u8[:],
+    chunk_base: const u8[:],
+    raw_ty:     const u8[:],
+    raw:        const u8[:],
+    out:        u8[>..]&,
 ) -> bool {
     var clean: u8[>..] = [];
     strip_goose_comments(raw, clean);
@@ -697,7 +742,7 @@ fn write_chunked_array_const(
         if p.len > 0 {
             if !opened {
                 out.append("private def ");
-                write_lean_ident(out, name);
+                out.append(chunk_base);
                 out.append("_c");
                 format_int(out, chunk_idx);
                 out.append(" : ");
@@ -709,7 +754,7 @@ fn write_chunked_array_const(
                 out.append("]\n\n");
                 chunk_idx = inc_i32(chunk_idx);
                 out.append("private def ");
-                write_lean_ident(out, name);
+                out.append(chunk_base);
                 out.append("_c");
                 format_int(out, chunk_idx);
                 out.append(" : ");
@@ -728,14 +773,14 @@ fn write_chunked_array_const(
     }
     if opened { out.append("]\n\n"); }
     out.append("def ");
-    write_lean_ident(out, name);
+    out.append(name);
     out.append(" : ");
     write_lean_type(raw_ty, out);
     out.append(" := (#[");
     let num_chunks = inc_i32(chunk_idx);
     for ci in num_chunks {
         if ci > 0 { out.append(", "); }
-        write_lean_ident(out, name);
+        out.append(chunk_base);
         out.append("_c");
         format_int(out, ci);
     }

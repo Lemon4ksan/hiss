@@ -28,6 +28,24 @@ open HissTests.Gen.Basic
 #guard low_mask 3 == .ok 7
 -- Across the chunks of a 260-element constant.
 #guard big_at 255 == .ok 255 && big_at 256 == .ok 256 && big_at 259 == .ok 259
+-- Self-assign keeps the call return value (matches goose run `99 99`).
+#guard self_assign_ref 0 == (99, 99)
+-- Struct names differing only in `_` reach distinct overloads.
+#guard underscore_ovl 3 == 1323
+-- Untyped literal expressions inside block, if, and unary casts.
+#guard cast_block_mask 3 == .ok 7
+#guard cast_if_mask 3 == .ok 7 && cast_if_mask 1 == .ok 1
+#guard cast_tilde_shift 3 == 247
+#guard cast_neg_bin == 253
+-- Chunked array constant and struct named after Lean keywords.
+#guard big_end_at 255 == .ok 255 && big_end_at 256 == .ok 256 && big_end_at 259 == .ok 259
+#guard kw_struct_val 42 == 47
+
+theorem self_assign_ref_returns_99 (c : Int64) : self_assign_ref c = (99, 99) := by
+  simp [self_assign_ref, get4_i64]
+
+theorem cast_if_mask_le_two (k : Int64) (h : ¬ (k > 2)) : cast_if_mask k = .ok 1 := by
+  simp [cast_if_mask, h, Hiss.cast]
 
 theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
   simp [Gen.Basic.emod, Hiss.emod]
