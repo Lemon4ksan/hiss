@@ -15,6 +15,7 @@
 // CHECK: trunc 44
 // CHECK: mix 3923430328
 // CHECK: widen_ref 8589934590 12
+// CHECK: vols 4008
 
 // Phase 0 scalar fixture translated to lean/HissTests/Gen/Basic.lean.
 import std;
@@ -90,6 +91,24 @@ fn widen_ref(c: i64&) -> u64 {
     return x + y;
 }
 
+// Overloads of one arity, told apart by their parameter types.
+struct Sq { s: i64 = 0, }
+struct Cu { c: i64 = 0, }
+
+fn vol(x: const Sq&) -> i64 {
+    return x.s * x.s;
+}
+
+fn vol(x: const Cu&) -> i64 {
+    return x.c * x.c * x.c;
+}
+
+fn vols(n: i64) -> i64 {
+    let q = Sq { s: n };
+    let c = Cu { c: n };
+    return vol(q) * 1000 + vol(c);
+}
+
 fn main() {
     print("emod ", emod(-7, 3));
     print("tdiv ", tdiv(-7, 3));
@@ -105,4 +124,5 @@ fn main() {
     print("mix ", mix(0x12345678, 0x0f0f0f0f));
     var c: i64 = 0;
     print("widen_ref ", widen_ref(c), " ", c);
+    print("vols ", vols(2));
 }
