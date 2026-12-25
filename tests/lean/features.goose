@@ -92,6 +92,7 @@
 // CHECK: mut_ref_call_widen_ok
 // CHECK: overload_types_ok
 // CHECK: cast_literal_operand_ok
+// CHECK: big_array_chunks_ok
 
 import std;
 import hiss from "../..";
@@ -673,4 +674,11 @@ fn main() {
         "cast_literal_operand_ok",
         rel,
     );
+    var big: u8[>..] = [];
+    big.append("let TBL: u32[300] = [");
+    for i in 300 {
+        big.append("7, ");
+    }
+    big.append("]; fn at(i: i64) -> u32 { return TBL[i]; }");
+    check_emit(big[..], "def TBL : Array UInt32 := (#[TBL_c0, TBL_c1] : Array (Array UInt32)).flatten", "big_array_chunks_ok", rel);
 }
