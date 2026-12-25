@@ -3,7 +3,8 @@
 
 // RUN: goose build -O2 -o %t.exe %s
 // RUN: %t.exe
-// CHECK: float_skip_ok
+// CHECK: extern_skip_ok
+// CHECK: io_skip_ok
 // CHECK: unknown_skip_ok
 // CHECK: rec_skip_ok
 // CHECK: defer_skip_ok
@@ -13,7 +14,6 @@
 // CHECK: mut_byte_slice_ret_skip_ok
 // CHECK: mut_i32_slice_ret_skip_ok
 // CHECK: byte_buf_slice_ret_skip_ok
-// CHECK: nested_slice_skip_ok
 // CHECK: two_struct_mut_ref_skip_ok
 // CHECK: struct_ref_field_skip_ok
 // CHECK: subslice_alias_write_skip_ok
@@ -62,21 +62,27 @@ fn check_skip(src: const u8[:], out_needle: const u8[:], diag_needle: const u8[:
 
 fn main() {
     check_skip(
-        "fn f(x: f64) -> f64 { return x; }",
-        "-- hiss: skipped f: unsupported unsupported parameter type",
-        "unsupported parameter type",
-        "float_skip_ok",
+        "extern fn ext_f(x: i32) -> i32 = \"c_ext_f\"; fn caller(x: i32) -> i32 { return ext_f(x); }",
+        "-- hiss: skipped ext_f: unsupported extern fn",
+        "extern fn",
+        "extern_skip_ok",
     );
     check_skip(
         "fn g(x: i32) { print(x); }",
-        "-- hiss: skipped g: unsupported call to unknown or stdlib fn print",
-        "call to unknown or stdlib fn print",
+        "-- hiss: skipped g: unsupported io builtin (use --io) print",
+        "io builtin (use --io) print",
+        "io_skip_ok",
+    );
+    check_skip(
+        "fn g(x: i32) { missing_fn(x); }",
+        "-- hiss: skipped g: unsupported call to unknown or stdlib fn missing_fn",
+        "call to unknown or stdlib fn missing_fn",
         "unknown_skip_ok",
     );
     check_skip(
-        "recursive fn fact(n: i32) -> i32 { if n <= 1 { return 1; } return n * fact(n - 1); }",
-        "-- hiss: skipped fact: unsupported recursive fn",
-        "recursive fn",
+        "fn a() { b(); } fn b() { a(); }",
+        "-- hiss: skipped a: unsupported recursion or call cycle",
+        "recursion or call cycle",
         "rec_skip_ok",
     );
     check_skip(
@@ -116,16 +122,10 @@ fn main() {
         "mut_i32_slice_ret_skip_ok",
     );
     check_skip(
-        "fn f(out: u8[>..]&, s: const u8[:]) -> const u8[:] { out.push(0); return s; }",
+        "fn f(out: u8[>..]&, s: const u8[:]) -> const u8[:] { out.push(0); return out[..]; }",
         "-- hiss: skipped f: unsupported slice return with mutable buffer param",
         "slice return with mutable buffer param",
         "byte_buf_slice_ret_skip_ok",
-    );
-    check_skip(
-        "fn f(s: const u8[:][:]) -> i64 { return s.len; }",
-        "-- hiss: skipped f: unsupported unsupported parameter type",
-        "unsupported parameter type",
-        "nested_slice_skip_ok",
     );
     check_skip(
         "struct S { x: i32 = 0, } fn f(a: S&, b: S&) { a.x = b.x; }",

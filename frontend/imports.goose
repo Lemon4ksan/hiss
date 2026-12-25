@@ -13,7 +13,10 @@ import .parser;
 fn is_stdlib_import(name: const u8[:]) -> bool {
     if name == "std" || name == "os" || name == "json" || name == "math" { return true; }
     if name == "io" || name == "random" || name == "threads" { return true; }
-    return name == "dictionary" || name == "slot_pool" || name == "slice_pool";
+    if name == "dictionary" || name == "slot_pool" || name == "slice_pool" { return true; }
+    if name == "base64" || name == "binary" || name == "csv" || name == "exception" { return true; }
+    if name == "ffi" || name == "mat" || name == "path" || name == "quat" { return true; }
+    return name == "regex" || name == "time" || name == "vec";
 }
 
 fn norm_slashes(raw: const u8[:], out: u8[>..]&) {
@@ -22,14 +25,6 @@ fn norm_slashes(raw: const u8[:], out: u8[>..]&) {
         let b = raw[i];
         out.push(if b == '\\' { '/' } else { b });
     }
-}
-
-fn strip_after_marker(s: const u8[:], marker: const u8[:]) -> const u8[:] {
-    let idx = slice_find(s, marker);
-    guard idx >= 0 && idx <= s.len else { return s; }
-    let tail = s[idx..];
-    guard marker.len < tail.len else { return s; }
-    return tail[marker.len..];
 }
 
 fn clean_display_path(raw: const u8[:], root_dir: const u8[:], out: u8[>..]&) {
@@ -137,9 +132,13 @@ fn load_and_parse_file(
         if is_target { db.files[existing].is_target = true; }
         return existing;
     }
-    let text_start = db.text.len as i32;
-    guard read_file(disk_path, db.text) else { return -1; }
-    let text_len = sub_i32(db.text.len as i32, text_start);
+    let text_start = db.text.len;
+    guard text_start <= 2147483647 else { return -1; }
+    if !read_file(disk_path, db.text) {
+        db.text.resize(text_start);
+        return -1;
+    }
+    let text_len = sub_i32(db.text.len as i32, text_start as i32);
     let path_sp = put_text(db, disp[..]);
     let disk_sp = put_text(db, disk_path);
 
@@ -147,7 +146,7 @@ fn load_and_parse_file(
     db.files.push(SourceFile {
         path_span:   path_sp,
         disk_span:   disk_sp,
-        text_start:  text_start,
+        text_start:  text_start as i32,
         text_len:    text_len,
         is_target:   is_target,
         visit_state: VisitState.Unvisited,
@@ -244,6 +243,10 @@ fn resolve_import_disk_path(
     if try_dotted_in_base(root_dir, slash_rel[..], last_seg[..], out) { return true; }
     let parent = parent_of_dir(cur_dir);
     if try_dotted_in_base(parent, slash_rel[..], last_seg[..], out) { return true; }
+    var stdlib_dir: u8[>..] = [];
+    if env("GOOSE_STDLIB", stdlib_dir) && stdlib_dir.len > 0 {
+        if try_dotted_in_base(stdlib_dir[..], slash_rel[..], last_seg[..], out) { return true; }
+    }
     return try_dotted_in_base("../..", slash_rel[..], last_seg[..], out);
 }
 
@@ -272,6 +275,7 @@ fn should_follow_import(
     imp_text:   const u8[:],
 ) -> bool {
     if is_stdlib_import(imp_text) { return false; }
+    guard cfg.follow_imports else { return false; }
     if db.files[parent_fid].is_target { return true; }
     if slice_starts_with(imp_text, ".") { return true; }
     if target_pkg_matches_import(db, imp_text) { return true; }
@@ -292,7 +296,8 @@ fn resolve_and_load_dep(
     var cur_dir_buf: u8[>..] = [];
     cur_dir_buf.append(dir_of_path(disk_str));
     var cand: u8[>..] = [];
-    guard resolve_import_disk_path(cur_dir_buf[..], root_dir, imp_text, from_text, cand) else {
+    if !resolve_import_disk_path(cur_dir_buf[..], root_dir, imp_text, from_text, cand) {
+        record_diag(db, db.nodes[child].span, "imported module not found");
         return -1;
     }
     return load_and_parse_file(db, root_dir, cand[..], false);
@@ -399,7 +404,6 @@ fn preload_target_pkg_aggregators(db: CompilerDb&, root_dir: const u8[:], t_disk
         cur_dir.clear();
         cur_dir.append(pbuf[..]);
     }
-    try_preload_named_mod(db, root_dir, "wing");
     try_preload_named_mod(db, root_dir, base_name_of_path(norm_root[..]));
     let file_count = db.files.len;
     for fi in file_count {
@@ -423,7 +427,9 @@ fn resolve_import_graph(
         guard locate_seed_path(root_dir, t_raw, t_disk) else { return false; }
         let fid = load_and_parse_file(db, root_dir, t_disk[..], true);
         guard fid >= 0 else { return false; }
-        preload_target_pkg_aggregators(db, root_dir, t_disk[..]);
+        if cfg.follow_imports {
+            preload_target_pkg_aggregators(db, root_dir, t_disk[..]);
+        }
     }
     for r_idx in cfg.roots.len {
         let r_raw = cfg.roots[r_idx][..];

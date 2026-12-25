@@ -18,61 +18,96 @@ fn lean_ty_kind_name(k: TyKind) -> const u8[:] {
         U16 => "UInt16",
         U32 => "UInt32",
         U64 => "UInt64",
+        F32 => "Float32",
+        F64 => "Float",
         ByteSlice => "Array UInt8",
         ByteBuf => "Array UInt8",
         _ => "",
     };
 }
 
-fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
+fn strip_ty_quals(raw: const u8[:]) -> const u8[:], bool {
     var t = trim_ascii_ws(raw);
+    var is_opt = false;
+    if slice_ends_with(t, "?") && t.len > 1 {
+        is_opt = true;
+        t = trim_ascii_ws(t[..dec_i64(t.len)]);
+    }
+    let no_ref, _ = strip_ref_suffix_v2(t);
+    t = trim_ascii_ws(no_ref);
     if slice_starts_with(t, "const ") {
         t = trim_ascii_ws(t[6..]);
     }
-    if slice_ends_with(t, "&") {
-        t = trim_ascii_ws(t[..dec_i64(t.len)]);
+    if t.len >= 2 && t[0] == '(' && t[dec_i64(t.len)] == ')' {
+        t = trim_ascii_ws(t[1..dec_i64(t.len)]);
+        if slice_starts_with(t, "const ") {
+            t = trim_ascii_ws(t[6..]);
+        }
     }
-    if t == "u8[:]" || t == "u8[>..]" || is_bounded_byte_vec_ty(t) { return "Array UInt8"; }
-    let pk = ty_kind_from_prim_name(t);
+    return t, is_opt;
+}
+
+fn lean_scalar_type(raw: const u8[:]) -> const u8[:] {
+    let t, _ = strip_ty_quals(raw);
+    if t == "u8[:]" || t == "u8[>..]" || t == "u8[>..<]" || is_bounded_byte_vec_ty(t) { return "Array UInt8"; }
+    let pk = ty_kind_from_prim_name_v2(t);
     if pk != TyKind.Unknown { return lean_ty_kind_name(pk); }
     return strip_ns_prefix(t);
 }
 
-fn write_lean_type(raw: const u8[:], out: u8[>..]&) {
-    var t = trim_ascii_ws(raw);
-    if slice_starts_with(t, "const ") {
-        t = trim_ascii_ws(t[6..]);
+fn lean_type_needs_parens(raw: const u8[:]) -> bool {
+    let t, is_opt = strip_ty_quals(raw);
+    if is_opt { return true; }
+    if t == "u8[:]" || t == "u8[>..]" || t == "u8[>..<]" || is_bounded_byte_vec_ty(t) { return true; }
+    if slice_ends_with(t, "]") {
+        let lb = find_outer_bracket(t);
+        if lb > 0 && inc_i64(lb) < t.len {
+            let dim = trim_ascii_ws(t[inc_i64(lb)..dec_i64(t.len)]);
+            if classify_array_suffix(dim) != ArrayKind.None { return true; }
+        }
     }
-    if slice_ends_with(t, "&") {
-        t = trim_ascii_ws(t[..dec_i64(t.len)]);
+    return false;
+}
+
+recursive fn write_lean_array_type(elem: const u8[:], out: u8[>..]&) {
+    out.append("Array ");
+    if lean_type_needs_parens(elem) {
+        out.append("(");
+        write_lean_type(elem, out);
+        out.append(")");
+    } else {
+        write_lean_type(elem, out);
     }
-    if t == "u8[:]" || t == "u8[>..]" {
+}
+
+recursive fn write_lean_type(raw: const u8[:], out: u8[>..]&) {
+    let t, is_opt = strip_ty_quals(raw);
+    if is_opt {
+        out.append("Option ");
+        if lean_type_needs_parens(t) {
+            out.append("(");
+            write_lean_type(t, out);
+            out.append(")");
+        } else {
+            write_lean_type(t, out);
+        }
+        return;
+    }
+    if t == "u8[:]" || t == "u8[>..]" || t == "u8[>..<]" || is_bounded_byte_vec_ty(t) {
         out.append("Array UInt8");
         return;
     }
-    if slice_ends_with(t, "[>..]") && t.len > 5 {
-        let elem = trim_ascii_ws(t[..sub_i64(t.len, 5)]);
-        out.append("Array ");
-        let inner = lean_scalar_type(elem);
-        if slice_find(inner, " ") >= 0 { out.append("("); out.append(inner); out.append(")"); }
-        else { out.append(inner); }
-        return;
-    }
-    if slice_ends_with(t, "[:]") && t.len > 3 {
-        let elem = trim_ascii_ws(t[..sub_i64(t.len, 3)]);
-        out.append("Array ");
-        out.append(lean_scalar_type(elem));
-        return;
-    }
-    let farr_elem, is_farr = split_fixed_array_ty(t);
-    if is_farr {
-        out.append("Array ");
-        if farr_elem == "const u8[:]" || farr_elem == "u8[:]" {
-            out.append("(Array UInt8)");
-        } else {
-            out.append(lean_scalar_type(farr_elem));
+    if slice_ends_with(t, "]") {
+        let lb = find_outer_bracket(t);
+        if lb > 0 && inc_i64(lb) < t.len {
+            let elem = trim_ascii_ws(t[..lb]);
+            let dim = trim_ascii_ws(t[inc_i64(lb)..dec_i64(t.len)]);
+            let ak = classify_array_suffix(dim);
+            if ak != ArrayKind.None {
+                write_lean_array_type(elem, out);
+                return;
+            }
         }
-        return;
     }
     out.append(lean_scalar_type(t));
 }
@@ -86,36 +121,60 @@ fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
     if base == "popcount" { return "Hiss.popcount"; }
     if base == "mulhi_u64" { return "Hiss.mulhi_u64"; }
     if base == "read_u64le" { return "Hiss.read_u64le"; }
+    if base == "div_euclid" { return "Hiss.div_euclid"; }
+    if base == "rem" { return "Hiss.rem"; }
+    if base == "abort" || base == "panic" { return "Hiss.abort"; }
     if base == "ct_barrier_u8" || base == "ct_barrier_u32" || base == "ct_barrier_u64" { return "id"; }
     return "";
 }
 
-fn is_lean_kw_part1(s: const u8[:]) -> bool {
+fn is_lean_kw_core(s: const u8[:]) -> bool {
     if s == "def" || s == "fun" || s == "end" || s == "at" || s == "from" { return true; }
     if s == "have" || s == "show" || s == "by" || s == "do" || s == "then" { return true; }
-    if s == "else" || s == "if" || s == "match" || s == "with" || s == "let" { return true; }
-    if s == "in" || s == "open" || s == "namespace" || s == "section" || s == "theorem" { return true; }
-    if s == "where" || s == "structure" || s == "inductive" || s == "instance" { return true; }
-    return s == "class" || s == "deriving" || s == "mut" || s == "return" || s == "for";
+    return s == "else" || s == "if" || s == "match" || s == "with" || s == "let" || s == "in";
 }
 
-fn is_lean_kw_part2(s: const u8[:]) -> bool {
+fn is_lean_kw_decl(s: const u8[:]) -> bool {
+    if s == "open" || s == "namespace" || s == "section" || s == "theorem" || s == "where" { return true; }
+    if s == "structure" || s == "inductive" || s == "instance" || s == "class" || s == "deriving" { return true; }
+    if s == "extends" || s == "abbrev" || s == "axiom" || s == "import" || s == "export" { return true; }
+    return s == "opaque" || s == "partial" || s == "unsafe" || s == "mutual" || s == "nonrec";
+}
+
+fn is_lean_kw_ctrl(s: const u8[:]) -> bool {
+    if s == "mut" || s == "return" || s == "for" || s == "while" || s == "until" { return true; }
     if s == "unless" || s == "try" || s == "catch" || s == "finally" || s == "break" { return true; }
-    if s == "continue" || s == "repeat" || s == "macro" || s == "syntax" || s == "local" { return true; }
-    if s == "private" || s == "protected" || s == "variable" || s == "universe" { return true; }
-    if s == "example" || s == "abbrev" || s == "axiom" || s == "import" || s == "export" { return true; }
-    if s == "rec" || s == "nomatch" || s == "opaque" || s == "partial" || s == "unsafe" || s == "mutual" { return true; }
-    if s == "prefix" || s == "meta" || s == "matches" { return true; }
-    return s == "Type" || s == "Prop" || s == "Sort" || s == "true" || s == "false";
+    return s == "continue" || s == "repeat" || s == "nomatch" || s == "rec" || s == "matches";
+}
+
+fn is_lean_kw_meta(s: const u8[:]) -> bool {
+    if s == "macro" || s == "syntax" || s == "local" || s == "private" || s == "protected" { return true; }
+    if s == "variable" || s == "universe" || s == "example" || s == "prefix" || s == "meta" { return true; }
+    if s == "elab" || s == "infix" || s == "infixl" || s == "infixr" || s == "postfix" { return true; }
+    return s == "notation" || s == "scoped" || s == "attribute" || s == "module" || s == "public";
+}
+
+fn is_lean_kw_tactic(s: const u8[:]) -> bool {
+    if s == "sorry" || s == "admit" || s == "lemma" || s == "calc" || s == "conv" { return true; }
+    if s == "case" || s == "next" || s == "forall" || s == "exists" || s == "suffices" { return true; }
+    if s == "obtain" || s == "using" || s == "hiding" || s == "renaming" || s == "exposing" { return true; }
+    return s == "this" || s == "Type" || s == "Prop" || s == "Sort" || s == "true" || s == "false";
+}
+
+fn is_lean_kw_long(s: const u8[:]) -> bool {
+    if s == "set_option" || s == "initialize" || s == "precedence" || s == "elab_rules" { return true; }
+    if s == "macro_rules" || s == "coinductive" || s == "noncomputable" { return true; }
+    return s == "termination_by" || s == "decreasing_by";
 }
 
 fn is_lean_keyword(s: const u8[:]) -> bool {
-    guard s.len >= 2 && s.len <= 9 else { return false; }
-    return is_lean_kw_part1(s) || is_lean_kw_part2(s);
+    guard s.len >= 2 && s.len <= 14 else { return false; }
+    if s.len >= 10 { return is_lean_kw_long(s); }
+    if is_lean_kw_core(s) || is_lean_kw_decl(s) || is_lean_kw_ctrl(s) { return true; }
+    return is_lean_kw_meta(s) || is_lean_kw_tactic(s);
 }
 
-fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
-    let t = strip_ns_prefix(name);
+fn write_lean_raw_ident(out: u8[>..]&, t: const u8[:]) {
     if is_lean_keyword(t) {
         out.append("«");
         out.append(t);
@@ -123,6 +182,108 @@ fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
         return;
     }
     out.append(t);
+}
+
+fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
+    write_lean_raw_ident(out, strip_ns_prefix(name));
+}
+
+fn sym_kind_group(k: SymKind) -> u8 {
+    if k == SymKind.FnSym { return 1; }
+    if k == SymKind.StructSym || k == SymKind.EnumSym { return 2; }
+    if k == SymKind.ConstSym { return 3; }
+    return 0;
+}
+
+fn sym_has_ns_collision(db: const CompilerDb&, sym_id: i32) -> bool {
+    guard sym_id >= 0 && sym_id < db.symbols.len else { return false; }
+    let grp = sym_kind_group(db.symbols[sym_id].kind);
+    guard grp != 0 else { return false; }
+    let my_name = strip_ns_prefix(text_of(db, db.symbols[sym_id].name_span));
+    let my_ns = trim_ascii_ws(text_of(db, db.symbols[sym_id].qual_span));
+    for i in db.symbols.len {
+        let si = i as i32;
+        if si == sym_id || sym_kind_group(db.symbols[si].kind) != grp { continue; }
+        let other_name = strip_ns_prefix(text_of(db, db.symbols[si].name_span));
+        if other_name != my_name { continue; }
+        let other_ns = trim_ascii_ws(text_of(db, db.symbols[si].qual_span));
+        if other_ns != my_ns { return true; }
+    }
+    return false;
+}
+
+fn write_ns_mangled_prefix(out: u8[>..]&, ns: const u8[:]) {
+    for b in ns {
+        if b == ':' || b == '.' { out.push('_'); }
+        else { out.push(b); }
+    }
+    out.append("__");
+}
+
+fn write_lean_sym_ident(db: const CompilerDb&, sym_id: i32, out: u8[>..]&) {
+    guard sym_id >= 0 && sym_id < db.symbols.len else { return; }
+    let raw_name = text_of(db, db.symbols[sym_id].name_span);
+    let ns = trim_ascii_ws(text_of(db, db.symbols[sym_id].qual_span));
+    if ns.len > 0 && sym_has_ns_collision(db, sym_id) {
+        write_ns_mangled_prefix(out, ns);
+        out.append(strip_ns_prefix(raw_name));
+        return;
+    }
+    write_lean_ident(out, raw_name);
+}
+
+fn write_mangled_param_ty(raw_ty: const u8[:], out: u8[>..]&) {
+    let t, _ = strip_ty_quals(raw_ty);
+    for b in t {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9');
+        if ok { out.push(b); }
+        else if b == '[' || b == ']' || b == ':' || b == '.' || b == '>' || b == '<' || b == ' ' {
+            if out.len == 0 || out[dec_i64(out.len)] != '_' { out.push('_'); }
+        }
+    }
+}
+
+fn write_arity_suffix(arity: i32, out: u8[>..]&) {
+    out.push('_');
+    format_int(out, arity);
+}
+
+fn write_mangled_fn_ident(
+    db:           const CompilerDb&,
+    fn_node:      i32,
+    fn_sym:       i32,
+    mangle_arity: bool,
+    mangle_types: bool,
+    out:          u8[>..]&,
+) {
+    if !mangle_arity && !mangle_types {
+        if fn_sym >= 0 { write_lean_sym_ident(db, fn_sym, out); }
+        else { write_lean_ident(out, text_of(db, db.nodes[fn_node].span)); }
+        return;
+    }
+    let ns = if fn_sym >= 0 && fn_sym < db.symbols.len {
+        trim_ascii_ws(text_of(db, db.symbols[fn_sym].qual_span))
+    } else {
+        ""
+    };
+    if ns.len > 0 && fn_sym >= 0 && sym_has_ns_collision(db, fn_sym) {
+        write_ns_mangled_prefix(out, ns);
+    }
+    out.append(strip_ns_prefix(text_of(db, db.nodes[fn_node].span)));
+    if mangle_arity {
+        write_arity_suffix(count_fn_params(db, fn_node), out);
+    }
+    if mangle_types {
+        var child = db.nodes[fn_node].first;
+        for step in db.nodes.len {
+            guard child >= 0 && child < db.nodes.len else { break; }
+            if db.nodes[child].kind == AstKind.ParamDecl {
+                out.append("__");
+                write_mangled_param_ty(text_of(db, db.nodes[child].aux_span), out);
+            }
+            child = db.nodes[child].next;
+        }
+    }
 }
 
 fn write_lean_int_lit(out: u8[>..]&, raw: const u8[:]) {
@@ -134,21 +295,49 @@ fn write_lean_int_lit(out: u8[>..]&, raw: const u8[:]) {
     }
 }
 
-fn hex_nibble(b: u8) -> i32 {
-    if b >= '0' && b <= '9' { return b - '0'; }
-    if b >= 'a' && b <= 'f' { return 10 + (b - 'a'); }
-    if b >= 'A' && b <= 'F' { return 10 + (b - 'A'); }
-    return 0;
+fn write_lean_float_lit(out: u8[>..]&, raw: const u8[:]) {
+    let t = trim_ascii_ws(raw);
+    for b in t {
+        if b != '_' {
+            out.push(b);
+        }
+    }
+}
+
+fn hex_nibble_checked(b: u8) -> i32, bool {
+    if b >= '0' && b <= '9' { return b - '0', true; }
+    if b >= 'a' && b <= 'f' { return 10 + (b - 'a'), true; }
+    if b >= 'A' && b <= 'F' { return 10 + (b - 'A'), true; }
+    return 0, false;
+}
+
+fn decode_utf8_char(s: const u8[:]) -> i64 {
+    guard s.len > 0 else { return 0; }
+    let b0 = s[0] as i64;
+    if b0 < 0x80 || s.len < 2 { return b0; }
+    if (b0 & 0xE0) == 0xC0 && s.len >= 2 {
+        return ((b0 & 0x1F) << 6) | ((s[1] as i64) & 0x3F);
+    }
+    if (b0 & 0xF0) == 0xE0 && s.len >= 3 {
+        return ((b0 & 0x0F) << 12) | (((s[1] as i64) & 0x3F) << 6) | ((s[2] as i64) & 0x3F);
+    }
+    if (b0 & 0xF8) == 0xF0 && s.len >= 4 {
+        return ((b0 & 0x07) << 18) | (((s[1] as i64) & 0x3F) << 12)
+            | (((s[2] as i64) & 0x3F) << 6) | ((s[3] as i64) & 0x3F);
+    }
+    return b0;
 }
 
 fn decode_char_literal(raw: const u8[:]) -> i64 {
     let t = trim_ascii_ws(raw);
-    guard t.len >= 3 && t[0] == '\'' else { return 0; }
-    if t[1] != '\\' {
-        return t[1];
+    guard t.len >= 3 && t[0] == '\'' && t[dec_i64(t.len)] == '\'' else { return 0; }
+    let inner = t[1..dec_i64(t.len)];
+    guard inner.len > 0 else { return 0; }
+    if inner[0] != '\\' {
+        return decode_utf8_char(inner);
     }
-    guard t.len >= 4 else { return 0; }
-    let esc = t[2];
+    guard inner.len >= 2 else { return 0; }
+    let esc = inner[1];
     if esc == 'n' { return 10; }
     if esc == 'r' { return 13; }
     if esc == 't' { return 9; }
@@ -156,33 +345,97 @@ fn decode_char_literal(raw: const u8[:]) -> i64 {
     if esc == '\\' { return 92; }
     if esc == '\'' { return 39; }
     if esc == '"' { return 34; }
-    if esc == 'x' && t.len >= 6 {
-        return hex_nibble(t[3]) * 16 + hex_nibble(t[4]);
+    if esc == 'x' && inner.len >= 4 {
+        let hi, hok = hex_nibble_checked(inner[2]);
+        let lo, lok = hex_nibble_checked(inner[3]);
+        if hok && lok { return hi * 16 + lo; }
+        return 0;
     }
     return esc;
 }
 
-fn decode_str_escape(inner: const u8[:], pos: i64) -> u8, i64 {
+fn decode_str_escape(inner: const u8[:], pos: i64) -> u8, i64, bool {
     let next = inc_i64(pos);
-    guard next < inner.len else { return '\\', pos; }
+    guard next < inner.len else { return '\\', pos, false; }
     let esc = inner[next];
-    if esc == 'n' { return 10, next; }
-    if esc == 'r' { return 13, next; }
-    if esc == 't' { return 9, next; }
-    if esc == '0' { return 0, next; }
-    if esc == '\\' { return 92, next; }
-    if esc == '"' { return 34, next; }
-    if esc == '\'' { return 39, next; }
-    if esc == 'x' && add_i64(pos, 3) < inner.len {
-        let hi = hex_nibble(inner[add_i64(pos, 2)]);
-        let lo = hex_nibble(inner[add_i64(pos, 3)]);
-        return (hi * 16 + lo) as! u8, add_i64(pos, 3);
+    if esc == 'n' { return 10, next, true; }
+    if esc == 'r' { return 13, next, true; }
+    if esc == 't' { return 9, next, true; }
+    if esc == '0' { return 0, next, true; }
+    if esc == '\\' { return 92, next, true; }
+    if esc == '"' { return 34, next, true; }
+    if esc == '\'' { return 39, next, true; }
+    if esc == 'x' {
+        guard add_i64(pos, 3) < inner.len else { return 0, next, false; }
+        let hi, hok = hex_nibble_checked(inner[add_i64(pos, 2)]);
+        let lo, lok = hex_nibble_checked(inner[add_i64(pos, 3)]);
+        if !hok || !lok { return 0, add_i64(pos, 3), false; }
+        return (hi * 16 + lo) as! u8, add_i64(pos, 3), true;
     }
-    return esc, next;
+    return esc, next, false;
+}
+
+fn write_raw_bytes_slice(out: u8[>..]&, s: const u8[:]) {
+    if s.len == 0 {
+        out.append("(#[] : Array UInt8)");
+        return;
+    }
+    out.append("(#[");
+    for i in s.len {
+        if i > 0 { out.append(", "); }
+        format_int(out, s[i]);
+    }
+    out.append("] : Array UInt8)");
+}
+
+fn write_lean_raw_string_lit(out: u8[>..]&, t: const u8[:]) {
+    let inner = t[3..sub_i64(t.len, 3)];
+    var norm: u8[>..] = [];
+    var i:    i64     = 0;
+    for step in inner.len {
+        guard i < inner.len else { break; }
+        if inner[i] == '\r' && inc_i64(i) < inner.len && inner[inc_i64(i)] == '\n' {
+            norm.push('\n');
+            i = add_i64(i, 2);
+            continue;
+        }
+        norm.push(inner[i]);
+        i = inc_i64(i);
+    }
+    if slice_find(norm[..], "\n") < 0 {
+        write_raw_bytes_slice(out, norm[..]);
+        return;
+    }
+    var body = norm[..];
+    if body.len > 0 && body[0] == '\n' { body = body[1..]; }
+    var last_nl: i64 = -1;
+    for j in body.len {
+        if body[j] == '\n' { last_nl = j; }
+    }
+    let indent_len = if last_nl >= 0 { sub_i64(dec_i64(body.len), last_nl) } else { 0 };
+    let content = if last_nl >= 0 { body[..last_nl] } else { body };
+    var dedented:   u8[>..] = [];
+    var line_start: i64     = 0;
+    for step in inc_i64(content.len) {
+        let rem = content[line_start..];
+        let nl = slice_find(rem, "\n");
+        let line_end = if nl >= 0 { add_i64(line_start, nl) } else { content.len };
+        let line = content[line_start..line_end];
+        let skip = if indent_len <= line.len { indent_len } else { line.len };
+        if line_start > 0 { dedented.push('\n'); }
+        dedented.append(line[skip..]);
+        if nl < 0 { break; }
+        line_start = inc_i64(line_end);
+    }
+    write_raw_bytes_slice(out, dedented[..]);
 }
 
 fn write_lean_byte_array_lit(out: u8[>..]&, raw: const u8[:]) {
     let t = trim_ascii_ws(raw);
+    if t.len >= 6 && slice_starts_with(t, "\"\"\"") && slice_ends_with(t, "\"\"\"") {
+        write_lean_raw_string_lit(out, t);
+        return;
+    }
     guard t.len >= 2 && t[0] == '"' && t[dec_i64(t.len)] == '"' else {
         out.append("(#[] : Array UInt8)");
         return;
@@ -199,7 +452,7 @@ fn write_lean_byte_array_lit(out: u8[>..]&, raw: const u8[:]) {
         guard i < inner.len else { break; }
         var b = inner[i];
         if b == '\\' {
-            let db, ni = decode_str_escape(inner, i);
+            let db, ni, _ = decode_str_escape(inner, i);
             b = db;
             i = ni;
         }
@@ -211,9 +464,62 @@ fn write_lean_byte_array_lit(out: u8[>..]&, raw: const u8[:]) {
     out.append("] : Array UInt8)");
 }
 
-fn split_array_elem(s: const u8[:]) -> const u8[:], const u8[:], bool {
+fn strip_goose_comments(s: const u8[:], out: u8[>..]&) {
+    var quote:   u8   = 0;
+    var esc:     bool = false;
+    var bdepth:  i32  = 0;
+    var in_line: bool = false;
+    var i:       i64  = 0;
+    for step in s.len {
+        guard i < s.len else { break; }
+        let b = s[i];
+        if in_line {
+            if b == '\n' { in_line = false; out.push('\n'); }
+            i = inc_i64(i);
+            continue;
+        }
+        if bdepth > 0 {
+            if b == '/' && inc_i64(i) < s.len && s[inc_i64(i)] == '*' {
+                bdepth = inc_i32(bdepth);
+                i = add_i64(i, 2);
+                continue;
+            }
+            if b == '*' && inc_i64(i) < s.len && s[inc_i64(i)] == '/' {
+                bdepth = dec_i32(bdepth);
+                i = add_i64(i, 2);
+                continue;
+            }
+            i = inc_i64(i);
+            continue;
+        }
+        if esc { esc = false; out.push(b); i = inc_i64(i); continue; }
+        if quote != 0 {
+            if b == '\\' { esc = true; }
+            else if b == quote { quote = 0; }
+            out.push(b);
+            i = inc_i64(i);
+            continue;
+        }
+        if b == '/' && inc_i64(i) < s.len && s[inc_i64(i)] == '/' {
+            in_line = true;
+            i = add_i64(i, 2);
+            continue;
+        }
+        if b == '/' && inc_i64(i) < s.len && s[inc_i64(i)] == '*' {
+            bdepth = 1;
+            i = add_i64(i, 2);
+            continue;
+        }
+        if b == '\'' || b == '"' { quote = b; }
+        out.push(b);
+        i = inc_i64(i);
+    }
+}
+
+fn split_top_delim(s: const u8[:], delim: u8) -> const u8[:], const u8[:], bool {
     var quote: u8   = 0;
     var esc:   bool = false;
+    var depth: i32  = 0;
     for i in s.len {
         let b = s[i];
         if esc { esc = false; continue; }
@@ -223,7 +529,9 @@ fn split_array_elem(s: const u8[:]) -> const u8[:], const u8[:], bool {
             continue;
         }
         if b == '\'' || b == '"' { quote = b; continue; }
-        if b == ',' {
+        if b == '(' || b == '[' || b == '{' { depth = inc_i32(depth); continue; }
+        if (b == ')' || b == ']' || b == '}') && depth > 0 { depth = dec_i32(depth); continue; }
+        if b == delim && depth == 0 {
             let head = s[..i];
             let tail = if inc_i64(i) <= s.len { s[inc_i64(i)..] } else { "" };
             return head, tail, true;
@@ -232,34 +540,108 @@ fn split_array_elem(s: const u8[:]) -> const u8[:], const u8[:], bool {
     return s, "", false;
 }
 
-fn write_lean_array_elem(raw: const u8[:], out: u8[>..]&) {
+fn split_array_elem(s: const u8[:]) -> const u8[:], const u8[:], bool {
+    return split_top_delim(s, ',');
+}
+
+fn write_lean_const_struct_lit(raw: const u8[:], out: u8[>..]&) -> bool {
+    let lb = slice_find(raw, "{");
+    guard lb >= 0 && slice_ends_with(raw, "}") else { return false; }
+    let tname = trim_ascii_ws(raw[..lb]);
+    let inner = trim_ascii_ws(raw[inc_i64(lb)..dec_i64(raw.len)]);
+    if tname.len > 0 { out.append("({ "); } else { out.append("{ "); }
+    var rest = inner;
+    var first = true;
+    for step in inc_i64(inner.len) {
+        let part, tail, has_comma = split_top_delim(rest, ',');
+        let p = trim_ascii_ws(part);
+        if p.len > 0 && p != ".." {
+            let col = slice_find(p, ":");
+            guard col > 0 && inc_i64(col) < p.len else { return false; }
+            let fname = trim_ascii_ws(p[..col]);
+            let fval = trim_ascii_ws(p[inc_i64(col)..]);
+            if !first { out.append(", "); }
+            write_lean_ident(out, fname);
+            out.append(" := ");
+            if !write_lean_array_elem_checked(fval, out) { return false; }
+            first = false;
+        }
+        if !has_comma { break; }
+        rest = tail;
+    }
+    if tname.len > 0 {
+        out.append(" } : ");
+        write_lean_ident(out, tname);
+        out.append(")");
+    } else {
+        out.append(" }");
+    }
+    return true;
+}
+
+fn is_plain_ident_str(s: const u8[:]) -> bool {
+    guard s.len > 0 else { return false; }
+    for i in s.len {
+        let b = s[i];
+        let al = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_';
+        let num = b >= '0' && b <= '9';
+        if i == 0 && !al { return false; }
+        if !al && !num && b != ':' && b != '.' { return false; }
+    }
+    return true;
+}
+
+recursive fn write_lean_array_elem_checked(raw: const u8[:], out: u8[>..]&) -> bool {
     let p = trim_ascii_ws(raw);
-    guard p.len > 0 else { return; }
+    guard p.len > 0 else { return true; }
+    if p == "true" || p == "false" {
+        out.append(p);
+        return true;
+    }
     if p[0] == '\'' {
         format_int(out, decode_char_literal(p));
-        return;
+        return true;
     }
     if p[0] == '"' {
         write_lean_byte_array_lit(out, p);
-        return;
+        return true;
+    }
+    if p[0] == '[' && slice_ends_with(p, "]") {
+        write_lean_array_lit_clean(trim_ascii_ws(p[1..dec_i64(p.len)]), out);
+        return true;
+    }
+    if slice_find(p, "{") >= 0 && slice_ends_with(p, "}") {
+        return write_lean_const_struct_lit(p, out);
     }
     if (p[0] >= '0' && p[0] <= '9') || p[0] == '-' {
+        if slice_find(p, " ") >= 0 || slice_find(p, "&") >= 0 || slice_find(p, "|") >= 0
+            || slice_find(p, "<") >= 0 || slice_find(p, ">") >= 0 {
+            return false;
+        }
         write_lean_int_lit(out, p);
-        return;
+        return true;
     }
+    guard is_plain_ident_str(p) else { return false; }
     let clean = strip_ns_prefix(p);
     let dot = slice_find(clean, ".");
     if dot > 0 && inc_i64(dot) < clean.len {
         write_lean_ident(out, trim_ascii_ws(clean[..dot]));
         out.append(".");
         write_lean_ident(out, trim_ascii_ws(clean[inc_i64(dot)..]));
-        return;
+        return true;
     }
     write_lean_ident(out, clean);
+    return true;
+}
+
+recursive fn write_lean_array_elem(raw: const u8[:], out: u8[>..]&) {
+    let _ = write_lean_array_elem_checked(raw, out);
 }
 
 fn count_array_elems(raw: const u8[:]) -> i32 {
-    var rest = trim_ascii_ws(raw);
+    var clean: u8[>..] = [];
+    strip_goose_comments(raw, clean);
+    var rest = trim_ascii_ws(clean[..]);
     guard rest.len > 0 else { return 0; }
     var count: i32 = 0;
     for step in inc_i64(rest.len) {
@@ -278,12 +660,15 @@ fn write_chunked_array_const(
     raw_ty: const u8[:],
     raw:    const u8[:],
     out:    u8[>..]&,
-) {
-    let t = trim_ascii_ws(raw);
+) -> bool {
+    var clean: u8[>..] = [];
+    strip_goose_comments(raw, clean);
+    let t = trim_ascii_ws(clean[..]);
     var rest = t;
     var chunk_idx: i32 = 0;
     var in_chunk:  i32 = 0;
     var opened = false;
+    var ok = true;
     for step in inc_i64(t.len) {
         let part, tail, has_comma = split_array_elem(rest);
         let p = trim_ascii_ws(part);
@@ -313,7 +698,7 @@ fn write_chunked_array_const(
                 out.append(", ");
                 if (in_chunk % 16) == 0 { out.append("\n  "); }
             }
-            write_lean_array_elem(p, out);
+            if !write_lean_array_elem_checked(p, out) { ok = false; }
             in_chunk = inc_i32(in_chunk);
         }
         if !has_comma { break; }
@@ -335,12 +720,22 @@ fn write_chunked_array_const(
     out.append("] : Array (");
     write_lean_type(raw_ty, out);
     out.append(")).flatten\n\n");
+    return ok;
 }
 
-fn write_lean_array_lit(raw: const u8[:], out: u8[>..]&) {
-    let t = trim_ascii_ws(raw);
+recursive fn write_lean_array_lit_clean(t: const u8[:], out: u8[>..]&) {
     if t.len == 0 {
         out.append("#[]");
+        return;
+    }
+    let val_part, cnt_part, has_semi = split_top_delim(t, ';');
+    if has_semi {
+        out.append("(Array.replicate ");
+        let c = trim_ascii_ws(cnt_part);
+        write_lean_int_lit(out, c);
+        out.append(" (");
+        write_lean_array_elem(val_part, out);
+        out.append("))");
         return;
     }
     var rest = t;
@@ -365,29 +760,49 @@ fn write_lean_array_lit(raw: const u8[:], out: u8[>..]&) {
     out.append("]");
 }
 
-fn write_lean_default_expr(raw: const u8[:], out: u8[>..]&) {
-    let t = trim_ascii_ws(raw);
-    guard slice_starts_with(t, "default<") && slice_ends_with(t, ">()") && t.len > 11 else {
-        out.append("default");
+fn write_lean_array_lit(raw: const u8[:], out: u8[>..]&) {
+    if slice_find(raw, "//") < 0 && slice_find(raw, "/*") < 0 {
+        write_lean_array_lit_clean(trim_ascii_ws(raw), out);
         return;
     }
-    let ty_s = trim_ascii_ws(t[8..sub_i64(t.len, 3)]);
-    let elem_s, is_farr = split_fixed_array_ty(ty_s);
+    var clean: u8[>..] = [];
+    strip_goose_comments(raw, clean);
+    write_lean_array_lit_clean(trim_ascii_ws(clean[..]), out);
+}
+
+fn is_all_ascii_digits(s: const u8[:]) -> bool {
+    guard s.len > 0 else { return false; }
+    for b in s {
+        guard b >= '0' && b <= '9' else { return false; }
+    }
+    return true;
+}
+
+recursive fn write_lean_default_ty(raw_ty: const u8[:], out: u8[>..]&) {
+    let ty_s, is_opt = strip_ty_quals(raw_ty);
+    if is_opt {
+        out.append("(none : ");
+        write_lean_type(raw_ty, out);
+        out.append(")");
+        return;
+    }
+    let elem_s, dim, is_farr = split_fixed_array_ty_v2(ty_s);
     if is_farr {
-        var lb: i64 = -1;
-        for i in ty_s.len {
-            if ty_s[i] == '[' { lb = i; }
-        }
-        let dim = if lb >= 0 && inc_i64(lb) < dec_i64(ty_s.len) {
-            trim_ascii_ws(ty_s[inc_i64(lb)..dec_i64(ty_s.len)])
-        } else {
-            "0"
-        };
         out.append("(Array.replicate ");
-        out.append(dim);
-        out.append(" (default : ");
-        write_lean_type(elem_s, out);
-        out.append("))");
+        if is_all_ascii_digits(dim) {
+            out.append(dim);
+        } else {
+            out.append("(");
+            write_lean_ident(out, dim);
+            out.append(").toNatClampNeg");
+        }
+        out.append(" ");
+        write_lean_default_ty(elem_s, out);
+        out.append(")");
+        return;
+    }
+    if ty_s == "u8[:]" || ty_s == "u8[>..]" || ty_s == "u8[>..<]" || is_bounded_byte_vec_ty(ty_s) {
+        out.append("(#[] : Array UInt8)");
         return;
     }
     out.append("(default : ");
@@ -395,22 +810,44 @@ fn write_lean_default_expr(raw: const u8[:], out: u8[>..]&) {
     out.append(")");
 }
 
+fn write_lean_default_expr(raw: const u8[:], out: u8[>..]&) {
+    let t = trim_ascii_ws(raw);
+    guard slice_starts_with(t, "default<") && slice_ends_with(t, ">()") && t.len > 11 else {
+        out.append("default");
+        return;
+    }
+    let ty_s = trim_ascii_ws(t[8..sub_i64(t.len, 3)]);
+    write_lean_default_ty(ty_s, out);
+}
+
+fn write_lean_bin_op_checked(out: u8[>..]&, op: u8) -> bool {
+    if op == TOK_PLUS { out.append(" + "); return true; }
+    if op == TOK_MINUS { out.append(" - "); return true; }
+    if op == TOK_MUL { out.append(" * "); return true; }
+    if op == TOK_EQ { out.append(" == "); return true; }
+    if op == TOK_NE { out.append(" != "); return true; }
+    if op == TOK_LT { out.append(" < "); return true; }
+    if op == TOK_LE { out.append(" <= "); return true; }
+    if op == TOK_GT { out.append(" > "); return true; }
+    if op == TOK_GE { out.append(" >= "); return true; }
+    if op == TOK_ANDAND { out.append(" && "); return true; }
+    if op == TOK_OROR { out.append(" || "); return true; }
+    if op == TOK_AMP { out.append(" &&& "); return true; }
+    if op == TOK_PIPE { out.append(" ||| "); return true; }
+    if op == TOK_CARET { out.append(" ^^^ "); return true; }
+    return false;
+}
+
 fn write_lean_bin_op(out: u8[>..]&, op: u8) {
-    if op == TOK_PLUS { out.append(" + "); return; }
-    if op == TOK_MINUS { out.append(" - "); return; }
-    if op == TOK_MUL { out.append(" * "); return; }
-    if op == TOK_EQ { out.append(" == "); return; }
-    if op == TOK_NE { out.append(" != "); return; }
-    if op == TOK_LT { out.append(" < "); return; }
-    if op == TOK_LE { out.append(" <= "); return; }
-    if op == TOK_GT { out.append(" > "); return; }
-    if op == TOK_GE { out.append(" >= "); return; }
-    if op == TOK_ANDAND { out.append(" && "); return; }
-    if op == TOK_OROR { out.append(" || "); return; }
-    if op == TOK_AMP { out.append(" &&& "); return; }
-    if op == TOK_PIPE { out.append(" ||| "); return; }
-    if op == TOK_CARET { out.append(" ^^^ "); return; }
-    out.append(" + ");
+    let _ = write_lean_bin_op_checked(out, op);
+}
+
+fn write_count_nat_suffix(tk: TyKind, out: u8[>..]&) {
+    if tk == TyKind.U8 || tk == TyKind.U16 || tk == TyKind.U32 || tk == TyKind.U64 {
+        out.append(".toNat");
+        return;
+    }
+    out.append(".toNatClampNeg");
 }
 
 fn debug_bin_helper(op: u8) -> const u8[:] {
@@ -475,16 +912,29 @@ fn write_pascal_case(out: u8[>..]&, s: const u8[:]) {
     }
 }
 
+fn write_escaped_ns(ns: const u8[:], out: u8[>..]&) {
+    var rest = trim_ascii_ws(ns);
+    var first = true;
+    for step in inc_i64(rest.len) {
+        let part, tail, has_dot = split_at_str(rest, ".");
+        if !first { out.push('.'); }
+        write_lean_raw_ident(out, trim_ascii_ws(part));
+        first = false;
+        if !has_dot { break; }
+        rest = tail;
+    }
+}
+
 fn write_lean_namespace(db: const CompilerDb&, path: const u8[:], ns_override: const u8[:], out: u8[>..]&) {
     let ov = trim_ascii_ws(ns_override);
     if ov.len > 0 {
-        out.append(ov);
+        write_escaped_ns(ov, out);
         return;
     }
     if db.files.len > 0 {
         let decl_ns = trim_ascii_ws(text_of(db, db.files[0].ns_span));
         if decl_ns.len > 0 {
-            out.append(decl_ns);
+            write_escaped_ns(decl_ns, out);
             return;
         }
     }

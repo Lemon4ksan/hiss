@@ -98,4 +98,32 @@ namespace Hiss.Tests
 #guard Hiss.assert true == .ok ()
 #guard Hiss.assert false == .error .assertFailed
 
+-- Abort, shrink/fill resize, popN, moveFrom, div_euclid, rem, CapArray
+#guard (Hiss.abort : Res UInt8) == .error .abort
+#guard Hiss.resizeShrink (#[1, 2, 3] : Array UInt8) 2 == .ok (#[1, 2] : Array UInt8)
+#guard Hiss.resizeShrink (#[1, 2] : Array UInt8) 3 == .error .outOfBounds
+#guard Hiss.resizeShrink (#[1, 2] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.resizeFill (#[1, 2, 3] : Array UInt8) 2 9 == .ok (#[1, 2] : Array UInt8)
+#guard Hiss.resizeFill (#[1, 2] : Array UInt8) 4 9 == .ok (#[1, 2, 9, 9] : Array UInt8)
+#guard Hiss.resizeFill (#[1, 2] : Array UInt8) (-1) 9 == .error .outOfBounds
+#guard Hiss.popN (#[1, 2, 3] : Array UInt8) 2 == .ok (#[1] : Array UInt8)
+#guard Hiss.popN (#[1, 2, 3] : Array UInt8) 3 == .ok (#[] : Array UInt8)
+#guard Hiss.popN (#[1, 2] : Array UInt8) 3 == .error .outOfBounds
+#guard Hiss.popN (#[1, 2] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.moveFrom (#[0, 0, 0] : Array UInt8) (#[1, 2, 3] : Array UInt8) == .ok (#[1, 2, 3] : Array UInt8)
+#guard Hiss.moveFrom (#[0, 0] : Array UInt8) (#[1, 2, 3] : Array UInt8) == .error .outOfBounds
+#guard Hiss.div_euclid (-7 : Int32) (3 : Int32) == .ok (-3 : Int32)
+#guard Hiss.div_euclid (7 : Int32) (0 : Int32) == .error .divByZero
+#guard Hiss.div_euclid (Int64.minValue) (-1 : Int64) == .error .overflow
+#guard Hiss.div_euclid (Int32.minValue) (-1 : Int32) == .ok (Int32.minValue)
+#guard Hiss.rem (-7 : Int32) (3 : Int32) == .ok (-1 : Int32)
+#guard Hiss.rem (7 : Int32) (0 : Int32) == .error .divByZero
+#guard Hiss.rem (Int64.minValue) (-1 : Int64) == .ok (0 : Int64)
+#guard Hiss.pushCap (CapArray.empty (α := UInt8) 2) 7 == .ok ⟨#[7]⟩
+#guard Hiss.pushCap (⟨#[7, 8]⟩ : CapArray UInt8 2) 9 == .error .outOfBounds
+#guard Hiss.appendCap (⟨#[7]⟩ : CapArray UInt8 2) #[8] == .ok ⟨#[7, 8]⟩
+#guard Hiss.appendCap (⟨#[7]⟩ : CapArray UInt8 2) #[8, 9] == .error .outOfBounds
+#guard Hiss.resizeCap (⟨#[7]⟩ : CapArray UInt8 2) 2 0 == .ok ⟨#[7, 0]⟩
+#guard Hiss.resizeCap (⟨#[7]⟩ : CapArray UInt8 2) 3 0 == .error .outOfBounds
+
 end Hiss.Tests

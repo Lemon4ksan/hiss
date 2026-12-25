@@ -136,6 +136,13 @@ fn strip_outer_parens(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i3
     return s, e;
 }
 
+fn is_ident_like(k: u8) -> bool {
+    if k == TOK_IDENT || k == TOK_FROM || k == TOK_INLINE || k == TOK_CHECKFREE { return true; }
+    if k == TOK_ROOT || k == TOK_TYPE || k == TOK_SIMD || k == TOK_DEPRECATED { return true; }
+    if k == TOK_TRUSTED || k == TOK_CORO || k == TOK_LINEAR || k == TOK_REUSABLE { return true; }
+    return k == TOK_BLOCK || k == TOK_YIELD || k == TOK_RESUME;
+}
+
 fn is_assign_tok(k: u8) -> bool {
     if k == TOK_ASSIGN || k == TOK_REBIND || k == TOK_PLUSEQ || k == TOK_MINUSEQ { return true; }
     if k == TOK_MULEQ || k == TOK_DIVEQ || k == TOK_MODEQ || k == TOK_OREQ { return true; }
@@ -144,9 +151,11 @@ fn is_assign_tok(k: u8) -> bool {
 }
 
 fn is_operand_end_tok(k: u8) -> bool {
-    if k == TOK_IDENT || k == TOK_NUMBER || k == TOK_STRING || k == TOK_CHAR { return true; }
-    if k == TOK_TRUE || k == TOK_FALSE || k == TOK_RPAREN { return true; }
-    return k == TOK_RBRACKET || k == TOK_RCURLY || k == TOK_FROM;
+    if is_ident_like(k) || k == TOK_NUMBER || k == TOK_FLOAT { return true; }
+    if k == TOK_STRING || k == TOK_RAW_STRING || k == TOK_CHAR { return true; }
+    if k == TOK_TRUE || k == TOK_FALSE || k == TOK_NULL || k == TOK_SELF { return true; }
+    if k == TOK_RPAREN || k == TOK_RBRACKET || k == TOK_RCURLY { return true; }
+    return k == TOK_GT || k == TOK_AMP || k == TOK_QUESTION;
 }
 
 fn bin_op_prec(k: u8) -> i32 {
@@ -155,21 +164,23 @@ fn bin_op_prec(k: u8) -> i32 {
     if k == TOK_EQ || k == TOK_NE || k == TOK_REF_EQ || k == TOK_REF_NE || k == TOK_TILDE_EQ {
         return 3;
     }
-    if k == TOK_LT || k == TOK_LE || k == TOK_GT || k == TOK_GE { return 3; }
-    if k == TOK_PIPE { return 4; }
-    if k == TOK_CARET { return 5; }
-    if k == TOK_AMP { return 6; }
-    if k == TOK_SHL || k == TOK_SHR { return 7; }
-    if k == TOK_PLUS || k == TOK_MINUS { return 8; }
-    if k == TOK_MUL || k == TOK_DIV || k == TOK_MOD { return 9; }
+    if k == TOK_LT || k == TOK_LE || k == TOK_GT || k == TOK_GE { return 4; }
+    if k == TOK_PIPE { return 5; }
+    if k == TOK_CARET { return 6; }
+    if k == TOK_AMP { return 7; }
+    if k == TOK_SHL || k == TOK_SHR { return 8; }
+    if k == TOK_PLUS || k == TOK_MINUS { return 9; }
+    if k == TOK_MUL || k == TOK_DIV || k == TOK_MOD { return 10; }
     return 0;
 }
 
 fn is_generic_arg_tok(k: u8) -> bool {
-    if k == TOK_IDENT || k == TOK_CONST || k == TOK_NUMBER { return true; }
-    if k == TOK_COLONCOLON || k == TOK_COMMA || k == TOK_DOTDOT { return true; }
-    if k == TOK_LBRACKET || k == TOK_RBRACKET || k == TOK_AMP { return true; }
-    return k == TOK_LT || k == TOK_GT;
+    if is_ident_like(k) || k == TOK_CONST || k == TOK_VAR || k == TOK_FN { return true; }
+    if k == TOK_NUMBER || k == TOK_FLOAT || k == TOK_COLONCOLON || k == TOK_COMMA { return true; }
+    if k == TOK_DOTDOT || k == TOK_GROW || k == TOK_GROWSHRINK || k == TOK_COLON { return true; }
+    if k == TOK_QUESTION || k == TOK_DOT || k == TOK_LPAREN || k == TOK_RPAREN { return true; }
+    if k == TOK_LBRACKET || k == TOK_RBRACKET || k == TOK_AMP || k == TOK_MINUS { return true; }
+    return k == TOK_LT || k == TOK_GT || k == TOK_SHR;
 }
 
 fn find_generic_call_gt(db: const CompilerDb&, lt_idx: i32, end_tok: i32) -> i32 {
@@ -182,8 +193,10 @@ fn find_generic_call_gt(db: const CompilerDb&, lt_idx: i32, end_tok: i32) -> i32
         guard is_generic_arg_tok(k) else { return -1; }
         if k == TOK_LT {
             depth = inc_i32(depth);
-        } else if k == TOK_GT {
-            depth = dec_i32(depth);
+        } else if k == TOK_GT || k == TOK_SHR {
+            let closes: i32 = if k == TOK_SHR { 2 } else { 1 };
+            guard depth >= closes else { return -1; }
+            depth = sub_i32(depth, closes);
             if depth == 0 {
                 let after = inc_i32(idx);
                 if after < end_tok && tok_kind(db, after) == TOK_LPAREN {
@@ -208,7 +221,7 @@ fn find_lowest_bin_op(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i3
         if idx <= skip_until { continue; }
         let k = tok_kind(db, idx);
         let prev_k = if idx > start_tok { tok_kind(db, dec_i32(idx)) } else { 0 };
-        if depth == 0 && k == TOK_LT && prev_k == TOK_IDENT {
+        if depth == 0 && k == TOK_LT && is_ident_like(prev_k) {
             let gt_idx = find_generic_call_gt(db, idx, end_tok);
             if gt_idx > idx {
                 skip_until = gt_idx;
@@ -259,13 +272,86 @@ fn find_last_top_dot(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32
     return last_dot;
 }
 
-fn strip_generic_suffix(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
-    guard end_tok > start_tok && tok_kind(db, dec_i32(end_tok)) == TOK_GT else { return end_tok; }
-    let lt_idx = find_top_level_tok(db, start_tok, end_tok, TOK_LT);
-    if lt_idx > start_tok {
-        return lt_idx;
+fn find_generic_suffix_bounds(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32, i32 {
+    guard end_tok > start_tok else { return end_tok, -1; }
+    let last_k = tok_kind(db, dec_i32(end_tok));
+    guard last_k == TOK_GT || last_k == TOK_SHR else { return end_tok, -1; }
+    var angle: i32 = 0;
+    var depth: i32 = 0;
+    let count = sub_i32(end_tok, start_tok);
+    for step in count {
+        let idx = sub_i32(dec_i32(end_tok), step);
+        let k = tok_kind(db, idx);
+        if is_close_delim(k) {
+            depth = inc_i32(depth);
+        } else if is_open_delim(k) {
+            if depth == 0 { return end_tok, -1; }
+            depth = dec_i32(depth);
+        } else if depth == 0 {
+            if k == TOK_GT {
+                angle = inc_i32(angle);
+            } else if k == TOK_SHR {
+                angle = add_i32(angle, 2);
+            } else if k == TOK_LT {
+                angle = dec_i32(angle);
+                if angle <= 0 && idx > start_tok {
+                    return idx, dec_i32(end_tok);
+                }
+            } else if !is_generic_arg_tok(k) {
+                return end_tok, -1;
+            }
+        }
     }
-    return end_tok;
+    return end_tok, -1;
+}
+
+fn parse_generic_args_range(db: CompilerDb&, lt_idx: i32, gt_idx: i32) -> i32, i32 {
+    guard gt_idx > lt_idx else { return 0, 0; }
+    let inner_s = inc_i32(lt_idx);
+    let inner_e = gt_idx;
+    let inner_e_adj = if tok_kind(db, gt_idx) == TOK_SHR { gt_idx } else { inner_e };
+    let gen_start = db.nodes.len as i32;
+    var gen_count: i32 = 0;
+    var depth:     i32 = 0;
+    var angle:     i32 = 0;
+    var seg_s = inner_s;
+    let bound = sub_i32(inner_e_adj, inner_s);
+    for step in bound {
+        let idx = add_i32(inner_s, step);
+        let k = tok_kind(db, idx);
+        if depth == 0 && angle == 0 && k == TOK_COMMA {
+            if idx > seg_s {
+                let sp = span_of_range(db, seg_s, idx);
+                let gid = new_node(db, AstKind.GenericArg, sp);
+                if gen_count > 0 { db.nodes[dec_i32(gid)].next = gid; }
+                gen_count = inc_i32(gen_count);
+            }
+            seg_s = inc_i32(idx);
+        } else if depth == 0 && k == TOK_LT {
+            angle = inc_i32(angle);
+        } else if depth == 0 && k == TOK_GT && angle > 0 {
+            angle = dec_i32(angle);
+        } else if depth == 0 && k == TOK_SHR && angle > 0 {
+            angle = max(0, sub_i32(angle, 2));
+        } else {
+            depth = step_delim_depth(k, depth);
+        }
+    }
+    if inner_e_adj > seg_s {
+        var sp = span_of_range(db, seg_s, inner_e_adj);
+        if tok_kind(db, gt_idx) == TOK_SHR {
+            sp.len = inc_i32(sp.len);
+        }
+        let gid = new_node(db, AstKind.GenericArg, sp);
+        if gen_count > 0 { db.nodes[dec_i32(gid)].next = gid; }
+        gen_count = inc_i32(gen_count);
+    }
+    return gen_start, gen_count;
+}
+
+fn strip_generic_suffix(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
+    let callee_end, _ = find_generic_suffix_bounds(db, start_tok, end_tok);
+    return callee_end;
 }
 
 recursive fn parse_arg_list(db: CompilerDb&, parent_id: i32, start_tok: i32, end_tok: i32) {
@@ -296,20 +382,30 @@ recursive fn parse_call_or_ufcs(db: CompilerDb&, s: i32, lparen: i32, e: i32) ->
     let full_span = span_of_range(db, s, e);
     let args_start = inc_i32(lparen);
     let args_end = dec_i32(e);
-    let pre_dot = sub_i32(lparen, 2);
-    if pre_dot >= s && tok_kind(db, pre_dot) == TOK_DOT && tok_kind(db, dec_i32(lparen)) == TOK_IDENT {
-        let m_span = tok_at(db, dec_i32(lparen)).span;
+    let callee_end, gt_idx = find_generic_suffix_bounds(db, s, lparen);
+    let pre_dot = sub_i32(callee_end, 2);
+    if pre_dot >= s && tok_kind(db, pre_dot) == TOK_DOT && is_ident_like(tok_kind(db, dec_i32(callee_end))) {
+        let m_span = tok_at(db, dec_i32(callee_end)).span;
+        var gen_s: i32 = 0;
+        var gen_c: i32 = 0;
+        if gt_idx >= 0 { gen_s, gen_c = parse_generic_args_range(db, callee_end, gt_idx); }
         let id = new_node(db, AstKind.UfcsCallExpr, m_span);
         db.nodes[id].aux_span = full_span;
+        db.nodes[id].gen_start = gen_s;
+        db.nodes[id].gen_count = gen_c;
         let recv_id = parse_expr(db, s, pre_dot);
         append_child(db, id, recv_id);
         parse_arg_list(db, id, args_start, args_end);
         return id;
     }
-    let callee_end = strip_generic_suffix(db, s, lparen);
     let callee_span = span_of_range(db, s, callee_end);
+    var gen_s: i32 = 0;
+    var gen_c: i32 = 0;
+    if gt_idx >= 0 { gen_s, gen_c = parse_generic_args_range(db, callee_end, gt_idx); }
     let id = new_node(db, AstKind.CallExpr, callee_span);
     db.nodes[id].aux_span = full_span;
+    db.nodes[id].gen_start = gen_s;
+    db.nodes[id].gen_count = gen_c;
     parse_arg_list(db, id, args_start, args_end);
     return id;
 }
@@ -333,6 +429,13 @@ fn parse_struct_lit_fields(db: CompilerDb&, lit_id: i32, start_tok: i32, end_tok
             let fid = new_node(db, AstKind.FieldDecl, f_span);
             db.nodes[fid].aux_span = v_span;
             let val_id = parse_expr(db, inc_i32(colon), seg_end);
+            append_child(db, fid, val_id);
+            append_child(db, lit_id, fid);
+        } else if cur < seg_end {
+            let v_span = span_of_range(db, cur, seg_end);
+            let fid = new_node(db, AstKind.FieldDecl, Span { .. });
+            db.nodes[fid].aux_span = v_span;
+            let val_id = parse_expr(db, cur, seg_end);
             append_child(db, fid, val_id);
             append_child(db, lit_id, fid);
         }
@@ -359,11 +462,21 @@ recursive fn parse_bracket_postfix(db: CompilerDb&, s: i32, lbrack: i32, e: i32)
             var sflags: u8 = 0;
             if dots > inner_start {
                 sflags = sflags | SLICE_FLAG_HAS_LO;
-                append_child(db, id, parse_expr(db, inner_start, dots));
+                var lo_s = inner_start;
+                if tok_kind(db, lo_s) == TOK_CARET && inc_i32(lo_s) < dots {
+                    sflags = sflags | SLICE_FLAG_NEG_LO;
+                    lo_s = inc_i32(lo_s);
+                }
+                append_child(db, id, parse_expr(db, lo_s, dots));
             }
             if inc_i32(dots) < inner_end {
                 sflags = sflags | SLICE_FLAG_HAS_HI;
-                append_child(db, id, parse_expr(db, inc_i32(dots), inner_end));
+                var hi_s = inc_i32(dots);
+                if tok_kind(db, hi_s) == TOK_CARET && inc_i32(hi_s) < inner_end {
+                    sflags = sflags | SLICE_FLAG_NEG_HI;
+                    hi_s = inc_i32(hi_s);
+                }
+                append_child(db, id, parse_expr(db, hi_s, inner_end));
             }
             db.nodes[id].flags = sflags;
         }
@@ -373,19 +486,33 @@ recursive fn parse_bracket_postfix(db: CompilerDb&, s: i32, lbrack: i32, e: i32)
 
 fn parse_leaf_atom(db: CompilerDb&, s: i32, e: i32, full_span: Span) -> i32 {
     let k0 = tok_kind(db, s);
-    if inc_i32(s) == e && k0 == TOK_NUMBER {
-        return new_node(db, AstKind.IntLit, full_span);
-    }
-    if inc_i32(s) == e && k0 == TOK_CHAR {
-        return new_node(db, AstKind.CharLit, full_span);
-    }
-    if inc_i32(s) == e && (k0 == TOK_TRUE || k0 == TOK_FALSE) {
-        let id = new_node(db, AstKind.BoolLit, full_span);
-        db.nodes[id].const_val = if k0 == TOK_TRUE { 1 } else { 0 };
-        db.nodes[id].has_const = true;
-        return id;
+    if inc_i32(s) == e {
+        if k0 == TOK_NUMBER { return new_node(db, AstKind.IntLit, full_span); }
+        if k0 == TOK_FLOAT { return new_node(db, AstKind.FloatLit, full_span); }
+        if k0 == TOK_CHAR { return new_node(db, AstKind.CharLit, full_span); }
+        if k0 == TOK_STRING || k0 == TOK_RAW_STRING {
+            return new_node(db, AstKind.StringLit, full_span);
+        }
+        if k0 == TOK_NULL { return new_node(db, AstKind.NullLit, full_span); }
+        if k0 == TOK_SELF { return new_node(db, AstKind.SelfExpr, full_span); }
+        if k0 == TOK_TRUE || k0 == TOK_FALSE {
+            let id = new_node(db, AstKind.BoolLit, full_span);
+            db.nodes[id].const_val = if k0 == TOK_TRUE { 1 } else { 0 };
+            db.nodes[id].has_const = true;
+            return id;
+        }
     }
     return new_node(db, AstKind.Ident, full_span);
+}
+
+recursive fn parse_trailing_block_node(db: CompilerDb&, lcurly: i32, rcurly: i32) -> i32 {
+    let arrow = find_top_level_tok(db, inc_i32(lcurly), rcurly, TOK_FATARROW);
+    let has_params = arrow > inc_i32(lcurly) && inc_i32(arrow) < rcurly;
+    let p_span = if has_params { span_of_range(db, inc_i32(lcurly), arrow) } else { Span { .. } };
+    let body_s = if has_params { inc_i32(arrow) } else { inc_i32(lcurly) };
+    let tb = new_node(db, AstKind.TrailingBlock, p_span);
+    append_child(db, tb, parse_block_range(db, body_s, rcurly));
+    return tb;
 }
 
 recursive fn parse_postfix_or_leaf(db: CompilerDb&, s: i32, e: i32) -> i32 {
@@ -402,6 +529,14 @@ recursive fn parse_postfix_or_leaf(db: CompilerDb&, s: i32, e: i32) -> i32 {
     if last_k == TOK_RCURLY {
         let lcurly = find_matching_open_backward(db, s, dec_i32(e));
         if lcurly > s {
+            if tok_kind(db, dec_i32(lcurly)) == TOK_RPAREN {
+                let lparen = find_matching_open_backward(db, s, dec_i32(lcurly));
+                if lparen > s {
+                    let call_id = parse_call_or_ufcs(db, s, lparen, lcurly);
+                    append_child(db, call_id, parse_trailing_block_node(db, lcurly, dec_i32(e)));
+                    return call_id;
+                }
+            }
             let id = new_node(db, AstKind.StructLit, span_of_range(db, s, lcurly));
             db.nodes[id].aux_span = full_span;
             parse_struct_lit_fields(db, id, inc_i32(lcurly), dec_i32(e));
@@ -418,14 +553,27 @@ recursive fn parse_postfix_or_leaf(db: CompilerDb&, s: i32, e: i32) -> i32 {
     return parse_leaf_atom(db, s, e, full_span);
 }
 
-fn parse_if_expr_branch(db: CompilerDb&, s: i32, e: i32) -> i32 {
+fn is_stmt_head_tok(k: u8) -> bool {
+    if k == TOK_LET || k == TOK_VAR || k == TOK_CONST || k == TOK_GUARD { return true; }
+    if k == TOK_DEFER || k == TOK_FOR || k == TOK_WHILE || k == TOK_LOOP { return true; }
+    return k == TOK_REUSABLE || k == TOK_BREAK || k == TOK_CONTINUE;
+}
+
+recursive fn parse_if_expr_branch(db: CompilerDb&, s: i32, e: i32) -> i32 {
     if s < e && tok_kind(db, s) == TOK_RETURN {
         let semi = find_stmt_semi_or_sync(db, inc_i32(s), e);
-        let id = new_node(db, AstKind.ReturnStmt, span_of_range(db, inc_i32(s), semi));
-        if semi > inc_i32(s) {
-            parse_arg_list(db, id, inc_i32(s), semi);
+        let after_semi = if tok_kind(db, semi) == TOK_SEMI { inc_i32(semi) } else { semi };
+        if after_semi >= e {
+            let id = new_node(db, AstKind.ReturnStmt, span_of_range(db, inc_i32(s), semi));
+            if semi > inc_i32(s) {
+                parse_arg_list(db, id, inc_i32(s), semi);
+            }
+            return id;
         }
-        return id;
+        return parse_block_range(db, s, e);
+    }
+    if s < e && (is_stmt_head_tok(tok_kind(db, s)) || find_top_level_tok(db, s, e, TOK_SEMI) >= 0) {
+        return parse_block_range(db, s, e);
     }
     return parse_expr(db, s, e);
 }
@@ -472,22 +620,8 @@ recursive fn if_expr_end_tok(db: const CompilerDb&, s: i32, e: i32) -> i32 {
 }
 
 fn array_lit_has_expr_elems(db: const CompilerDb&, inner_s: i32, inner_e: i32) -> bool {
-    guard sub_i32(inner_e, inner_s) > 0 && sub_i32(inner_e, inner_s) <= 256 else { return false; }
-    guard find_top_level_tok(db, inner_s, inner_e, TOK_SEMI) < 0 else { return false; }
-    var cur = inner_s;
-    let bound = sub_i32(inner_e, inner_s);
-    for step in bound {
-        guard cur < inner_e else { break; }
-        let comma = find_top_level_tok(db, cur, inner_e, TOK_COMMA);
-        let seg_e = if comma >= 0 { comma } else { inner_e };
-        let seg_len = sub_i32(seg_e, cur);
-        if seg_len > 1 {
-            let neg_num = seg_len == 2 && tok_kind(db, cur) == TOK_MINUS && tok_kind(db, inc_i32(cur)) == TOK_NUMBER;
-            if !neg_num { return true; }
-        }
-        cur = if comma >= 0 { inc_i32(comma) } else { inner_e };
-    }
-    return false;
+    guard sub_i32(inner_e, inner_s) > 0 else { return false; }
+    return find_top_level_tok(db, inner_s, inner_e, TOK_SEMI) < 0;
 }
 
 recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
@@ -497,10 +631,30 @@ recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
 
     let k0 = tok_kind(db, s);
     if k0 == TOK_IDENT && sub_i32(e, s) >= 5 && trim_ascii_ws(text_of(db, tok_at(db, s).span)) == "default"
-        && tok_kind(db, inc_i32(s)) == TOK_LT && tok_kind(db, sub_i32(e, 3)) == TOK_GT
+        && tok_kind(db, inc_i32(s)) == TOK_LT
+        && (tok_kind(db, sub_i32(e, 3)) == TOK_GT || tok_kind(db, sub_i32(e, 3)) == TOK_SHR)
         && tok_kind(db, sub_i32(e, 2)) == TOK_LPAREN && tok_kind(db, dec_i32(e)) == TOK_RPAREN {
+        let gt_idx = sub_i32(e, 3);
+        let gen_s, gen_c = parse_generic_args_range(db, inc_i32(s), gt_idx);
         let id = new_node(db, AstKind.Ident, full_span);
-        db.nodes[id].aux_span = span_of_range(db, add_i32(s, 2), sub_i32(e, 3));
+        var aux_sp = span_of_range(db, add_i32(s, 2), gt_idx);
+        if tok_kind(db, gt_idx) == TOK_SHR { aux_sp.len = inc_i32(aux_sp.len); }
+        db.nodes[id].aux_span = aux_sp;
+        db.nodes[id].gen_start = gen_s;
+        db.nodes[id].gen_count = gen_c;
+        return id;
+    }
+    if k0 == TOK_BLOCK && inc_i32(s) < e && tok_kind(db, inc_i32(s)) == TOK_LCURLY {
+        let rc = find_matching_delim(db, inc_i32(s), e);
+        if inc_i32(rc) == e {
+            let id = new_node(db, AstKind.BlockExpr, full_span);
+            append_child(db, id, parse_block_range(db, add_i32(s, 2), rc));
+            return id;
+        }
+    }
+    if k0 == TOK_LCURLY && find_matching_delim(db, s, e) == dec_i32(e) {
+        let id = new_node(db, AstKind.BlockExpr, full_span);
+        append_child(db, id, parse_block_range(db, inc_i32(s), dec_i32(e)));
         return id;
     }
     if k0 == TOK_IF && if_expr_end_tok(db, s, e) == e {
@@ -553,6 +707,14 @@ recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
         return id;
     }
 
+    if (k0 == TOK_BANG || k0 == TOK_MINUS || k0 == TOK_TILDE || k0 == TOK_AMP) && inc_i32(s) < e {
+        let id = new_node(db, AstKind.UnaryExpr, full_span);
+        db.nodes[id].op_tok = k0;
+        let sub = parse_expr(db, inc_i32(s), e);
+        append_child(db, id, sub);
+        return id;
+    }
+
     let cast_idx = find_top_cast_op(db, s, e);
     if cast_idx > s && inc_i32(cast_idx) < e {
         let ck = tok_kind(db, cast_idx);
@@ -562,14 +724,6 @@ recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
         db.nodes[id].aux_span = span_of_range(db, inc_i32(cast_idx), e);
         let lhs = parse_expr(db, s, cast_idx);
         append_child(db, id, lhs);
-        return id;
-    }
-
-    if (k0 == TOK_BANG || k0 == TOK_MINUS || k0 == TOK_TILDE) && inc_i32(s) < e {
-        let id = new_node(db, AstKind.UnaryExpr, full_span);
-        db.nodes[id].op_tok = k0;
-        let sub = parse_expr(db, inc_i32(s), e);
-        append_child(db, id, sub);
         return id;
     }
     return parse_postfix_or_leaf(db, s, e);
@@ -602,15 +756,60 @@ fn has_hazard_tokens(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> boo
     return false;
 }
 
-fn parse_let_or_var_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
+fn parse_ident_chain(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32, i32 {
+    var head:  i32 = -1;
+    var tail:  i32 = -1;
+    var count: i32 = 0;
+    var cur = start_tok;
+    let bound = sub_i32(end_tok, start_tok);
+    for step in bound {
+        guard cur < end_tok else { break; }
+        let comma = find_top_level_tok(db, cur, end_tok, TOK_COMMA);
+        let seg_e = if comma >= 0 { comma } else { end_tok };
+        if cur < seg_e {
+            let nid = new_node(db, AstKind.Ident, span_of_range(db, cur, seg_e));
+            if head < 0 { head = nid; } else { db.nodes[tail].next = nid; }
+            tail = nid;
+            count = inc_i32(count);
+        }
+        cur = if comma >= 0 { inc_i32(comma) } else { end_tok };
+    }
+    return max(0, head), count;
+}
+
+fn skip_reusable_prefix(db: const CompilerDb&, cur: i32, limit_tok: i32) -> i32, bool {
+    guard cur < limit_tok && tok_kind(db, cur) == TOK_REUSABLE else { return cur, false; }
+    var p = inc_i32(cur);
+    if p + 1 < limit_tok && tok_kind(db, p) == TOK_LBRACKET && tok_kind(db, inc_i32(p)) == TOK_RBRACKET {
+        p = add_i32(p, 2);
+    }
+    return p, true;
+}
+
+fn parse_let_or_var_stmt(db: CompilerDb&, block_id: i32, raw_cur: i32, limit_tok: i32) -> i32 {
+    let cur, is_reusable = skip_reusable_prefix(db, raw_cur, limit_tok);
     let kw_tok = tok_kind(db, cur);
     let semi_idx = find_stmt_semi_or_sync(db, cur, limit_tok);
     let assign_idx = find_top_assign_op(db, inc_i32(cur), semi_idx);
+    let next_pos = if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };
     if assign_idx < 0 {
-        let haz = new_node(db, AstKind.UnresolvedHazard, span_of_range(db, cur, semi_idx));
+        let colon_only = find_top_level_tok(db, inc_i32(cur), semi_idx, TOK_COLON);
+        if kw_tok == TOK_VAR && colon_only > inc_i32(cur) && inc_i32(colon_only) < semi_idx {
+            let lhs_span = span_of_range(db, inc_i32(cur), colon_only);
+            let ty_sp = span_of_range(db, inc_i32(colon_only), semi_idx);
+            let id = new_node(db, AstKind.LetDecl, lhs_span);
+            db.nodes[id].op_tok = kw_tok;
+            db.nodes[id].aux_span = ty_sp;
+            db.nodes[id].extra_flags = LET_FLAG_NO_INIT | (if is_reusable { LET_FLAG_REUSABLE } else { 0 });
+            let vt, _ = classify_val_type(text_of(db, ty_sp));
+            db.nodes[id].val_type = vt;
+            append_child(db, block_id, id);
+            return next_pos;
+        }
+        let haz = new_node(db, AstKind.UnresolvedHazard, span_of_range(db, raw_cur, semi_idx));
         db.nodes[haz].aux_span = put_text(db, "unrecognized statement syntax");
         append_child(db, block_id, haz);
-        return if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };
+        return next_pos;
     }
     let colon_idx = find_top_level_tok(db, inc_i32(cur), assign_idx, TOK_COLON);
     let name_end = if colon_idx > inc_i32(cur) { colon_idx } else { assign_idx };
@@ -618,6 +817,14 @@ fn parse_let_or_var_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i3
     let id = new_node(db, AstKind.LetDecl, lhs_span);
     let assign_k = tok_kind(db, assign_idx);
     db.nodes[id].op_tok = if assign_k == TOK_REBIND { TOK_REBIND } else { kw_tok };
+    var eflags: u8 = if is_reusable { LET_FLAG_REUSABLE } else { 0 };
+    if find_top_level_tok(db, inc_i32(cur), name_end, TOK_COMMA) >= 0 {
+        eflags = eflags | LET_FLAG_MULTI;
+        let es, ec = parse_ident_chain(db, inc_i32(cur), name_end);
+        db.nodes[id].extra_start = es;
+        db.nodes[id].extra_count = ec;
+    }
+    db.nodes[id].extra_flags = eflags;
     if colon_idx > inc_i32(cur) {
         let ty_sp = span_of_range(db, inc_i32(colon_idx), assign_idx);
         db.nodes[id].aux_span = ty_sp;
@@ -629,25 +836,32 @@ fn parse_let_or_var_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i3
     let rhs_node = parse_expr(db, inc_i32(assign_idx), semi_idx);
     append_child(db, id, rhs_node);
     append_child(db, block_id, id);
-    return if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };
+    return next_pos;
 }
 
 recursive fn parse_guard_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
-    let else_idx = find_top_level_tok(db, inc_i32(cur), limit_tok, TOK_ELSE);
-    guard else_idx > cur && inc_i32(else_idx) < limit_tok else {
-        let sync = find_stmt_semi_or_sync(db, cur, limit_tok);
-        return inc_i32(sync);
+    let semi_idx = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
+    let else_idx = find_top_level_tok(db, inc_i32(cur), semi_idx, TOK_ELSE);
+    if else_idx < 0 {
+        let cond_span = span_of_range(db, inc_i32(cur), semi_idx);
+        let id = new_node(db, AstKind.GuardStmt, cond_span);
+        append_child(db, id, parse_expr(db, inc_i32(cur), semi_idx));
+        append_child(db, block_id, id);
+        return if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };
     }
     let lcurly = inc_i32(else_idx);
+    guard lcurly < limit_tok && tok_kind(db, lcurly) == TOK_LCURLY else {
+        record_diag(db, tok_at(db, cur).span, "guard else requires block");
+        let sync = find_stmt_semi_or_sync(db, cur, limit_tok);
+        return if tok_kind(db, sync) == TOK_SEMI { inc_i32(sync) } else { sync };
+    }
     let rcurly = find_matching_delim(db, lcurly, limit_tok);
     let cond_span = span_of_range(db, inc_i32(cur), else_idx);
     let else_span = span_of_range(db, inc_i32(lcurly), rcurly);
     let id = new_node(db, AstKind.GuardStmt, cond_span);
     db.nodes[id].aux_span = else_span;
-    let cond_id = parse_expr(db, inc_i32(cur), else_idx);
-    append_child(db, id, cond_id);
-    let else_blk = parse_block_range(db, inc_i32(lcurly), rcurly);
-    append_child(db, id, else_blk);
+    append_child(db, id, parse_expr(db, inc_i32(cur), else_idx));
+    append_child(db, id, parse_block_range(db, inc_i32(lcurly), rcurly));
     append_child(db, block_id, id);
     return inc_i32(rcurly);
 }
@@ -694,15 +908,81 @@ recursive fn parse_if_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: 
     return next_pos;
 }
 
+fn parse_match_pat_item(db: CompilerDb&, s: i32, e: i32) -> i32 {
+    let sp = span_of_range(db, s, e);
+    if inc_i32(s) == e && tok_kind(db, s) == TOK_IDENT && trim_ascii_ws(text_of(db, sp)) == "_" {
+        return new_node(db, AstKind.PatWild, sp);
+    }
+    let dots = find_top_level_tok(db, s, e, TOK_DOTDOT);
+    if dots > s && inc_i32(dots) < e {
+        let rid = new_node(db, AstKind.PatRange, sp);
+        var pflags: u8 = 0;
+        var lo_s = s;
+        if tok_kind(db, lo_s) == TOK_MINUS && inc_i32(lo_s) < dots {
+            pflags = pflags | PAT_FLAG_NEG_LO;
+            lo_s = inc_i32(lo_s);
+        }
+        var hi_s = inc_i32(dots);
+        if tok_kind(db, hi_s) == TOK_MINUS && inc_i32(hi_s) < e {
+            pflags = pflags | PAT_FLAG_NEG_HI;
+            hi_s = inc_i32(hi_s);
+        }
+        db.nodes[rid].extra_flags = pflags;
+        db.nodes[rid].aux_span = span_of_range(db, hi_s, e);
+        append_child(db, rid, parse_expr(db, lo_s, dots));
+        append_child(db, rid, parse_expr(db, hi_s, e));
+        return rid;
+    }
+    let amp = find_top_level_tok(db, s, e, TOK_AMP);
+    if amp > s && inc_i32(amp) < e {
+        let vid = new_node(db, AstKind.PatVariant, span_of_range(db, s, amp));
+        db.nodes[vid].extra_flags = PAT_FLAG_REF_BIND;
+        db.nodes[vid].aux_span = span_of_range(db, inc_i32(amp), e);
+        return vid;
+    }
+    if sub_i32(e, s) >= 2 && is_ident_like(tok_kind(db, s)) && is_ident_like(tok_kind(db, dec_i32(e))) {
+        let vid = new_node(db, AstKind.PatVariant, span_of_range(db, s, dec_i32(e)));
+        db.nodes[vid].aux_span = tok_at(db, dec_i32(e)).span;
+        return vid;
+    }
+    let vid = new_node(db, AstKind.PatVariant, sp);
+    if tok_kind(db, s) == TOK_MINUS && inc_i32(s) < e {
+        db.nodes[vid].extra_flags = PAT_FLAG_NEG_LO;
+    }
+    return vid;
+}
+
+fn parse_match_pat_chain(db: CompilerDb&, pat_s: i32, pat_e: i32) -> i32, i32 {
+    if find_top_level_tok(db, pat_s, pat_e, TOK_COMMA) >= 0 {
+        let oid = new_node(db, AstKind.PatOr, span_of_range(db, pat_s, pat_e));
+        var cur = pat_s;
+        let bound = sub_i32(pat_e, pat_s);
+        for step in bound {
+            guard cur < pat_e else { break; }
+            let comma = find_top_level_tok(db, cur, pat_e, TOK_COMMA);
+            let seg_e = if comma >= 0 { comma } else { pat_e };
+            if cur < seg_e {
+                append_child(db, oid, parse_match_pat_item(db, cur, seg_e));
+            }
+            cur = if comma >= 0 { inc_i32(comma) } else { pat_e };
+        }
+        return oid, 1;
+    }
+    return parse_match_pat_item(db, pat_s, pat_e), 1;
+}
+
 recursive fn parse_one_match_arm(db: CompilerDb&, match_id: i32, cur: i32, end_tok: i32) -> i32 {
     let arrow = find_top_level_tok(db, cur, end_tok, TOK_FATARROW);
     guard arrow >= cur && inc_i32(arrow) < end_tok else { return end_tok; }
     let pat_span = span_of_range(db, cur, arrow);
+    let pat_id, pat_cnt = parse_match_pat_chain(db, cur, arrow);
     let body_start = inc_i32(arrow);
     if tok_kind(db, body_start) == TOK_LCURLY {
         let body_end = find_matching_delim(db, body_start, end_tok);
         let arm = new_node(db, AstKind.MatchArm, pat_span);
         db.nodes[arm].aux_span = span_of_range(db, inc_i32(body_start), body_end);
+        db.nodes[arm].extra_start = pat_id;
+        db.nodes[arm].extra_count = pat_cnt;
         append_child(db, arm, parse_block_range(db, inc_i32(body_start), body_end));
         append_child(db, match_id, arm);
         return inc_i32(body_end);
@@ -711,6 +991,8 @@ recursive fn parse_one_match_arm(db: CompilerDb&, match_id: i32, cur: i32, end_t
     let body_end = if comma >= 0 { comma } else { end_tok };
     let arm = new_node(db, AstKind.MatchArm, pat_span);
     db.nodes[arm].aux_span = span_of_range(db, body_start, body_end);
+    db.nodes[arm].extra_start = pat_id;
+    db.nodes[arm].extra_count = pat_cnt;
     append_child(db, arm, parse_expr(db, body_start, body_end));
     append_child(db, match_id, arm);
     return if comma >= 0 { inc_i32(comma) } else { end_tok };
@@ -752,22 +1034,60 @@ recursive fn parse_match_expr(db: CompilerDb&, s: i32, e: i32, full_span: Span) 
     return id;
 }
 
+fn parse_for_binders(db: CompilerDb&, for_id: i32, s: i32, e: i32) {
+    guard s < e else { return; }
+    var head:  i32 = -1;
+    var tail:  i32 = -1;
+    var count: i32 = 0;
+    var fflags = db.nodes[for_id].flags;
+    var cur = s;
+    let bound = sub_i32(e, s);
+    for step in bound {
+        guard cur < e else { break; }
+        let comma = find_top_level_tok(db, cur, e, TOK_COMMA);
+        let seg_e = if comma >= 0 { comma } else { e };
+        var bs = cur;
+        var is_ref = false;
+        if tok_kind(db, bs) == TOK_AMP && inc_i32(bs) < seg_e {
+            is_ref = true;
+            fflags = fflags | FOR_FLAG_REF;
+            bs = inc_i32(bs);
+        }
+        let col = find_top_level_tok(db, bs, seg_e, TOK_COLON);
+        let name_e = if col > bs { col } else { seg_e };
+        if bs < name_e {
+            let bid = new_node(db, AstKind.ParamDecl, span_of_range(db, bs, name_e));
+            if is_ref { db.nodes[bid].extra_flags = PARAM_FLAG_VAR; }
+            if col > bs && inc_i32(col) < seg_e {
+                db.nodes[bid].aux_span = span_of_range(db, inc_i32(col), seg_e);
+                fflags = fflags | FOR_FLAG_TYPED;
+            }
+            if head < 0 { head = bid; } else { db.nodes[tail].next = bid; }
+            tail = bid;
+            count = inc_i32(count);
+        }
+        cur = if comma >= 0 { inc_i32(comma) } else { e };
+    }
+    if count >= 2 { fflags = fflags | FOR_FLAG_HAS_IDX; }
+    db.nodes[for_id].flags = fflags;
+    db.nodes[for_id].extra_start = max(0, head);
+    db.nodes[for_id].extra_count = count;
+}
+
 recursive fn parse_for_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
     let lcurly = find_top_level_tok(db, inc_i32(cur), limit_tok, TOK_LCURLY);
     guard lcurly >= inc_i32(cur) else { return limit_tok; }
     let rcurly = find_matching_delim(db, lcurly, limit_tok);
     let in_idx = find_top_level_tok(db, inc_i32(cur), lcurly, TOK_IN);
-    let var_span = if in_idx > inc_i32(cur) {
-        span_of_range(db, inc_i32(cur), in_idx)
-    } else {
-        span_of_range(db, inc_i32(cur), lcurly)
-    };
+    let var_end = if in_idx > inc_i32(cur) { in_idx } else { lcurly };
+    let var_span = span_of_range(db, inc_i32(cur), var_end);
     let id = new_node(db, AstKind.ForStmt, var_span);
+    parse_for_binders(db, id, inc_i32(cur), var_end);
     if in_idx > inc_i32(cur) && inc_i32(in_idx) < lcurly {
         let iter_start = inc_i32(in_idx);
         let dots = find_top_level_tok(db, iter_start, lcurly, TOK_DOTDOT);
         if dots > iter_start && inc_i32(dots) < lcurly {
-            db.nodes[id].flags = FOR_FLAG_RANGE | FOR_FLAG_TWO_ARG;
+            db.nodes[id].flags = db.nodes[id].flags | FOR_FLAG_RANGE | FOR_FLAG_TWO_ARG;
             append_child(db, id, parse_expr(db, iter_start, dots));
             append_child(db, id, parse_expr(db, inc_i32(dots), lcurly));
         } else {
@@ -777,6 +1097,62 @@ recursive fn parse_for_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok:
     append_child(db, id, parse_block_range(db, inc_i32(lcurly), rcurly));
     append_child(db, block_id, id);
     return inc_i32(rcurly);
+}
+
+recursive fn parse_const_for_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
+    let for_tok = inc_i32(cur);
+    let lcurly = find_top_level_tok(db, inc_i32(for_tok), limit_tok, TOK_LCURLY);
+    guard lcurly > for_tok else { return limit_tok; }
+    let rcurly = find_matching_delim(db, lcurly, limit_tok);
+    let id = new_node(db, AstKind.ForStmt, span_of_range(db, inc_i32(for_tok), lcurly));
+    db.nodes[id].flags = FOR_FLAG_CONST;
+    let in_idx = find_top_level_tok(db, inc_i32(for_tok), lcurly, TOK_IN);
+    if in_idx > inc_i32(for_tok) && inc_i32(in_idx) < lcurly {
+        db.nodes[id].aux_span = span_of_range(db, inc_i32(in_idx), lcurly);
+        if tok_kind(db, inc_i32(for_tok)) == TOK_LT {
+            let gs, gc = parse_generic_args_range(db, inc_i32(for_tok), dec_i32(in_idx));
+            db.nodes[id].gen_start = gs;
+            db.nodes[id].gen_count = gc;
+        }
+    }
+    append_child(db, id, parse_block_range(db, inc_i32(lcurly), rcurly));
+    append_child(db, block_id, id);
+    return inc_i32(rcurly);
+}
+
+recursive fn parse_const_if_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
+    let if_tok = inc_i32(cur);
+    let lcurly = find_top_level_tok(db, inc_i32(if_tok), limit_tok, TOK_LCURLY);
+    guard lcurly > if_tok else { return limit_tok; }
+    let rcurly = find_matching_delim(db, lcurly, limit_tok);
+    let id = new_node(db, AstKind.ConstIf, span_of_range(db, inc_i32(if_tok), lcurly));
+    append_child(db, id, parse_expr(db, inc_i32(if_tok), lcurly));
+    append_child(db, id, parse_block_range(db, inc_i32(lcurly), rcurly));
+    var next_pos = inc_i32(rcurly);
+    if next_pos < limit_tok && tok_kind(db, next_pos) == TOK_ELSE {
+        let after = inc_i32(next_pos);
+        if after + 1 < limit_tok && tok_kind(db, after) == TOK_CONST && tok_kind(db, inc_i32(after)) == TOK_IF {
+            next_pos = parse_const_if_stmt(db, id, after, limit_tok);
+        } else if after < limit_tok && tok_kind(db, after) == TOK_LCURLY {
+            let ee = find_matching_delim(db, after, limit_tok);
+            append_child(db, id, parse_block_range(db, inc_i32(after), ee));
+            next_pos = inc_i32(ee);
+        }
+    }
+    append_child(db, block_id, id);
+    return next_pos;
+}
+
+fn parse_const_assert_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
+    let semi = find_stmt_semi_or_sync(db, add_i32(cur, 2), limit_tok);
+    let id = new_node(db, AstKind.ConstAssert, span_of_range(db, add_i32(cur, 2), semi));
+    let comma = find_top_level_tok(db, add_i32(cur, 2), semi, TOK_COMMA);
+    if comma > add_i32(cur, 2) && inc_i32(comma) < semi {
+        append_child(db, id, parse_expr(db, add_i32(cur, 2), comma));
+        db.nodes[id].aux_span = span_of_range(db, inc_i32(comma), semi);
+    }
+    append_child(db, block_id, id);
+    return if tok_kind(db, semi) == TOK_SEMI { inc_i32(semi) } else { semi };
 }
 
 recursive fn parse_loop_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32, kind: AstKind) -> i32 {
@@ -796,11 +1172,20 @@ fn parse_return_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -
     let semi_idx = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
     let id = new_node(db, AstKind.ReturnStmt, span_of_range(db, inc_i32(cur), semi_idx));
     let from_idx = find_top_level_tok(db, inc_i32(cur), semi_idx, TOK_FROM);
-    let is_ret_from = from_idx > inc_i32(cur) && add_i32(from_idx, 2) == semi_idx
-        && tok_kind(db, inc_i32(from_idx)) == TOK_IDENT
+    let rem_after = sub_i32(semi_idx, inc_i32(from_idx));
+    let valid_target = (rem_after == 1 && is_ident_like(tok_kind(db, inc_i32(from_idx))))
+        || (rem_after == 2 && tok_kind(db, inc_i32(from_idx)) == TOK_COLONCOLON && is_ident_like(tok_kind(db, add_i32(from_idx, 2))))
+        || (rem_after == 3 && is_ident_like(tok_kind(db, inc_i32(from_idx))) && tok_kind(db, add_i32(from_idx, 2)) == TOK_COLONCOLON && is_ident_like(tok_kind(db, add_i32(from_idx, 3))));
+    let is_ret_from = from_idx > inc_i32(cur) && valid_target
         && is_operand_end_tok(tok_kind(db, dec_i32(from_idx)));
     if is_ret_from {
-        db.nodes[id].flags = RET_FLAG_FROM;
+        var rflags: u8 = RET_FLAG_FROM;
+        if tok_kind(db, inc_i32(from_idx)) == TOK_COLONCOLON {
+            rflags = rflags | RET_FLAG_FROM_GLOBAL;
+        }
+        db.nodes[id].flags = rflags;
+        db.nodes[id].aux_span = span_of_range(db, inc_i32(from_idx), semi_idx);
+        parse_arg_list(db, id, inc_i32(cur), from_idx);
     } else if semi_idx > inc_i32(cur) {
         parse_arg_list(db, id, inc_i32(cur), semi_idx);
     }
@@ -808,21 +1193,46 @@ fn parse_return_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -
     return if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };
 }
 
-recursive fn parse_assign_or_expr_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
+fn parse_assign_targets_chain(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32, i32 {
+    var head:  i32 = -1;
+    var tail:  i32 = -1;
+    var count: i32 = 0;
+    var cur = start_tok;
+    let bound = sub_i32(end_tok, start_tok);
+    for step in bound {
+        guard cur < end_tok else { break; }
+        let comma = find_top_level_tok(db, cur, end_tok, TOK_COMMA);
+        let seg_e = if comma >= 0 { comma } else { end_tok };
+        if cur < seg_e {
+            let tid = parse_expr(db, cur, seg_e);
+            if head < 0 { head = tid; } else { db.nodes[tail].next = tid; }
+            tail = tid;
+            count = inc_i32(count);
+        }
+        cur = if comma >= 0 { inc_i32(comma) } else { end_tok };
+    }
+    return max(0, head), count;
+}
+
+recursive fn parse_assign_or_expr_stmt(
+    db:        CompilerDb&,
+    block_id:  i32,
+    cur:       i32,
+    limit_tok: i32,
+    is_tail:   bool,
+) -> i32 {
     let semi_idx = find_stmt_semi_or_sync(db, cur, limit_tok);
     let next_pos = if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };
     if semi_idx > inc_i32(cur) && tok_kind(db, dec_i32(semi_idx)) == TOK_RCURLY {
         let lcurly = find_matching_open_backward(db, cur, dec_i32(semi_idx));
         if lcurly > cur && tok_kind(db, dec_i32(lcurly)) == TOK_RPAREN {
-            let body_start = if add_i32(lcurly, 2) < dec_i32(semi_idx) && tok_kind(db, add_i32(lcurly, 2)) == TOK_FATARROW {
-                add_i32(lcurly, 3)
-            } else {
-                inc_i32(lcurly)
-            };
-            let loop_id = new_node(db, AstKind.ForStmt, span_of_range(db, cur, lcurly));
-            append_child(db, loop_id, parse_block_range(db, body_start, dec_i32(semi_idx)));
-            append_child(db, block_id, loop_id);
-            return next_pos;
+            let lparen = find_matching_open_backward(db, cur, dec_i32(lcurly));
+            if lparen > cur {
+                let call_id = parse_call_or_ufcs(db, cur, lparen, lcurly);
+                append_child(db, call_id, parse_trailing_block_node(db, lcurly, dec_i32(semi_idx)));
+                append_child(db, block_id, call_id);
+                return next_pos;
+            }
         }
     }
     if has_hazard_tokens(db, cur, semi_idx) {
@@ -841,20 +1251,28 @@ recursive fn parse_assign_or_expr_stmt(db: CompilerDb&, block_id: i32, cur: i32,
         } else {
             db.nodes[id].aux_span = put_text(db, "1");
         }
-        if tok_kind(db, dec_i32(assign_idx)) == TOK_RBRACKET && inc_i32(assign_idx) < semi_idx {
+        if find_top_level_tok(db, cur, assign_idx, TOK_COMMA) >= 0 {
+            db.nodes[id].flags = db.nodes[id].flags | ASSIGN_FLAG_MULTI;
+            let es, ec = parse_assign_targets_chain(db, cur, assign_idx);
+            db.nodes[id].extra_start = es;
+            db.nodes[id].extra_count = ec;
+        } else if tok_kind(db, dec_i32(assign_idx)) == TOK_RBRACKET {
             let lbrack = find_matching_open_backward(db, cur, dec_i32(assign_idx));
             if lbrack > cur {
-                db.nodes[id].flags = ASSIGN_FLAG_INDEX;
+                db.nodes[id].flags = db.nodes[id].flags | ASSIGN_FLAG_INDEX;
                 append_child(db, id, parse_expr(db, cur, lbrack));
                 append_child(db, id, parse_expr(db, inc_i32(lbrack), dec_i32(assign_idx)));
             }
+        } else if find_last_top_dot(db, cur, assign_idx) > cur {
+            db.nodes[id].flags = db.nodes[id].flags | ASSIGN_FLAG_FIELD;
         }
         append_child(db, block_id, id);
         return next_pos;
     }
     let expr_id = parse_expr(db, cur, semi_idx);
     let ek = db.nodes[expr_id].kind;
-    if ek == AstKind.CallExpr || ek == AstKind.UfcsCallExpr {
+    let at_block_end = is_tail && (semi_idx >= limit_tok || tok_kind(db, semi_idx) == TOK_RCURLY);
+    if ek == AstKind.CallExpr || ek == AstKind.UfcsCallExpr || ek == AstKind.YieldExpr || at_block_end {
         append_child(db, block_id, expr_id);
         return next_pos;
     }
@@ -864,36 +1282,60 @@ recursive fn parse_assign_or_expr_stmt(db: CompilerDb&, block_id: i32, cur: i32,
     return max(inc_i32(cur), next_pos);
 }
 
-recursive fn parse_ctrl_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
+recursive fn parse_ctrl_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32, is_tail: bool) -> i32 {
     let k = tok_kind(db, cur);
     if k == TOK_IF { return parse_if_stmt(db, block_id, cur, limit_tok); }
     if k == TOK_MATCH { return parse_match_stmt(db, block_id, cur, limit_tok); }
-    if k == TOK_CONST && tok_kind(db, inc_i32(cur)) == TOK_FOR {
-        let next = parse_loop_stmt(db, block_id, inc_i32(cur), limit_tok, AstKind.ForStmt);
-        let last_n = db.nodes[block_id].last;
-        if last_n >= 0 { db.nodes[last_n].flags = FOR_FLAG_CONST; }
-        return next;
+    if k == TOK_CONST {
+        let k1 = tok_kind(db, inc_i32(cur));
+        if k1 == TOK_FOR { return parse_const_for_stmt(db, block_id, cur, limit_tok); }
+        if k1 == TOK_IF { return parse_const_if_stmt(db, block_id, cur, limit_tok); }
+        if k1 == TOK_IDENT && trim_ascii_ws(text_of(db, tok_at(db, inc_i32(cur)).span)) == "assert"
+            && tok_kind(db, add_i32(cur, 2)) != TOK_ASSIGN && tok_kind(db, add_i32(cur, 2)) != TOK_COLON {
+            return parse_const_assert_stmt(db, block_id, cur, limit_tok);
+        }
+        return parse_let_or_var_stmt(db, block_id, cur, limit_tok);
     }
     if k == TOK_FOR { return parse_for_stmt(db, block_id, cur, limit_tok); }
     if k == TOK_LOOP { return parse_loop_stmt(db, block_id, cur, limit_tok, AstKind.LoopStmt); }
     if k == TOK_WHILE { return parse_loop_stmt(db, block_id, cur, limit_tok, AstKind.WhileStmt); }
     if k == TOK_RETURN { return parse_return_stmt(db, block_id, cur, limit_tok); }
-    if k == TOK_BREAK || k == TOK_CONTINUE {
-        let sk = if k == TOK_BREAK { AstKind.BreakStmt } else { AstKind.ContinueStmt };
-        append_child(db, block_id, new_node(db, sk, tok_at(db, cur).span));
-        let semi = find_stmt_semi_or_sync(db, cur, limit_tok);
+    if k == TOK_YIELD {
+        let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
+        let yid = new_node(db, AstKind.YieldExpr, span_of_range(db, inc_i32(cur), semi));
+        if semi > inc_i32(cur) { append_child(db, yid, parse_expr(db, inc_i32(cur), semi)); }
+        append_child(db, block_id, yid);
         return if tok_kind(db, semi) == TOK_SEMI { inc_i32(semi) } else { semi };
     }
-    return parse_assign_or_expr_stmt(db, block_id, cur, limit_tok);
+    if k == TOK_BREAK || k == TOK_CONTINUE {
+        let sk = if k == TOK_BREAK { AstKind.BreakStmt } else { AstKind.ContinueStmt };
+        let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
+        let sid = new_node(db, sk, span_of_range(db, cur, semi));
+        if k == TOK_BREAK && semi > inc_i32(cur) {
+            append_child(db, sid, parse_expr(db, inc_i32(cur), semi));
+        }
+        append_child(db, block_id, sid);
+        return if tok_kind(db, semi) == TOK_SEMI { inc_i32(semi) } else { semi };
+    }
+    return parse_assign_or_expr_stmt(db, block_id, cur, limit_tok, is_tail);
 }
 
 recursive fn parse_one_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
     let k = tok_kind(db, cur);
     if k == TOK_SEMI { return inc_i32(cur); }
-    if k == TOK_LET || k == TOK_VAR { return parse_let_or_var_stmt(db, block_id, cur, limit_tok); }
+    if k == TOK_LET || k == TOK_VAR || k == TOK_REUSABLE {
+        return parse_let_or_var_stmt(db, block_id, cur, limit_tok);
+    }
     if k == TOK_GUARD { return parse_guard_stmt(db, block_id, cur, limit_tok); }
     if k == TOK_DEFER { return parse_defer_stmt(db, block_id, cur, limit_tok); }
-    return parse_ctrl_stmt(db, block_id, cur, limit_tok);
+    if k == TOK_FN || is_fn_modifier(k) {
+        let fn_tok, mflags, dep_n, ext_n, _, ok = scan_fn_prefix(db, cur, limit_tok);
+        if ok {
+            let next_p = parse_top_fn_ext(db, block_id, fn_tok, limit_tok, mflags | FN_MOD_NESTED, dep_n, ext_n);
+            return next_p;
+        }
+    }
+    return parse_ctrl_stmt(db, block_id, cur, limit_tok, true);
 }
 
 recursive fn parse_block_range(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
@@ -929,40 +1371,80 @@ fn parse_top_import(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i
     return inc_i32(semi);
 }
 
-fn parse_top_const_or_let(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
+fn parse_decl_name(db: const CompilerDb&, start_tok: i32, limit_tok: i32) -> Span, Span, bool, i32 {
+    if start_tok < limit_tok && tok_kind(db, start_tok) == TOK_COLONCOLON {
+        let nm_tok = inc_i32(start_tok);
+        guard nm_tok < limit_tok else { return Span { .. }, Span { .. }, true, start_tok; }
+        return tok_at(db, nm_tok).span, Span { .. }, true, inc_i32(nm_tok);
+    }
+    if add_i32(start_tok, 2) < limit_tok && tok_kind(db, inc_i32(start_tok)) == TOK_COLONCOLON {
+        let ns_sp = tok_at(db, start_tok).span;
+        let nm_sp = tok_at(db, add_i32(start_tok, 2)).span;
+        return nm_sp, ns_sp, false, add_i32(start_tok, 3);
+    }
+    guard start_tok < limit_tok else { return Span { .. }, Span { .. }, false, start_tok; }
+    return tok_at(db, start_tok).span, Span { .. }, false, inc_i32(start_tok);
+}
+
+fn parse_top_const_or_let(db: CompilerDb&, mod_id: i32, raw_cur: i32, limit_tok: i32) -> i32 {
+    let cur, is_reusable = skip_reusable_prefix(db, raw_cur, limit_tok);
     let kw = tok_kind(db, cur);
     let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
     let assign_idx = find_top_assign_op(db, inc_i32(cur), semi);
-    let name_span = tok_at(db, inc_i32(cur)).span;
+    let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(cur), semi);
     let kind = if kw == TOK_CONST { AstKind.ConstDecl } else { AstKind.LetDecl };
-    let id = new_node(db, kind, name_span);
-    if assign_idx > inc_i32(cur) {
-        let colon_idx = find_top_level_tok(db, inc_i32(cur), assign_idx, TOK_COLON);
-        if colon_idx > inc_i32(cur) && inc_i32(colon_idx) < assign_idx {
+    let id = new_node(db, kind, name_sp);
+    db.nodes[id].decl_ns_span = ns_sp;
+    if is_glob { db.nodes[id].flags = IDENT_FLAG_GLOBAL_QUAL; }
+    var eflags: u8 = if is_reusable { LET_FLAG_REUSABLE } else { 0 };
+    if assign_idx >= after_nm {
+        let assign_k = tok_kind(db, assign_idx);
+        db.nodes[id].op_tok = if assign_k == TOK_REBIND { TOK_REBIND } else { kw };
+        let colon_idx = find_top_level_tok(db, after_nm, assign_idx, TOK_COLON);
+        if colon_idx >= after_nm && inc_i32(colon_idx) < assign_idx {
             db.nodes[id].aux_span = span_of_range(db, inc_i32(colon_idx), assign_idx);
         }
         let rhs_id = parse_expr(db, inc_i32(assign_idx), semi);
         append_child(db, id, rhs_id);
+    } else {
+        db.nodes[id].op_tok = kw;
+        eflags = eflags | LET_FLAG_NO_INIT;
+        let colon_idx = find_top_level_tok(db, after_nm, semi, TOK_COLON);
+        if colon_idx >= after_nm && inc_i32(colon_idx) < semi {
+            db.nodes[id].aux_span = span_of_range(db, inc_i32(colon_idx), semi);
+        }
     }
+    db.nodes[id].extra_flags = eflags;
     append_child(db, mod_id, id);
-    return inc_i32(semi);
+    return if tok_kind(db, semi) == TOK_SEMI { inc_i32(semi) } else { semi };
 }
 
 fn parse_top_enum(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
-    let name_span = tok_at(db, inc_i32(cur)).span;
-    let lcurly = find_top_level_tok(db, inc_i32(cur), limit_tok, TOK_LCURLY);
+    let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(cur), limit_tok);
+    let after_gen, gen_s, gen_c = parse_generic_params_range(db, after_nm, limit_tok);
+    let lcurly = find_top_level_tok(db, after_gen, limit_tok, TOK_LCURLY);
     guard lcurly > cur else { return limit_tok; }
     let rcurly = find_matching_delim(db, lcurly, limit_tok);
-    let id = new_node(db, AstKind.EnumDecl, name_span);
+    let id = new_node(db, AstKind.EnumDecl, name_sp);
+    db.nodes[id].decl_ns_span = ns_sp;
+    db.nodes[id].gen_start = gen_s;
+    db.nodes[id].gen_count = gen_c;
+    if is_glob { db.nodes[id].flags = IDENT_FLAG_GLOBAL_QUAL; }
     var p = inc_i32(lcurly);
     let bound = sub_i32(rcurly, p);
     for step in bound {
         guard p < rcurly else { break; }
-        if tok_kind(db, p) == TOK_IDENT {
+        let comma = find_top_level_tok(db, p, rcurly, TOK_COMMA);
+        let seg_e = if comma >= 0 { comma } else { rcurly };
+        if is_ident_like(tok_kind(db, p)) {
             let v_id = new_node(db, AstKind.FieldDecl, tok_at(db, p).span);
+            let pl = find_top_level_tok(db, inc_i32(p), seg_e, TOK_LCURLY);
+            if pl > p {
+                let pr = find_matching_delim(db, pl, seg_e);
+                parse_typed_member_list(db, v_id, AstKind.FieldDecl, inc_i32(pl), pr);
+            }
             append_child(db, id, v_id);
         }
-        let comma = find_top_level_tok(db, p, rcurly, TOK_COMMA);
         p = if comma >= 0 { inc_i32(comma) } else { rcurly };
     }
     append_child(db, mod_id, id);
@@ -1022,24 +1504,90 @@ fn skip_generic_params_tok(db: const CompilerDb&, after_name_tok: i32, limit_tok
     return after_name_tok;
 }
 
-fn parse_one_typed_member(db: CompilerDb&, parent_id: i32, kind: AstKind, p: i32, end_tok: i32) -> i32 {
-    let eq_first = find_top_level_tok(db, p, end_tok, TOK_ASSIGN);
+fn parse_generic_params_range(db: CompilerDb&, after_name_tok: i32, limit_tok: i32) -> i32, i32, i32 {
+    let after_gen = skip_generic_params_tok(db, after_name_tok, limit_tok);
+    guard after_gen > after_name_tok else { return after_name_tok, 0, 0; }
+    let inner_s = inc_i32(after_name_tok);
+    let inner_e = dec_i32(after_gen);
+    let gen_start = db.nodes.len as i32;
+    var gen_count: i32 = 0;
+    var cur = inner_s;
+    let bound = sub_i32(inner_e, inner_s);
+    for step in bound {
+        guard cur < inner_e else { break; }
+        let comma = find_top_level_type_tok(db, cur, inner_e, TOK_COMMA);
+        let seg_e = if comma >= 0 { comma } else { inner_e };
+        if cur < seg_e {
+            var pflags: u8 = 0;
+            var nm_sp = tok_at(db, cur).span;
+            var aux_sp = Span { .. };
+            let col = find_top_level_type_tok(db, cur, seg_e, TOK_COLON);
+            if col > cur && inc_i32(col) < seg_e {
+                pflags = GEN_PARAM_FLAG_BOUND;
+                aux_sp = span_of_range(db, inc_i32(col), seg_e);
+            } else if add_i32(cur, 2) <= seg_e && tok_kind(db, cur) == TOK_IDENT
+                && trim_ascii_ws(text_of(db, tok_at(db, cur).span)) == "i64" {
+                pflags = GEN_PARAM_FLAG_CONST;
+                aux_sp = tok_at(db, cur).span;
+                nm_sp = tok_at(db, inc_i32(cur)).span;
+            }
+            let gid = new_node(db, AstKind.GenericParam, nm_sp);
+            db.nodes[gid].aux_span = aux_sp;
+            db.nodes[gid].extra_flags = pflags;
+            if gen_count > 0 { db.nodes[dec_i32(gid)].next = gid; }
+            gen_count = inc_i32(gen_count);
+        }
+        cur = if comma >= 0 { inc_i32(comma) } else { inner_e };
+    }
+    return after_gen, gen_start, gen_count;
+}
+
+fn parse_one_typed_member(db: CompilerDb&, parent_id: i32, kind: AstKind, raw_p: i32, end_tok: i32) -> i32 {
+    let eq_first = find_top_level_tok(db, raw_p, end_tok, TOK_ASSIGN);
     let comma = if eq_first >= 0 {
-        let c_before = find_top_level_type_tok(db, p, eq_first, TOK_COMMA);
+        let c_before = find_top_level_type_tok(db, raw_p, eq_first, TOK_COMMA);
         if c_before >= 0 { c_before } else { find_top_level_tok(db, inc_i32(eq_first), end_tok, TOK_COMMA) }
     } else {
-        find_top_level_type_tok(db, p, end_tok, TOK_COMMA)
+        find_top_level_type_tok(db, raw_p, end_tok, TOK_COMMA)
     };
     let seg_end = if comma >= 0 { comma } else { end_tok };
+    guard raw_p < seg_end else { return if comma >= 0 { inc_i32(comma) } else { end_tok }; }
+    var p = raw_p;
+    var pflags: u8 = 0;
+    let pk = tok_kind(db, p);
+    if kind == AstKind.ParamDecl && pk == TOK_VAR {
+        pflags = pflags | PARAM_FLAG_VAR;
+        p = inc_i32(p);
+    } else if kind == AstKind.FieldDecl && pk == TOK_LET {
+        pflags = pflags | PARAM_FLAG_LET_FIELD;
+        p = inc_i32(p);
+    } else if kind == AstKind.FieldDecl && pk == TOK_CONST {
+        pflags = pflags | PARAM_FLAG_CONST_FIELD;
+        p = inc_i32(p);
+    } else if kind == AstKind.FieldDecl && pk == TOK_IDENT
+        && trim_ascii_ws(text_of(db, tok_at(db, p).span)) == "pad"
+        && find_top_level_tok(db, p, seg_end, TOK_COLON) < 0 {
+        let mid = new_node(db, kind, tok_at(db, p).span);
+        db.nodes[mid].extra_flags = PARAM_FLAG_PAD_FIELD;
+        if inc_i32(p) < seg_end { db.nodes[mid].aux_span = span_of_range(db, inc_i32(p), seg_end); }
+        append_child(db, parent_id, mid);
+        return if comma >= 0 { inc_i32(comma) } else { end_tok };
+    }
     let colon = find_top_level_tok(db, p, seg_end, TOK_COLON);
     if colon > p && inc_i32(colon) < seg_end {
         let eq_idx = find_top_level_tok(db, inc_i32(colon), seg_end, TOK_ASSIGN);
         let ty_end = if eq_idx > colon { eq_idx } else { seg_end };
         let mid = new_node(db, kind, tok_at(db, p).span);
         db.nodes[mid].aux_span = span_of_range(db, inc_i32(colon), ty_end);
-        if kind == AstKind.FieldDecl && eq_idx > colon && inc_i32(eq_idx) < seg_end {
+        if eq_idx > colon && inc_i32(eq_idx) < seg_end {
+            pflags = pflags | PARAM_FLAG_HAS_DEFAULT;
             append_child(db, mid, parse_expr(db, inc_i32(eq_idx), seg_end));
         }
+        db.nodes[mid].extra_flags = pflags;
+        append_child(db, parent_id, mid);
+    } else if kind == AstKind.ParamDecl && p < seg_end {
+        let mid = new_node(db, kind, tok_at(db, p).span);
+        db.nodes[mid].extra_flags = pflags | PARAM_FLAG_UNTYPED;
         append_child(db, parent_id, mid);
     }
     return if comma >= 0 { inc_i32(comma) } else { end_tok };
@@ -1055,98 +1603,190 @@ fn parse_typed_member_list(db: CompilerDb&, parent_id: i32, kind: AstKind, start
 }
 
 fn parse_top_struct(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
-    let s_tok = if tok_kind(db, cur) == TOK_ROOT { inc_i32(cur) } else { cur };
-    let name_span = tok_at(db, inc_i32(s_tok)).span;
-    let after_gen = skip_generic_params_tok(db, add_i32(s_tok, 2), limit_tok);
+    let is_root = tok_kind(db, cur) == TOK_ROOT;
+    let s_tok = if is_root { inc_i32(cur) } else { cur };
+    let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(s_tok), limit_tok);
+    let after_gen, gen_s, gen_c = parse_generic_params_range(db, after_nm, limit_tok);
     let lcurly = find_top_level_tok(db, after_gen, limit_tok, TOK_LCURLY);
     guard lcurly > s_tok else { return limit_tok; }
     let rcurly = find_matching_delim(db, lcurly, limit_tok);
-    let id = new_node(db, AstKind.StructDecl, name_span);
+    let id = new_node(db, AstKind.StructDecl, name_sp);
+    db.nodes[id].decl_ns_span = ns_sp;
+    db.nodes[id].gen_start = gen_s;
+    db.nodes[id].gen_count = gen_c;
+    if is_glob { db.nodes[id].flags = IDENT_FLAG_GLOBAL_QUAL; }
+    if is_root { db.nodes[id].extra_flags = STRUCT_FLAG_ROOT; }
     parse_typed_member_list(db, id, AstKind.FieldDecl, inc_i32(lcurly), rcurly);
     append_child(db, mod_id, id);
     return inc_i32(rcurly);
 }
 
-fn try_specialize_gen_buf(db: CompilerDb&, fn_id: i32, gen_name: const u8[:], ret_span: Span) -> bool {
-    guard gen_name.len > 0 else { return false; }
-    let rtxt = trim_ascii_ws(text_of(db, ret_span));
-    if rtxt == gen_name || slice_find(rtxt, gen_name) >= 0 { return false; }
-    var target_p: i32 = -1;
-    var matches:  i32 = 0;
-    var child = db.nodes[fn_id].first;
-    for step in db.nodes.len {
-        guard child >= 0 && child < db.nodes.len else { break; }
-        if db.nodes[child].kind == AstKind.ParamDecl {
-            let pt = trim_ascii_ws(text_of(db, db.nodes[child].aux_span));
-            let base, is_ref = strip_ref_suffix(pt);
-            if base == gen_name {
-                if !is_ref || matches > 0 { return false; }
-                target_p = child;
-                matches = inc_i32(matches);
-            } else if slice_find(pt, gen_name) >= 0 && gen_name.len > 1 {
-                return false;
-            }
+fn parse_ret_type_list(db: CompilerDb&, s: i32, e: i32) -> i32, i32 {
+    guard s < e else { return 0, 0; }
+    let r_start = db.nodes.len as i32;
+    var r_count: i32 = 0;
+    var cur = s;
+    let bound = sub_i32(e, s);
+    for step in bound {
+        guard cur < e else { break; }
+        let comma = find_top_level_type_tok(db, cur, e, TOK_COMMA);
+        let seg_e = if comma >= 0 { comma } else { e };
+        if cur < seg_e {
+            let rid = new_node(db, AstKind.TypeRef, span_of_range(db, cur, seg_e));
+            if r_count > 0 { db.nodes[dec_i32(rid)].next = rid; }
+            r_count = inc_i32(r_count);
         }
-        child = db.nodes[child].next;
+        cur = if comma >= 0 { inc_i32(comma) } else { e };
     }
-    guard target_p >= 0 && matches == 1 else { return false; }
-    db.nodes[target_p].aux_span = put_text(db, "u8[>..]&");
-    return true;
+    return r_start, r_count;
 }
 
-fn parse_top_fn(db: CompilerDb&, mod_id: i32, fn_kw_tok: i32, limit_tok: i32, fn_flags: u8) -> i32 {
-    let raw_name_tok = inc_i32(fn_kw_tok);
-    let name_tok = if tok_kind(db, raw_name_tok) == TOK_COLONCOLON {
-        inc_i32(raw_name_tok)
-    } else {
-        raw_name_tok
-    };
-    let name_span = tok_at(db, name_tok).span;
-    let after_gen = skip_generic_params_tok(db, inc_i32(name_tok), limit_tok);
-    var all_flags = fn_flags;
-    var has_single_gen = false;
-    var gen_name_buf: u8[..64] = [];
-    if after_gen > inc_i32(name_tok) {
-        all_flags = all_flags | FN_FLAG_GENERIC;
-        if sub_i32(after_gen, name_tok) == 4 && tok_kind(db, inc_i32(name_tok)) == TOK_LT
-            && tok_kind(db, add_i32(name_tok, 2)) == TOK_IDENT && tok_kind(db, add_i32(name_tok, 3)) == TOK_GT {
-            has_single_gen = true;
-            copy_bounded_str(gen_name_buf, trim_ascii_ws(text_of(db, tok_at(db, add_i32(name_tok, 2)).span)));
+fn find_coro_clause_end(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
+    let count = sub_i32(end_tok, start_tok);
+    guard count > 0 else { return end_tok; }
+    for step in count {
+        let idx = add_i32(start_tok, step);
+        let k = tok_kind(db, idx);
+        if k == TOK_YIELD || k == TOK_RESUME {
+            return idx;
         }
     }
+    return end_tok;
+}
+
+recursive fn parse_top_fn_ext(
+    db:        CompilerDb&,
+    parent_id: i32,
+    fn_kw_tok: i32,
+    limit_tok: i32,
+    mod_flags: u16,
+    dep_msg_n: i32,
+    ext_sym_n: i32,
+) -> i32 {
+    let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(fn_kw_tok), limit_tok);
+    let after_gen, gen_s, gen_c = parse_generic_params_range(db, after_nm, limit_tok);
+    var all_mod = mod_flags;
+    if gen_c > 0 { all_mod = all_mod | FN_MOD_GENERIC; }
+    var legacy_flags: u8 = 0;
+    if (all_mod & FN_MOD_RECURSIVE) != 0 { legacy_flags = legacy_flags | FN_FLAG_RECURSIVE; }
+    if (all_mod & FN_MOD_GENERIC) != 0 { legacy_flags = legacy_flags | FN_FLAG_GENERIC; }
+    if (all_mod & FN_MOD_EXTERN) != 0 { legacy_flags = legacy_flags | FN_FLAG_EXTERN; }
+
     let lparen = find_top_level_tok(db, after_gen, limit_tok, TOK_LPAREN);
-    guard lparen > name_tok else { return limit_tok; }
+    guard lparen >= after_gen else { return limit_tok; }
     let rparen = find_matching_delim(db, lparen, limit_tok);
     let semi_before = find_top_level_tok(db, inc_i32(rparen), limit_tok, TOK_SEMI);
     let body_lim = if semi_before >= 0 { semi_before } else { limit_tok };
     let lcurly = find_top_level_tok(db, inc_i32(rparen), body_lim, TOK_LCURLY);
-    guard lcurly > rparen else {
-        let semi = find_stmt_semi_or_sync(db, inc_i32(rparen), limit_tok);
-        return inc_i32(semi);
-    }
-    let rcurly = find_matching_delim(db, lcurly, limit_tok);
-    let arrow = find_top_level_tok(db, inc_i32(rparen), lcurly, TOK_ARROW);
-    let ret_span = if arrow >= 0 && inc_i32(arrow) < lcurly {
-        span_of_range(db, inc_i32(arrow), lcurly)
+    let has_body = lcurly > rparen;
+    let hdr_end = if has_body { lcurly } else if semi_before >= 0 { semi_before } else { inc_i32(rparen) };
+    let eq_sym = if !has_body { find_top_level_tok(db, inc_i32(rparen), hdr_end, TOK_ASSIGN) } else { -1 };
+    let ret_lim = if eq_sym >= 0 { eq_sym } else { hdr_end };
+    let arrow = find_top_level_tok(db, inc_i32(rparen), ret_lim, TOK_ARROW);
+    let ret_end = if arrow >= 0 { find_coro_clause_end(db, inc_i32(arrow), ret_lim) } else { ret_lim };
+    let ret_span = if arrow >= 0 && ret_end > inc_i32(arrow) {
+        span_of_range(db, inc_i32(arrow), ret_end)
     } else {
         put_text(db, "void")
     };
-    let fn_id = new_node(db, AstKind.FnDecl, name_span);
-    db.nodes[fn_id].aux_span = ret_span;
-    db.nodes[fn_id].flags = all_flags;
-    db.nodes[fn_id].const_val = tok_at(db, rcurly).span.line as u64;
-    parse_typed_member_list(db, fn_id, AstKind.ParamDecl, inc_i32(lparen), rparen);
-    if has_single_gen && try_specialize_gen_buf(db, fn_id, gen_name_buf[..], ret_span) {
-        db.nodes[fn_id].flags = (db.nodes[fn_id].flags ^ FN_FLAG_GENERIC) | FN_FLAG_GEN_BUF;
+    var ret_s: i32 = 0;
+    var ret_c: i32 = 0;
+    if arrow >= 0 && ret_end > inc_i32(arrow) {
+        ret_s, ret_c = parse_ret_type_list(db, inc_i32(arrow), ret_end);
     }
-    let body_id = parse_block_range(db, inc_i32(lcurly), rcurly);
-    append_child(db, fn_id, body_id);
-    append_child(db, mod_id, fn_id);
-    return inc_i32(rcurly);
+    var final_ext_n = ext_sym_n;
+    if eq_sym >= 0 && inc_i32(eq_sym) < hdr_end && tok_kind(db, inc_i32(eq_sym)) == TOK_STRING {
+        final_ext_n = new_node(db, AstKind.StringLit, unquote_span(tok_at(db, inc_i32(eq_sym)).span));
+    }
+    let fn_id = new_node(db, AstKind.FnDecl, name_sp);
+    db.nodes[fn_id].decl_ns_span = ns_sp;
+    db.nodes[fn_id].aux_span = ret_span;
+    db.nodes[fn_id].flags = legacy_flags;
+    db.nodes[fn_id].mod_flags = all_mod;
+    db.nodes[fn_id].extra_flags = if is_glob { IDENT_FLAG_GLOBAL_QUAL } else { 0 };
+    db.nodes[fn_id].gen_start = gen_s;
+    db.nodes[fn_id].gen_count = gen_c;
+    db.nodes[fn_id].ret_start = ret_s;
+    db.nodes[fn_id].ret_count = ret_c;
+    db.nodes[fn_id].dep_msg_node = dep_msg_n;
+    db.nodes[fn_id].ext_sym_node = final_ext_n;
+    parse_typed_member_list(db, fn_id, AstKind.ParamDecl, inc_i32(lparen), rparen);
+    if has_body {
+        let rcurly = find_matching_delim(db, lcurly, limit_tok);
+        let el = tok_at(db, rcurly).span.line;
+        db.nodes[fn_id].end_line = el;
+        db.nodes[fn_id].const_val = el as u64;
+        append_child(db, fn_id, parse_block_range(db, inc_i32(lcurly), rcurly));
+        append_child(db, parent_id, fn_id);
+        return inc_i32(rcurly);
+    }
+    let el = tok_at(db, hdr_end).span.line;
+    db.nodes[fn_id].end_line = el;
+    db.nodes[fn_id].const_val = el as u64;
+    append_child(db, parent_id, fn_id);
+    return if semi_before >= 0 { inc_i32(semi_before) } else { hdr_end };
+}
+
+fn parse_top_fn(db: CompilerDb&, mod_id: i32, fn_kw_tok: i32, limit_tok: i32, fn_flags: u8) -> i32 {
+    var mflags: u16 = 0;
+    if (fn_flags & FN_FLAG_RECURSIVE) != 0 { mflags = mflags | FN_MOD_RECURSIVE; }
+    if (fn_flags & FN_FLAG_EXTERN) != 0 { mflags = mflags | FN_MOD_EXTERN; }
+    return parse_top_fn_ext(db, mod_id, fn_kw_tok, limit_tok, mflags, -1, -1);
 }
 
 fn is_fn_modifier(k: u8) -> bool {
-    return k == TOK_INLINE || k == TOK_CHECKFREE || k == TOK_RECURSIVE || k == TOK_EXPORT || k == TOK_EXTERN;
+    if k == TOK_INLINE || k == TOK_CHECKFREE || k == TOK_RECURSIVE { return true; }
+    if k == TOK_EXPORT || k == TOK_EXTERN || k == TOK_SIMD { return true; }
+    return k == TOK_DEPRECATED || k == TOK_TRUSTED || k == TOK_CORO || k == TOK_THREAD_FN;
+}
+
+fn mod_bit_for_tok(k: u8) -> u16 {
+    if k == TOK_RECURSIVE { return FN_MOD_RECURSIVE; }
+    if k == TOK_EXTERN { return FN_MOD_EXTERN; }
+    if k == TOK_INLINE { return FN_MOD_INLINE; }
+    if k == TOK_CHECKFREE { return FN_MOD_CHECKFREE; }
+    if k == TOK_EXPORT { return FN_MOD_EXPORT; }
+    if k == TOK_SIMD { return FN_MOD_SIMD; }
+    if k == TOK_DEPRECATED { return FN_MOD_DEPRECATED; }
+    if k == TOK_TRUSTED { return FN_MOD_TRUSTED; }
+    if k == TOK_CORO { return FN_MOD_CORO; }
+    if k == TOK_THREAD_FN { return FN_MOD_THREAD_FN; }
+    return 0;
+}
+
+fn scan_fn_prefix(
+    db:        CompilerDb&,
+    start_tok: i32,
+    limit_tok: i32,
+) -> i32, u16, i32, i32, bool, bool {
+    var p = start_tok;
+    var mflags: u16 = 0;
+    var dep_n:  i32 = -1;
+    var ext_n:  i32 = -1;
+    for step in 16 {
+        guard p < limit_tok else { return -1, 0, -1, -1, false, false; }
+        let k = tok_kind(db, p);
+        if k == TOK_FN || k == TOK_THREAD_FN {
+            if k == TOK_THREAD_FN { mflags = mflags | FN_MOD_THREAD_FN; }
+            return p, mflags, dep_n, ext_n, false, true;
+        }
+        guard is_fn_modifier(k) else { return -1, 0, -1, -1, false, false; }
+        mflags = mflags | mod_bit_for_tok(k);
+        p = inc_i32(p);
+        if (k == TOK_DEPRECATED || k == TOK_EXPORT || k == TOK_EXTERN) && p < limit_tok && tok_kind(db, p) == TOK_STRING {
+            let str_sp = unquote_span(tok_at(db, p).span);
+            if k == TOK_DEPRECATED {
+                dep_n = new_node(db, AstKind.StringLit, str_sp);
+            } else {
+                ext_n = new_node(db, AstKind.StringLit, str_sp);
+            }
+            p = inc_i32(p);
+            if k == TOK_EXTERN && p < limit_tok && tok_kind(db, p) == TOK_LCURLY {
+                return p, mflags, dep_n, ext_n, true, true;
+            }
+        }
+    }
+    return -1, 0, -1, -1, false, false;
 }
 
 fn collect_fn_flags(db: const CompilerDb&, start_tok: i32, fn_tok: i32) -> u8 {
@@ -1159,6 +1799,38 @@ fn collect_fn_flags(db: const CompilerDb&, start_tok: i32, fn_tok: i32) -> u8 {
         if k == TOK_EXTERN { flags = flags | FN_FLAG_EXTERN; }
     }
     return flags;
+}
+
+fn parse_extern_block(db: CompilerDb&, mod_id: i32, lcurly: i32, limit_tok: i32, lib_n: i32) -> i32 {
+    let rcurly = find_matching_delim(db, lcurly, limit_tok);
+    let lib_sp = if lib_n >= 0 { db.nodes[lib_n].span } else { Span { .. } };
+    let blk = new_node(db, AstKind.ExternBlock, lib_sp);
+    var p = inc_i32(lcurly);
+    let bound = sub_i32(rcurly, p);
+    for step in bound {
+        guard p < rcurly else { break; }
+        if tok_kind(db, p) == TOK_FN {
+            p = max(inc_i32(p), parse_top_fn_ext(db, blk, p, rcurly, FN_MOD_EXTERN, -1, -1));
+        } else {
+            p = inc_i32(p);
+        }
+    }
+    append_child(db, mod_id, blk);
+    return inc_i32(rcurly);
+}
+
+fn parse_top_type_alias(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
+    let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
+    let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(cur), semi);
+    let eq = find_top_level_tok(db, after_nm, semi, TOK_ASSIGN);
+    let id = new_node(db, AstKind.TypeAlias, name_sp);
+    db.nodes[id].decl_ns_span = ns_sp;
+    if is_glob { db.nodes[id].flags = IDENT_FLAG_GLOBAL_QUAL; }
+    if eq >= after_nm && inc_i32(eq) < semi {
+        db.nodes[id].aux_span = span_of_range(db, inc_i32(eq), semi);
+    }
+    append_child(db, mod_id, id);
+    return if tok_kind(db, semi) == TOK_SEMI { inc_i32(semi) } else { semi };
 }
 
 fn parse_top_item(db: CompilerDb&, file_id: i32, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
@@ -1175,27 +1847,38 @@ fn parse_top_item(db: CompilerDb&, file_id: i32, mod_id: i32, cur: i32, limit_to
             append_child(db, mod_id, alias_node);
             return inc_i32(semi);
         }
+        if db.files[file_id].ns_span.len > 0 {
+            record_diag(db, ns_span, "duplicate namespace declaration in file");
+        }
         db.files[file_id].ns_span = ns_span;
         append_child(db, mod_id, new_node(db, AstKind.Namespace, ns_span));
         return inc_i32(semi);
     }
     if k == TOK_IMPORT { return parse_top_import(db, mod_id, cur, limit_tok); }
-    if k == TOK_CONST || k == TOK_LET || k == TOK_VAR {
+    if k == TOK_CONST || k == TOK_LET || k == TOK_VAR || k == TOK_REUSABLE {
         return parse_top_const_or_let(db, mod_id, cur, limit_tok);
     }
+    if k == TOK_TYPE { return parse_top_type_alias(db, mod_id, cur, limit_tok); }
     if k == TOK_ENUM { return parse_top_enum(db, mod_id, cur, limit_tok); }
     if k == TOK_STRUCT || (k == TOK_ROOT && tok_kind(db, inc_i32(cur)) == TOK_STRUCT) {
         return parse_top_struct(db, mod_id, cur, limit_tok);
     }
     if k == TOK_FN || is_fn_modifier(k) {
-        let fn_tok = if k == TOK_FN { cur } else { find_top_level_tok(db, cur, limit_tok, TOK_FN) };
-        if fn_tok >= cur {
-            let flags = collect_fn_flags(db, cur, fn_tok);
-            return parse_top_fn(db, mod_id, fn_tok, limit_tok, flags);
+        let fn_tok, mflags, dep_n, ext_n, is_ext_blk, ok = scan_fn_prefix(db, cur, limit_tok);
+        if ok && is_ext_blk {
+            return parse_extern_block(db, mod_id, fn_tok, limit_tok, ext_n);
+        }
+        if ok {
+            return parse_top_fn_ext(db, mod_id, fn_tok, limit_tok, mflags, dep_n, ext_n);
         }
     }
-    let semi = find_stmt_semi_or_sync(db, cur, limit_tok);
-    return max(inc_i32(cur), inc_i32(semi));
+    let sync = find_stmt_semi_or_sync(db, cur, limit_tok);
+    let haz_sp = span_of_range(db, cur, sync);
+    record_diag(db, haz_sp, "unrecognized top-level declaration");
+    let haz = new_node(db, AstKind.UnresolvedHazard, haz_sp);
+    db.nodes[haz].aux_span = put_text(db, "unrecognized top-level declaration");
+    append_child(db, mod_id, haz);
+    return max(inc_i32(cur), if tok_kind(db, sync) == TOK_SEMI { inc_i32(sync) } else { sync });
 }
 
 fn parse_module(db: CompilerDb&, file_id: i32) -> bool {

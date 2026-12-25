@@ -18,6 +18,7 @@ struct CliArgs {
     follow_imports: bool       = false,
     bounded_loops:  bool       = false,
     strict:         bool       = false,
+    allow_io:       bool       = false,
 }
 
 fn set_str<B>(dst: B&, src: const u8[:]) -> bool {
@@ -35,9 +36,9 @@ fn set_str<B>(dst: B&, src: const u8[:]) -> bool {
 fn print_usage() {
     print("Usage:\n");
     print("  hiss lean <file.goose> [-o out.lean] [--namespace N] [--fn glob,...]\n");
-    print("            [--mode release|debug] [--follow-imports] [--root dir] [--bounded-loops] [--strict]\n");
+    print("            [--mode release|debug] [--follow-imports] [--root dir] [--bounded-loops] [--io] [--strict]\n");
     print("  hiss check <file.goose> [--fn glob,...] [--mode release|debug]\n");
-    print("             [--follow-imports] [--root dir]\n");
+    print("             [--follow-imports] [--root dir] [--io] [--strict]\n");
     print("  hiss --version | hiss version\n");
 }
 
@@ -69,8 +70,14 @@ fn parse_cli(out: CliArgs&) -> bool, bool {
     var cur: u8[>..] = [];
     var i:   i64     = 1;
     let first = read_arg(i, buf);
-    if first == "--version" || first == "version" { return true, true; }
-    if first == "--help" || first == "-h" || first == "help" { return false, true; }
+    if first == "--version" || first == "version" {
+        if argc == 2 { return true, true; }
+        return false, false;
+    }
+    if first == "--help" || first == "-h" || first == "help" {
+        if argc == 2 { return false, true; }
+        return false, false;
+    }
     if first != "lean" && first != "check" { return false, false; }
     guard set_str(out.cmd, first) else { return false, false; }
     i = i + 1;
@@ -83,6 +90,7 @@ fn parse_cli(out: CliArgs&) -> bool, bool {
         if a == "--strict" { out.strict = true; i = i + 1; continue; }
         if a == "--follow-imports" { out.follow_imports = true; i = i + 1; continue; }
         if a == "--bounded-loops" { out.bounded_loops = true; i = i + 1; continue; }
+        if a == "--io" { out.allow_io = true; i = i + 1; continue; }
         if a.len > 0 && a[0] == '-' { return false, false; }
         if out.in_path.len == 0 {
             guard set_str(out.in_path, a) else { return false, false; }
@@ -91,24 +99,30 @@ fn parse_cli(out: CliArgs&) -> bool, bool {
         }
         return false, false;
     }
+    if out.cmd[..] == "check" && (out.out_path.len > 0 || out.ns.len > 0 || out.bounded_loops) {
+        write_stderr("hiss: error: -o, --namespace, and --bounded-loops are only valid for 'lean'\n");
+        return false, false;
+    }
     return out.in_path.len > 0, false;
 }
 
-fn make_opts(args: const CliArgs&) -> hiss::EmitOptions {
-    var opts = hiss::default_emit_options();
-    let _ = set_str(opts.ns, args.ns[..]);
-    let _ = set_str(opts.fn_filter, args.fn_filter[..]);
-    let _ = set_str(opts.root_dir, args.root_dir[..]);
+fn make_opts(args: const CliArgs&, opts: hiss::EmitOptions&) -> bool {
+    opts = hiss::default_emit_options();
+    guard set_str(opts.ns, args.ns[..]) else { return false; }
+    guard set_str(opts.fn_filter, args.fn_filter[..]) else { return false; }
+    guard set_str(opts.root_dir, args.root_dir[..]) else { return false; }
     opts.debug_mode = args.debug_mode;
     opts.follow_imports = args.follow_imports;
     opts.bounded_loops = args.bounded_loops;
-    return opts;
+    opts.allow_io = args.allow_io;
+    return true;
 }
 
 fn run_lean(args: const CliArgs&) {
     var out:   u8[>..] = [];
     var diags: u8[>..] = [];
-    let opts = make_opts(args);
+    var opts = hiss::default_emit_options();
+    if !make_opts(args, opts) { exit(2); }
     let io_ok, all_ok = hiss::lean_of_file_opts(args.in_path[..], opts, out, diags);
     if diags.len > 0 {
         write_stderr(diags[..]);
@@ -128,13 +142,15 @@ fn run_lean(args: const CliArgs&) {
 
 fn run_check(args: const CliArgs&) {
     var report: u8[>..] = [];
-    let opts = make_opts(args);
-    let io_ok, _ = hiss::check_file_opts(args.in_path[..], opts, report);
+    var opts = hiss::default_emit_options();
+    if !make_opts(args, opts) { exit(2); }
+    let io_ok, all_ok = hiss::check_file_opts(args.in_path[..], opts, report);
     if !io_ok {
         write_stderr(report[..]);
         exit(2);
     }
     print(report[..]);
+    if args.strict && !all_ok { exit(1); }
 }
 
 fn main() {
