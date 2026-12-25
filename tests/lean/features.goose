@@ -109,6 +109,7 @@
 // CHECK: chunk_513_ok
 // CHECK: kw_struct_type_ok
 // CHECK: kw_enum_type_ok
+// CHECK: bounded_append_checked_ok
 
 import std;
 import hiss from "../..";
@@ -794,6 +795,12 @@ fn main() {
         "enum open { A, B } fn f(x: open) -> bool { return x == open.A; }",
         "def f (x : «open») : Bool",
         "kw_enum_type_ok",
+        rel,
+    );
+    check_emit(
+        "fn set4(d: u8[..4]&, v: const u8[:]) { d.clear(); d.append(v); }",
+        "d := (← Hiss.appendBounded d (v) 4)",
+        "bounded_append_checked_ok",
         rel,
     );
 }

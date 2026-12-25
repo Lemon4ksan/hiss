@@ -883,6 +883,25 @@ fn recv_is_bounded_buf(db: const CompilerDb&, plan_fn: i32, recv: i32) -> bool {
     return false;
 }
 
+// The capacity of a bounded buffer the receiver names, `T[..N]`: N; -1
+// for `T[..]`, whose capacity the type does not give, and for a receiver
+// that is not a bounded buffer (recv_is_bounded_buf tells which).
+fn bounded_buf_cap(db: const CompilerDb&, plan_fn: i32, recv: i32) -> i32 {
+    guard recv >= 0 && recv < db.nodes.len && db.nodes[recv].kind == AstKind.Ident else { return -1; }
+    let rname = trim_ascii_ws(text_of(db, db.nodes[recv].span));
+    var cur = plan_fn;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        let k = db.nodes[cur].kind;
+        if (k == AstKind.ParamDecl || k == AstKind.LetDecl) && trim_ascii_ws(text_of(db, db.nodes[cur].span)) == rname {
+            let td = parse_type_desc(db, text_of(db, db.nodes[cur].aux_span), db.nodes[cur].aux_span.file_id);
+            return if td.array_kind == ArrayKind.StaticCap { td.static_len } else { -1 };
+        }
+        cur = advance_preorder(db, plan_fn, cur);
+    }
+    return -1;
+}
+
 fn recv_is_const_buf(db: const CompilerDb&, plan_fn: i32, recv: i32) -> bool {
     guard recv >= 0 && recv < db.nodes.len && db.nodes[recv].kind == AstKind.Ident else { return false; }
     let rname = trim_ascii_ws(text_of(db, db.nodes[recv].span));
@@ -934,7 +953,13 @@ fn check_buf_ufcs_node(db: const CompilerDb&, plan: FnPlan&, node_id: i32, name:
     if name == "pop" || name == "pop_n" || name == "resize" || name == "move_from" {
         plan.may_abort = true;
     }
-    if (name == "push" || name == "append") && recv_is_bounded_buf(db, plan.fn_node, recv) {
+    if (name == "push" || name == "append" || (name == "resize" && arg1 >= 0)) && recv_is_bounded_buf(db, plan.fn_node, recv) {
+        // Growth past the capacity aborts: checked against it, which a
+        // `T[..]` receiver does not give.
+        if bounded_buf_cap(db, plan.fn_node, recv) < 0 {
+            mark_skip(plan, "growing a bounded buffer of unknown capacity", sp);
+            return true;
+        }
         plan.may_abort = true;
     }
     if arg1 >= 0 && name == "resize" {

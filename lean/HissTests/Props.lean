@@ -46,6 +46,8 @@ theorem self_assign_ref_returns_99 (c : Int64) : self_assign_ref c = (99, 99) :=
 
 theorem cast_if_mask_le_two (k : Int64) (h : ¬ (k > 2)) : cast_if_mask k = .ok 1 := by
   simp [cast_if_mask, h, Hiss.cast]
+-- Up to the capacity, then an abort, as in Goose.
+#guard fill4 4 == .ok 4 && fill4 5 == .error .outOfBounds
 
 theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
   simp [Gen.Basic.emod, Hiss.emod]

@@ -34,6 +34,7 @@
 // CHECK: mut_ref_widen_float_skip_ok
 // CHECK: overload_widening_ambiguous_skip_ok
 // CHECK: overload_missing_arg_match_skip_ok
+// CHECK: bounded_unknown_cap_skip_ok
 
 import std;
 import hiss from "../..";
@@ -251,5 +252,11 @@ fn main() {
         "-- hiss: skipped f: unsupported overload the argument types do not pick: h",
         "overload the argument types do not pick",
         "overload_missing_arg_match_skip_ok",
+    );
+    check_skip(
+        "fn f(d: u8[..]&, v: const u8[:]) { d.append(v); }",
+        "-- hiss: skipped f: unsupported growing a bounded buffer of unknown capacity",
+        "growing a bounded buffer of unknown capacity",
+        "bounded_unknown_cap_skip_ok",
     );
 }

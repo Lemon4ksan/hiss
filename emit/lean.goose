@@ -1166,7 +1166,11 @@ fn write_buf_method_stmt(
         return true;
     }
     var expr: u8[>..] = [];
-    let is_mon = name == "pop" || name == "pop_n" || name == "resize";
+    // Growth of a bounded `T[..N]` is checked against N (Goose aborts past
+    // it); the sema skipped a receiver whose capacity is not known.
+    let grows = name == "push" || name == "append" || (name == "resize" && arg1 >= 0);
+    let cap = if grows && recv_is_bounded_buf(db, ec.fn_node, recv) { bounded_buf_cap(db, ec.fn_node, recv) } else { -1 };
+    let is_mon = name == "pop" || name == "pop_n" || name == "resize" || cap >= 0;
     if name == "pop" {
         expr.append("Hiss.pop ");
         expr.append(rv_buf[..]);
@@ -1186,13 +1190,17 @@ fn write_buf_method_stmt(
         if arg1 >= 0 {
             var fv: u8[>..] = [];
             emit_cond_val(db, st, ec, arg1, depth, out, fv);
-            expr.append("Hiss.resizeFill ");
+            expr.append(if cap >= 0 { "Hiss.resizeFillBounded " } else { "Hiss.resizeFill " });
             expr.append(rv_buf[..]);
             expr.append(" (");
             expr.append(av[..]);
             expr.append(") (");
             expr.append(fv[..]);
             expr.append(")");
+            if cap >= 0 {
+                expr.append(" ");
+                format_int(expr, cap);
+            }
         } else {
             expr.append("Hiss.resizeShrink ");
             expr.append(rv_buf[..]);
@@ -1200,6 +1208,15 @@ fn write_buf_method_stmt(
             expr.append(av[..]);
             expr.append(")");
         }
+    } else if cap >= 0 {
+        var av: u8[>..] = [];
+        emit_cond_val(db, st, ec, arg0, depth, out, av);
+        expr.append(if name == "push" { "Hiss.pushBounded " } else { "Hiss.appendBounded " });
+        expr.append(rv_buf[..]);
+        expr.append(" (");
+        expr.append(av[..]);
+        expr.append(") ");
+        format_int(expr, cap);
     } else {
         var av: u8[>..] = [];
         emit_cond_val(db, st, ec, arg0, depth, out, av);
@@ -1991,6 +2008,7 @@ fn write_fn_def(
         defer_marks:      defer_marks,
         loop_defer_marks: loop_defer_marks,
         in_io_fn:         use_io,
+        fn_node:          plan.fn_node,
     };
     let is_rec = plan.is_recursive
         || (db.nodes[plan.fn_node].mod_flags & FN_MOD_RECURSIVE) != 0
