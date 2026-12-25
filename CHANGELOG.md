@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.6.0](https://github.com/Lemon4ksan/hiss/compare/v0.5.0...v0.6.0) (2026-12-25)
+
+
+### Features
+
+* **emit:** emit top-level main wrapper for --io modules ([#9](https://github.com/Lemon4ksan/hiss/issues/9)) ([ba4c728](https://github.com/Lemon4ksan/hiss/commit/ba4c7280420f4837f5211c1b14d14ba0799056f6))
+
+
+### Bug Fixes
+
+* **emit:** cast a widened result bound from a call with mutable refs ([100ab9d](https://github.com/Lemon4ksan/hiss/commit/100ab9df9383346ae5eeaaab6d74647eef0cdf2d))
+* **emit:** write an array constant of more than 256 elements in chunks ([37d135c](https://github.com/Lemon4ksan/hiss/commit/37d135c6e7308f35bb8f8a0e3f7055ae41b3955c))
+* **sema,emit:** harden overload resolution, ns collisions, chunk names, and mut-ref self-assign ([#12](https://github.com/Lemon4ksan/hiss/issues/12)) ([4b337fd](https://github.com/Lemon4ksan/hiss/commit/4b337fd8b4b937ced4aa9744b8259a4308c4e27d))
+* **sema,emit:** name same-arity overloads by their parameter types ([fadcd5b](https://github.com/Lemon4ksan/hiss/commit/fadcd5bfee4a33e5bc0244018e43094c1ad349e2))
+* **sema:** skip a function that uses a name nothing resolves ([18b660c](https://github.com/Lemon4ksan/hiss/commit/18b660ce9a9fbfeccca1977bd57bc5788ce20d64))
+
 ## [0.5.0](https://github.com/Lemon4ksan/hiss/compare/v0.4.1...v0.5.0) (2026-12-25)
 
 
