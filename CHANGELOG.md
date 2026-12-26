@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0](https://github.com/Lemon4ksan/hiss/compare/v0.6.0...v0.7.0) (2026-12-26)
+
+
+### Features
+
+* **imports,perf:** resolve external sourced imports, add --pkg-map, and fix large-graph memory/latency blowup ([30358c2](https://github.com/Lemon4ksan/hiss/commit/30358c2987faa52afb75a09aab330e819a19d652))
+
+
+### Bug Fixes
+
+* **emit,sema:** check a bounded buffer's capacity when it grows ([e4e5f04](https://github.com/Lemon4ksan/hiss/commit/e4e5f0449e5c5619ab68427c0662945830d299d5))
+
 ## [0.6.0](https://github.com/Lemon4ksan/hiss/compare/v0.5.0...v0.6.0) (2026-12-25)
 
 
