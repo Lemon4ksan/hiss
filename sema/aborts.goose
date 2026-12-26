@@ -1602,6 +1602,47 @@ fn set_overload_mono_name(db: const CompilerDb&, plan: FnPlan&) {
     copy_bounded_str(plan.mono_name, buf[..]);
 }
 
+fn plan_matches_type_overload(
+    db:  const CompilerDb&,
+    st:  const AnalysisState&,
+    i:   i64,
+    j:   i64,
+    ni:  const u8[:],
+    nsi: const u8[:],
+    ai:  i32,
+) -> bool {
+    guard j >= 0 && j != i && j < st.plans.len else { return false; }
+    let n_i = st.plans[i].fn_node;
+    let n_j = st.plans[j].fn_node;
+    guard trim_ascii_ws(text_of(db, db.nodes[n_j].span)) == ni else { return false; }
+    guard effective_fn_ns(db, n_j, st.plans[j].file_id) == nsi else { return false; }
+    return count_fn_params(db, n_j) == ai && !fn_param_types_equal(db, n_i, n_j);
+}
+
+fn chain_has_type_overload(
+    db:   const CompilerDb&,
+    st:   const AnalysisState&,
+    i:    i64,
+    head: i32,
+    ni:   const u8[:],
+    nsi:  const u8[:],
+    ai:   i32,
+) -> bool {
+    var cur = head;
+    if db.symbols[cur].next_overload < 0 { return false; }
+    for step in db.symbols.len {
+        guard cur >= 0 && cur < db.symbols.len else { break; }
+        if cur < st.sym_to_plan.len {
+            let j: i64 = st.sym_to_plan[cur];
+            if plan_matches_type_overload(db, st, i, j, ni, nsi, ai) { return true; }
+        }
+        let nxt = db.symbols[cur].next_overload;
+        if nxt <= cur { break; }
+        cur = nxt;
+    }
+    return false;
+}
+
 // Same-arity overloads that differ in their parameter types: named by
 // those types, and resolved by them at each call (find_plan_by_node).
 // Before the calls are checked, so that the checks resolve them as the
@@ -1612,15 +1653,24 @@ fn mark_type_overloads(db: const CompilerDb&, st: AnalysisState&) {
         let ni = trim_ascii_ws(text_of(db, db.nodes[n_i].span));
         let nsi = effective_fn_ns(db, n_i, st.plans[i].file_id);
         let ai = count_fn_params(db, n_i);
-        for j in st.plans.len {
-            if i == j { continue; }
-            let n_j = st.plans[j].fn_node;
-            guard trim_ascii_ws(text_of(db, db.nodes[n_j].span)) == ni else { continue; }
-            guard effective_fn_ns(db, n_j, st.plans[j].file_id) == nsi else { continue; }
-            guard count_fn_params(db, n_j) == ai && !fn_param_types_equal(db, n_i, n_j) else { continue; }
+        let e = db.sym_index.get(hash(ni));
+        var has_ovl = false;
+        if e != null {
+            let head: i32 = e;
+            if head >= 0 {
+                has_ovl = chain_has_type_overload(db, st, i, head, ni, nsi, ai);
+            } else if head == SYM_IDX_COLLISION {
+                for j in st.plans.len {
+                    if plan_matches_type_overload(db, st, i, j, ni, nsi, ai) {
+                        has_ovl = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if has_ovl {
             set_overload_mono_name(db, st.plans[i]);
             st.plans[i].mangle_types = true;
-            break;
         }
     }
 }

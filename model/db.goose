@@ -131,16 +131,18 @@ struct Span {
 }
 
 struct SourceFile {
-    path_span:   Span,
-    disk_span:   Span,
-    ns_span:     Span,
-    text_start:  i32        = 0,
-    text_len:    i32        = 0,
-    tok_start:   i32        = 0,
-    tok_count:   i32        = 0,
-    root_node:   i32        = -1,
-    is_target:   bool       = false,
-    visit_state: VisitState = VisitState.Unvisited,
+    path_span:     Span,
+    disk_span:     Span,
+    pkg_root_span: Span,
+    ns_span:       Span,
+    text_start:    i32        = 0,
+    text_len:      i32        = 0,
+    tok_start:     i32        = 0,
+    tok_count:     i32        = 0,
+    root_node:     i32        = -1,
+    is_target:     bool       = false,
+    is_umbrella:   bool       = false,
+    visit_state:   VisitState = VisitState.Unvisited,
 }
 
 struct Token {
@@ -698,6 +700,23 @@ fn add_symbol(db: CompilerDb&, sym: Symbol) -> i32 {
 
 fn find_symbol_global(db: const CompilerDb&, bare_name: const u8[:]) -> i32 {
     guard bare_name.len > 0 else { return -1; }
+    let e = db.sym_index.get(hash(bare_name));
+    if e == null { return -1; }
+    var cur: i32 = e;
+    if cur >= 0 {
+        for step in db.symbols.len {
+            guard cur >= 0 && cur < db.symbols.len else { break; }
+            if sym_is_global_kind(db.symbols[cur].kind)
+                && trim_ascii_ws(text_of(db, db.symbols[cur].qual_span)) == bare_name {
+                return cur;
+            }
+            let nxt = db.symbols[cur].next_overload;
+            if nxt <= cur { break; }
+            cur = nxt;
+        }
+        return -1;
+    }
+    if cur != SYM_IDX_COLLISION { return -1; }
     for i in db.symbols.len {
         let idx = i as i32;
         if !sym_is_global_kind(db.symbols[idx].kind) { continue; }
@@ -781,32 +800,85 @@ fn find_symbol_in_file(db: CompilerDb&, file_id: i32, name: const u8[:]) -> i32 
     return find_symbol_near(db, file_id, name);
 }
 
-fn find_symbol_near(db: CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
-    guard name.len > 0 else { return -1; }
+fn file_ns_of(db: const CompilerDb&, file_id: i32) -> const u8[:] {
+    guard file_id >= 0 && file_id < db.files.len else { return ""; }
+    return trim_ascii_ws(text_of(db, db.files[file_id].ns_span));
+}
+
+fn pick_near_in_chain(
+    db:      const CompilerDb&,
+    head:    i32,
+    file_id: i32,
+    cur_ns:  const u8[:],
+    name:    const u8[:],
+) -> i32 {
+    var cur = head;
+    var ns_match:  i32 = -1;
+    var any_match: i32 = -1;
+    for step in db.symbols.len {
+        guard cur >= 0 && cur < db.symbols.len else { break; }
+        if sym_is_global_kind(db.symbols[cur].kind) && sym_matches_name(db, cur, name) {
+            if db.symbols[cur].span.file_id == file_id { return cur; }
+            if ns_match < 0 && cur_ns.len > 0 && file_ns_of(db, db.symbols[cur].span.file_id) == cur_ns {
+                ns_match = cur;
+            }
+            if any_match < 0 { any_match = cur; }
+        }
+        let nxt = db.symbols[cur].next_overload;
+        if nxt <= cur { break; }
+        cur = nxt;
+    }
+    if ns_match >= 0 { return ns_match; }
+    return any_match;
+}
+
+fn find_symbol_near_collision(
+    db:      const CompilerDb&,
+    file_id: i32,
+    cur_ns:  const u8[:],
+    name:    const u8[:],
+) -> i32 {
+    var ns_match:  i32 = -1;
+    var any_match: i32 = -1;
     for i in db.symbols.len {
         let idx = i as i32;
-        if db.symbols[idx].span.file_id == file_id && sym_matches_name(db, idx, name) {
-            return idx;
+        if !sym_is_global_kind(db.symbols[idx].kind) { continue; }
+        if !sym_matches_name(db, idx, name) { continue; }
+        if db.symbols[idx].span.file_id == file_id { return idx; }
+        if ns_match < 0 && cur_ns.len > 0 && file_ns_of(db, db.symbols[idx].span.file_id) == cur_ns {
+            ns_match = idx;
         }
+        if any_match < 0 { any_match = idx; }
     }
-    if file_id >= 0 && file_id < db.files.len {
-        let cur_ns = trim_ascii_ws(text_of(db, db.files[file_id].ns_span));
-        if cur_ns.len > 0 {
-            for i in db.symbols.len {
-                let idx = i as i32;
-                let sfid = db.symbols[idx].span.file_id;
-                let sns = if sfid >= 0 && sfid < db.files.len {
-                    trim_ascii_ws(text_of(db, db.files[sfid].ns_span))
-                } else {
-                    ""
-                };
-                if sns == cur_ns && sym_matches_name(db, idx, name) {
-                    return idx;
-                }
+    if ns_match >= 0 { return ns_match; }
+    return any_match;
+}
+
+fn find_symbol_near(db: CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
+    guard name.len > 0 else { return -1; }
+    let cur_ns = file_ns_of(db, file_id);
+    if cur_ns.len > 0 && slice_find(name, "::") < 0 {
+        var qbuf: u8[>..] = [];
+        qbuf.append(cur_ns);
+        qbuf.append("::");
+        qbuf.append(name);
+        let qe = db.sym_index.get(hash(qbuf[..]));
+        if qe != null {
+            let qc: i32 = qe;
+            if qc >= 0 {
+                let hit = pick_near_in_chain(db, qc, file_id, cur_ns, qbuf[..]);
+                if hit >= 0 { return hit; }
             }
         }
     }
-    return find_symbol(db, name);
+    let e = db.sym_index.get(hash(name));
+    if e == null { return -1; }
+    let cached: i32 = e;
+    if cached >= 0 {
+        return pick_near_in_chain(db, cached, file_id, cur_ns, name);
+    }
+    if cached != SYM_IDX_COLLISION { return -1; }
+    return find_symbol_near_collision(db, file_id, cur_ns, name);
 }
 
 fn is_ws_char(b: u8) -> bool {

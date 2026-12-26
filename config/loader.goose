@@ -11,6 +11,8 @@ struct Config {
     include:            u8[..128][..256] = [],
     exclude:            u8[..128][..256] = [],
     functions:          u8[..128][..256] = [],
+    pkg_map:            u8[..4096]       = [],
+    cache_dir:          u8[..512]        = [],
     strict:             bool             = false,
     debug_mode:         bool             = false,
     follow_imports:     bool             = false,
@@ -21,6 +23,20 @@ struct Config {
     functions_overflow: bool             = false,
     str_truncated:      bool             = false,
     overflow_count:     i32              = 0,
+}
+
+fn append_pkg_map_entry(dst: u8[..4096]&, entry: const u8[:]) -> bool {
+    let t = trim_ascii_ws(entry);
+    let eq = slice_find(t, "=");
+    guard eq > 0 && inc_i64(eq) < t.len else { return false; }
+    for b in t {
+        guard b != '\n' && b != '\r' else { return false; }
+    }
+    let sep: i64 = if dst.len > 0 { 1 } else { 0 };
+    guard add_i64(add_i64(dst.len, sep), t.len) <= dst.cap else { return false; }
+    if sep > 0 { dst.push('\n'); }
+    for b in t { dst.push(b); }
+    return true;
 }
 
 fn copy_bounded_str_checked<B>(dst: B&, src: const u8[:]) -> bool {

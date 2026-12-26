@@ -30,6 +30,8 @@ struct EmitOptions {
     ns:             u8[..128]  = [],
     fn_filter:      u8[..4096] = [],
     root_dir:       u8[..512]  = [],
+    pkg_map:        u8[..4096] = [],
+    cache_dir:      u8[..512]  = [],
     debug_mode:     bool       = false,
     follow_imports: bool       = false,
     bounded_loops:  bool       = false,
@@ -466,9 +468,10 @@ fn try_specialize_single_byte_buf_fn(db: CompilerDb&, fn_n: i32) -> bool {
 fn monomorphize_generics(db: CompilerDb&, mono_templates: i32[>..]&, mono_nodes: i32[>..]&) {
     var mono_names: u8[..128][>..] = [];
     var mono_syms:  i32[>..]       = [];
+    var fns:        i32[>..]       = [];
     for round in 16 {
         let before = mono_nodes.len;
-        var fns: i32[>..] = [];
+        fns.clear();
         for fi in db.files.len {
             let mod_id = db.files[fi].root_node;
             guard mod_id >= 0 && mod_id < db.nodes.len else { continue; }
@@ -655,6 +658,54 @@ fn lean_of_source(
     return lean_of_source_opts(path, src, opts, out, diags);
 }
 
+fn allow_name_parts(allow: u8[..64][>..]&, name: const u8[:]) {
+    guard name.len > 0 else { return; }
+    push_umbrella_allow(allow, name);
+    var first_us: i64 = -1;
+    for i in name.len {
+        if name[i] == '_' { first_us = i; break; }
+    }
+    if first_us > 0 {
+        push_umbrella_allow(allow, name[..first_us]);
+        if inc_i64(first_us) < name.len {
+            let tail = name[inc_i64(first_us)..];
+            push_umbrella_allow(allow, tail);
+            let sub, _, has_us = split_at_str(tail, "_");
+            if has_us && sub.len > 0 {
+                push_umbrella_allow(allow, sub);
+            }
+        }
+    }
+}
+
+fn collect_umbrella_allow(db: const CompilerDb&, fid: i32, allow: u8[..64][>..]&) {
+    guard fid >= 0 && fid < db.files.len else { return; }
+    let disp = text_of(db, db.files[fid].path_span);
+    let top_dir, _, has_slash = split_at_str(disp, "/");
+    if has_slash && top_dir.len > 0 {
+        push_umbrella_allow(allow, top_dir);
+    }
+    allow_name_parts(allow, trim_ascii_ws(text_of(db, db.files[fid].ns_span)));
+    let mod_id = db.files[fid].root_node;
+    guard mod_id >= 0 && mod_id < db.nodes.len else { return; }
+    var child = db.nodes[mod_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        let k = db.nodes[child].kind;
+        if k == AstKind.Namespace && db.nodes[child].aux_span.len > 0 {
+            allow_name_parts(allow, trim_ascii_ws(text_of(db, db.nodes[child].span)));
+            allow_name_parts(allow, trim_ascii_ws(text_of(db, db.nodes[child].aux_span)));
+        } else if k == AstKind.Import {
+            let imp = trim_ascii_ws(text_of(db, db.nodes[child].span));
+            let first_seg, _, _ = split_at_str(imp, ".");
+            if first_seg.len > 0 && !is_stdlib_import(first_seg) {
+                push_umbrella_allow(allow, first_seg);
+            }
+        }
+        child = db.nodes[child].next;
+    }
+}
+
 fn preload_pkg_from_name(db: CompilerDb&, root_dir: const u8[:], name: const u8[:]) {
     guard name.len > 0 else { return; }
     try_preload_named_mod(db, root_dir, name);
@@ -665,10 +716,10 @@ fn preload_pkg_from_name(db: CompilerDb&, root_dir: const u8[:], name: const u8[
         if name[i] == '_' && first_us < 0 { first_us = i; }
     }
     if last_dash >= 0 && inc_i64(last_dash) < name.len {
-        try_preload_named_mod(db, root_dir, name[inc_i64(last_dash)..]);
+        try_preload_named_mod_kind(db, root_dir, name[inc_i64(last_dash)..], true);
     }
     if first_us > 0 {
-        try_preload_named_mod(db, root_dir, name[..first_us]);
+        try_preload_named_mod_kind(db, root_dir, name[..first_us], true);
     }
 }
 
@@ -712,19 +763,35 @@ fn load_file_into_db(
     }
     var cfg = default_config();
     cfg.follow_imports = true;
+    copy_bounded_str(cfg.pkg_map, opts.pkg_map[..]);
+    copy_bounded_str(cfg.cache_dir, opts.cache_dir[..]);
     var root_buf: u8[>..] = [];
     if opts.root_dir.len > 0 {
-        norm_slashes(opts.root_dir[..], root_buf);
+        norm_dir_clean(opts.root_dir[..], root_buf);
     } else {
-        root_buf.append(dir_of_path(norm_path[..]));
+        norm_dir_clean(dir_of_path(norm_path[..]), root_buf);
     }
     let fid = load_and_parse_file(cdb, root_buf[..], norm_path[..], true);
     guard fid >= 0 else { return false; }
     preload_target_pkg_aggregators(cdb, root_buf[..], norm_path[..]);
     preload_target_alias_aggregators(cdb, root_buf[..], fid);
+    var pkgs:  DeclaredPkg[>..] = [];
+    var allow: u8[..64][>..]    = [];
+    populate_pkg_map_entries(opts.pkg_map[..], pkgs);
+    collect_umbrella_allow(cdb, fid, allow);
+    var env = ImportEnv {
+        root_dir:       root_buf[..],
+        pkg_map:        cfg.pkg_map[..],
+        cache_dir:      cfg.cache_dir[..],
+        pkgs:           pkgs,
+        umbrella_allow: allow,
+    };
     let initial_count = cdb.files.len;
     for i in initial_count {
-        visit_file_imports(cdb, cfg, root_buf[..], i as i32);
+        collect_sourced_pkgs_in_file(cdb, env, i as i32);
+    }
+    for i in initial_count {
+        visit_file_imports_env(cdb, cfg, env, i as i32);
     }
     return true;
 }

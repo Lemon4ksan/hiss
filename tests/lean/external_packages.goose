@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// RUN: goose build -O2 -o %t.exe %s
+// RUN: %t.exe %t
+// CHECK: short_owner_repo_cache_ok
+// CHECK: github_host_cache_ok
+// CHECK: commit_hash_12_cache_ok
+// CHECK: branch_slash_cache_ok
+// CHECK: deep_url_hex8_cache_ok
+// CHECK: subpkg_dot_import_ok
+// CHECK: pkg_map_name_override_ok
+// CHECK: pkg_map_source_override_ok
+// CHECK: umbrella_selective_ok
+// CHECK: missing_pkg_warns_ok
+
+import std;
+import os;
+import hiss from "../..";
+
+fn has_sub(s: const u8[:], sub: const u8[:]) -> bool {
+    guard sub.len <= s.len else { return false; }
+    for i in s.len {
+        let tail = s[i..];
+        guard sub.len <= tail.len else { return false; }
+        if tail[..sub.len] == sub { return true; }
+    }
+    return false;
+}
+
+fn require_sub(out: const u8[:], needle: const u8[:], label: const u8[:]) {
+    if !has_sub(out, needle) {
+        print(label, " missing: ", needle, "\nOUT:\n", out);
+        exit(1);
+    }
+}
+
+fn require_not_sub(out: const u8[:], needle: const u8[:], label: const u8[:]) {
+    if has_sub(out, needle) {
+        print(label, " unexpectedly contained: ", needle, "\nOUT:\n", out);
+        exit(1);
+    }
+}
+
+fn parent_dir(path: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var last: i64 = -1;
+    for i in path.len {
+        if path[i] == '/' || path[i] == '\\' { last = i; }
+    }
+    if last >= 0 {
+        out.append(path[..last]);
+    } else {
+        out.append(".");
+    }
+}
+
+fn join2(a: const u8[:], b: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append(a);
+    out.append("/");
+    out.append(b);
+}
+
+fn mkdir_p(base: const u8[:], rel: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append(base);
+    assert(make_dir(out[..]));
+    var start: i64 = 0;
+    for i in rel.len {
+        if rel[i] == '/' {
+            if i > start {
+                out.push('/');
+                out.append(rel[start..i]);
+                assert(make_dir(out[..]));
+            }
+            start = i + 1;
+        }
+    }
+    if start < rel.len {
+        out.push('/');
+        out.append(rel[start..]);
+        assert(make_dir(out[..]));
+    }
+}
+
+fn set_bounded<B>(dst: B&, src: const u8[:]) {
+    dst.clear();
+    for b in src {
+        assert(dst.len < dst.cap);
+        dst.push(b);
+    }
+}
+
+fn run_ext_case(
+    root:      const u8[:],
+    path:      const u8[:],
+    cache_dir: const u8[:],
+    pkg_map:   const u8[:],
+    out:       u8[>..]&,
+    diags:     u8[>..]&,
+) -> bool, bool {
+    var opts = hiss::default_emit_options();
+    opts.follow_imports = true;
+    set_bounded(opts.root_dir, root);
+    set_bounded(opts.cache_dir, cache_dir);
+    set_bounded(opts.pkg_map, pkg_map);
+    return hiss::lean_of_file_opts(path, opts, out, diags);
+}
+
+fn write_pkg_tree(pkg_root: const u8[:], tag_const: const u8[:]) {
+    var core_dir: u8[>..] = [];
+    mkdir_p(pkg_root, "core", core_dir);
+    var p: u8[>..] = [];
+    join2(pkg_root, "tmath.goose", p);
+    assert(write_file(p[..], "namespace tmath;\nimport core.ops;\nfn bump(x: u64) -> u64 { return add_k(x); }\n"));
+    join2(core_dir[..], "ops.goose", p);
+    var body: u8[>..] = [];
+    body.append("namespace tmath;\nconst K_VAL: u64 = ");
+    body.append(tag_const);
+    body.append(";\nfn add_k(x: u64) -> u64 { return x + K_VAL; }\n");
+    assert(write_file(p[..], body[..]));
+    join2(pkg_root, "extra.goose", p);
+    assert(write_file(p[..], "namespace tmath_extra;\nfn twice(x: u64) -> u64 { return x + x; }\n"));
+}
+
+fn main() {
+    var pfx: u8[>..] = [];
+    if arg_count() > 1 { arg(1, pfx); }
+    else { pfx.append("."); }
+    var base: u8[>..] = [];
+    parent_dir(pfx[..], base);
+
+    var cache:    u8[>..] = [];
+    var proj:     u8[>..] = [];
+    var proj_c:   u8[>..] = [];
+    var pkg_v1:   u8[>..] = [];
+    var pkg_sha:  u8[>..] = [];
+    var pkg_br:   u8[>..] = [];
+    var pkg_deep: u8[>..] = [];
+    var pkg_mapd: u8[>..] = [];
+    mkdir_p(base[..], "extpkg_cache", cache);
+    mkdir_p(base[..], "extpkg_proj", proj);
+    mkdir_p(proj[..], "core", proj_c);
+    mkdir_p(cache[..], "github.com/Acme/tiny-math/v0.1.0", pkg_v1);
+    mkdir_p(cache[..], "github.com/Acme/tiny-math/0123456789ab", pkg_sha);
+    mkdir_p(cache[..], "github.com/Acme/tiny-math/release_v1", pkg_br);
+    mkdir_p(cache[..], "tiny-math-df922561/v0.1.0", pkg_deep);
+    mkdir_p(base[..], "extpkg_local_map", pkg_mapd);
+
+    // Local project has its own core/ops.goose with a DIFFERENT constant (999)
+    // to verify external package-root isolation.
+    var p: u8[>..] = [];
+    join2(proj_c[..], "ops.goose", p);
+    assert(write_file(p[..], "namespace local_core;\nconst K_VAL: u64 = 999;\nfn add_k(x: u64) -> u64 { return x + K_VAL; }\n"));
+
+    write_pkg_tree(pkg_v1[..], "41");
+    write_pkg_tree(pkg_sha[..], "42");
+    write_pkg_tree(pkg_br[..], "43");
+    write_pkg_tree(pkg_deep[..], "44");
+    write_pkg_tree(pkg_mapd[..], "77");
+
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+
+    // 1. Short Owner/Repo@tag form + package-root isolation.
+    join2(proj[..], "m_short.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/tiny-math@v0.1.0\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io1, c1 = run_ext_case(proj[..], p[..], cache[..], "", out, diags);
+    assert(io1 && c1);
+    require_sub(out[..], "def K_VAL : UInt64 := 41", "short_owner_repo_cache_ok");
+    require_not_sub(out[..], "999", "short_owner_repo_cache_ok");
+    print("short_owner_repo_cache_ok");
+
+    // 2. Full github.com/Owner/Repo@tag form.
+    join2(proj[..], "m_gh.goose", p);
+    assert(write_file(p[..], "import tmath from \"github.com/Acme/tiny-math@v0.1.0\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io2, c2 = run_ext_case(proj[..], p[..], cache[..], "", out, diags);
+    assert(io2 && c2);
+    require_sub(out[..], "def K_VAL : UInt64 := 41", "github_host_cache_ok");
+    print("github_host_cache_ok");
+
+    // 3. 40-char commit hash truncated to 12 chars.
+    join2(proj[..], "m_sha.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/tiny-math@0123456789abcdef0123456789abcdef01234567\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io3, c3 = run_ext_case(proj[..], p[..], cache[..], "", out, diags);
+    assert(io3 && c3);
+    require_sub(out[..], "def K_VAL : UInt64 := 42", "commit_hash_12_cache_ok");
+    print("commit_hash_12_cache_ok");
+
+    // 4. Branch with '/' normalized to '_'.
+    join2(proj[..], "m_br.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/tiny-math@release/v1\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io4, c4 = run_ext_case(proj[..], p[..], cache[..], "", out, diags);
+    assert(io4 && c4);
+    require_sub(out[..], "def K_VAL : UInt64 := 43", "branch_slash_cache_ok");
+    print("branch_slash_cache_ok");
+
+    // 5. Deep URL (>2 slashes) hashed as <repo>-<hex8(url)>/<ref>.
+    join2(proj[..], "m_deep.goose", p);
+    assert(write_file(p[..], "import tmath from \"gitlab.com/org/sub/tiny-math@v0.1.0\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io5, c5 = run_ext_case(proj[..], p[..], cache[..], "", out, diags);
+    assert(io5 && c5);
+    require_sub(out[..], "def K_VAL : UInt64 := 44", "deep_url_hex8_cache_ok");
+    print("deep_url_hex8_cache_ok");
+
+    // 6. Submodule dot import of declared external package (`import tmath.extra;`).
+    join2(proj[..], "m_sub.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/tiny-math@v0.1.0\";\nimport tmath.extra;\nfn f(x: u64) -> u64 { return tmath_extra::twice(tmath::bump(x)); }\n"));
+    let io6, c6 = run_ext_case(proj[..], p[..], cache[..], "", out, diags);
+    assert(io6 && c6);
+    require_sub(out[..], "def twice", "subpkg_dot_import_ok");
+    require_sub(out[..], "def K_VAL : UInt64 := 41", "subpkg_dot_import_ok");
+    print("subpkg_dot_import_ok");
+
+    // 7. --pkg-map name=path override for offline verification.
+    var pm1: u8[>..] = [];
+    pm1.append("tmath=");
+    pm1.append(pkg_mapd[..]);
+    join2(proj[..], "m_map1.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/missing@v9.9.9\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io7, c7 = run_ext_case(proj[..], p[..], "", pm1[..], out, diags);
+    assert(io7 && c7);
+    require_sub(out[..], "def K_VAL : UInt64 := 77", "pkg_map_name_override_ok");
+    print("pkg_map_name_override_ok");
+
+    // 8. --pkg-map source=path override.
+    var pm2: u8[>..] = [];
+    pm2.append("Acme/missing@v9.9.9=");
+    pm2.append(pkg_mapd[..]);
+    let io8, c8 = run_ext_case(proj[..], p[..], "", pm2[..], out, diags);
+    assert(io8 && c8);
+    require_sub(out[..], "def K_VAL : UInt64 := 77", "pkg_map_source_override_ok");
+    print("pkg_map_source_override_ok");
+
+    // 9. Selective umbrella preloading skips unrelated subsystems in umbrella root.
+    var umb_root:  u8[>..] = [];
+    var umb_sub_a: u8[>..] = [];
+    var umb_other: u8[>..] = [];
+    var umb_sub_b: u8[>..] = [];
+    mkdir_p(base[..], "goose-demo", umb_root);
+    mkdir_p(umb_root[..], "sub_a", umb_sub_a);
+    mkdir_p(umb_root[..], "other", umb_other);
+    mkdir_p(umb_root[..], "sub_b", umb_sub_b);
+    join2(umb_root[..], "demo.goose", p);
+    assert(write_file(p[..], "namespace demo;\nimport sub_a.leaf;\nimport other.helper;\nimport sub_b.unrelated;\n"));
+    join2(umb_other[..], "helper.goose", p);
+    assert(write_file(p[..], "namespace demo_other;\nfn inc(x: u64) -> u64 { return x + 1; }\n"));
+    join2(umb_sub_b[..], "unrelated.goose", p);
+    // Unrelated subsystem defines a duplicate global `inc` in a different namespace that would trigger collision mangling if eagerly loaded.
+    assert(write_file(p[..], "namespace demo_sub_b;\nfn inc(x: u64) -> u64 { return x + 2; }\n"));
+    join2(umb_sub_a[..], "leaf.goose", p);
+    assert(write_file(p[..], "namespace demo_sub_a;\nnamespace other = demo_other;\nfn use_inc(x: u64) -> u64 { return other::inc(x); }\n"));
+    let io9, c9 = run_ext_case(umb_root[..], p[..], "", "", out, diags);
+    assert(io9 && c9);
+    require_sub(out[..], "def inc (x : UInt64) : UInt64", "umbrella_selective_ok");
+    require_not_sub(out[..], "demo_sub_b", "umbrella_selective_ok");
+    print("umbrella_selective_ok");
+
+    // 10. Missing external package warns and skips caller fail-closed.
+    join2(proj[..], "m_miss.goose", p);
+    assert(write_file(p[..], "import ghost from \"Acme/no-such-repo@v0.0.1\";\nfn f(x: u64) -> u64 { return ghost::nope(x); }\n"));
+    let io10, c10 = run_ext_case(proj[..], p[..], cache[..], "", out, diags);
+    assert(io10 && !c10);
+    require_sub(diags[..], "imported module not found", "missing_pkg_warns_ok");
+    require_sub(out[..], "call to unknown or stdlib fn ghost::nope", "missing_pkg_warns_ok");
+    print("missing_pkg_warns_ok");
+}

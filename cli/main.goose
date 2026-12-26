@@ -14,11 +14,34 @@ struct CliArgs {
     ns:             u8[..128]  = [],
     fn_filter:      u8[..4096] = [],
     root_dir:       u8[..512]  = [],
+    pkg_map:        u8[..4096] = [],
     debug_mode:     bool       = false,
     follow_imports: bool       = false,
     bounded_loops:  bool       = false,
     strict:         bool       = false,
     allow_io:       bool       = false,
+}
+
+fn append_cli_pkg_map(dst: u8[..4096]&, entry: const u8[:]) -> bool {
+    guard entry.len > 2 else { return false; }
+    var eq: i64 = -1;
+    for i in entry.len {
+        let b = entry[i];
+        guard b != '\n' && b != '\r' else { return false; }
+        if b == '=' && eq < 0 { eq = i; }
+    }
+    guard eq > 0 && eq + 1 < entry.len else {
+        write_stderr("hiss: error: --pkg-map expects name=path\n");
+        return false;
+    }
+    let sep: i64 = if dst.len > 0 { 1 } else { 0 };
+    guard dst.len + sep + entry.len <= dst.cap else {
+        write_stderr("hiss: error: --pkg-map exceeds buffer limit\n");
+        return false;
+    }
+    if sep > 0 { dst.push('\n'); }
+    for b in entry { dst.push(b); }
+    return true;
 }
 
 fn set_str<B>(dst: B&, src: const u8[:]) -> bool {
@@ -36,9 +59,10 @@ fn set_str<B>(dst: B&, src: const u8[:]) -> bool {
 fn print_usage() {
     print("Usage:\n");
     print("  hiss lean <file.goose> [-o out.lean] [--namespace N] [--fn glob,...]\n");
-    print("            [--mode release|debug] [--follow-imports] [--root dir] [--bounded-loops] [--io] [--strict]\n");
+    print("            [--mode release|debug] [--follow-imports] [--root dir] [--pkg-map name=path]\n");
+    print("            [--bounded-loops] [--io] [--strict]\n");
     print("  hiss check <file.goose> [--fn glob,...] [--mode release|debug]\n");
-    print("             [--follow-imports] [--root dir] [--io] [--strict]\n");
+    print("             [--follow-imports] [--root dir] [--pkg-map name=path] [--io] [--strict]\n");
     print("  hiss --version | hiss version\n");
 }
 
@@ -49,7 +73,7 @@ fn read_arg(i: i64, buf: u8[>..]&) -> const u8[:] {
 }
 
 fn parse_flag_with_val(a: const u8[:], i: i64, argc: i64, buf: u8[>..]&, out: CliArgs&) -> bool, bool {
-    if a != "-o" && a != "--namespace" && a != "--fn" && a != "--mode" && a != "--root" {
+    if a != "-o" && a != "--namespace" && a != "--fn" && a != "--mode" && a != "--root" && a != "--pkg-map" {
         return false, true;
     }
     if i + 1 >= argc { return true, false; }
@@ -58,6 +82,7 @@ fn parse_flag_with_val(a: const u8[:], i: i64, argc: i64, buf: u8[>..]&, out: Cl
     if a == "--namespace" { return true, set_str(out.ns, v); }
     if a == "--fn" { return true, set_str(out.fn_filter, v); }
     if a == "--root" { return true, set_str(out.root_dir, v); }
+    if a == "--pkg-map" { return true, append_cli_pkg_map(out.pkg_map, v); }
     if v == "debug" { out.debug_mode = true; return true, true; }
     if v == "release" { out.debug_mode = false; return true, true; }
     return true, false;
@@ -111,6 +136,7 @@ fn make_opts(args: const CliArgs&, opts: hiss::EmitOptions&) -> bool {
     guard set_str(opts.ns, args.ns[..]) else { return false; }
     guard set_str(opts.fn_filter, args.fn_filter[..]) else { return false; }
     guard set_str(opts.root_dir, args.root_dir[..]) else { return false; }
+    guard set_str(opts.pkg_map, args.pkg_map[..]) else { return false; }
     opts.debug_mode = args.debug_mode;
     opts.follow_imports = args.follow_imports;
     opts.bounded_loops = args.bounded_loops;
