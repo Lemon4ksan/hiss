@@ -998,6 +998,16 @@ fn copy_builtin_arg(db: const CompilerDb&, st: const AnalysisState&, node_id: i3
     return arg;
 }
 
+// `abort(msg)` or `panic(msg)`, the builtins: Hiss.abort takes no message,
+// so the call is written without its argument.
+fn is_abort_builtin_call(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, pidx: i32) -> bool {
+    guard db.nodes[node_id].kind == AstKind.CallExpr else { return false; }
+    let is_ext = pidx >= 0 && pidx < st.plans.len
+        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    guard pidx < 0 || is_ext else { return false; }
+    return lean_scalar_builtin_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == "Hiss.abort";
+}
+
 fn write_call_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1032,7 +1042,7 @@ fn write_call_inline(
     } else {
         write_lean_ident(out, name);
     }
-    var child = db.nodes[node_id].first;
+    var child = if is_abort_builtin_call(db, st, node_id, pidx) { -1 } else { db.nodes[node_id].first };
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         out.append(" ");
@@ -2054,7 +2064,7 @@ recursive fn lower_call_expr(
     let pidx = find_plan_by_node(db, st, node_id);
     var call_buf: u8[..4096] = [];
     write_call_target_buf(db, st, ec, node_id, pidx, call_buf);
-    var child = db.nodes[node_id].first;
+    var child = if is_abort_builtin_call(db, st, node_id, pidx) { -1 } else { db.nodes[node_id].first };
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         var av: u8[..4096] = [];

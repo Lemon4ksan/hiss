@@ -11,6 +11,8 @@ import HissTests.Gen.Names
 import HissTests.NamesProps
 import HissTests.Gen.QualifiedMatch
 import HissTests.QualifiedMatchProps
+import HissTests.Gen.AbortMessage
+import HissTests.AbortMessageProps
 import HissTests.Gen.StepSubset
 import HissTests.StepSubsetProps
 import HissTests.Gen.Expressions
