@@ -163,6 +163,86 @@ recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32)
     return true;
 }
 
+// The declaration of the struct a literal builds, or -1.
+fn struct_lit_decl(db: const CompilerDb&, lit: i32) -> i32 {
+    var sym = db.nodes[lit].ty_sym;
+    if sym < 0 || sym >= db.symbols.len || db.symbols[sym].kind != SymKind.StructSym {
+        let sp = db.nodes[lit].span;
+        sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
+    }
+    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.StructSym else { return -1; }
+    let decl = db.symbols[sym].decl_node;
+    return if decl >= 0 && decl < db.nodes.len { decl } else { -1 };
+}
+
+fn lit_names_field(db: const CompilerDb&, lit: i32, fname: const u8[:]) -> bool {
+    var cur = db.nodes[lit].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if db.nodes[cur].kind == AstKind.FieldDecl && trim_ascii_ws(text_of(db, db.nodes[cur].span)) == fname {
+            return true;
+        }
+        cur = db.nodes[cur].next;
+    }
+    return false;
+}
+
+// Whether a literal ending in `..` gives declared field `f` its type's
+// default value: a field the literal leaves out that declares no default
+// (goose_spec.md §4.2).
+fn rest_field_is_filled(db: const CompilerDb&, lit: i32, f: i32) -> bool {
+    guard (db.nodes[lit].flags & STRUCT_LIT_HAS_REST) != 0 else { return false; }
+    guard db.nodes[f].kind == AstKind.FieldDecl && (db.nodes[f].extra_flags & PARAM_FLAG_PAD_FIELD) == 0 else { return false; }
+    return db.nodes[f].first < 0 && !lit_names_field(db, lit, trim_ascii_ws(text_of(db, db.nodes[f].span)));
+}
+
+// Whether Lean's `default` of a type is its Goose default value
+// (goose_spec.md §4.2). A structure has the struct's declared field
+// defaults, but an enum's first variant gets `default` for every payload
+// field, whatever default the payload declares.
+recursive fn default_value_is_exact(db: const CompilerDb&, td: TypeDesc, depth: i32) -> bool {
+    guard depth < 16 else { return false; }
+    if td.kind == TyKind.Slice {
+        guard td.array_kind == ArrayKind.Fixed else { return true; }
+        return default_value_is_exact(db, TypeDesc { kind: td.elem_kind, sym_id: td.sym_id, .. }, inc_i32(depth));
+    }
+    guard td.kind == TyKind.Struct || td.kind == TyKind.Enum else { return true; }
+    guard td.sym_id >= 0 && td.sym_id < db.symbols.len else { return false; }
+    let decl = db.symbols[td.sym_id].decl_node;
+    guard decl >= 0 && decl < db.nodes.len else { return false; }
+    // A struct's fields, or the payload of an enum's first variant.
+    var f = if td.kind == TyKind.Struct { db.nodes[decl].first } else if db.nodes[decl].first >= 0 { db.nodes[db.nodes[decl].first].first } else { -1 };
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if db.nodes[f].kind == AstKind.FieldDecl && (db.nodes[f].extra_flags & PARAM_FLAG_PAD_FIELD) == 0 {
+            if db.nodes[f].first >= 0 && td.kind == TyKind.Enum { return false; }
+            let fsp = db.nodes[f].aux_span;
+            if db.nodes[f].first < 0 && !default_value_is_exact(db, parse_type_desc(db, text_of(db, fsp), fsp.file_id), inc_i32(depth)) {
+                return false;
+            }
+        }
+        f = db.nodes[f].next;
+    }
+    return true;
+}
+
+// The fields a `..` literal fills must take what Goose gives them.
+fn rest_fields_are_exact(db: const CompilerDb&, lit: i32) -> bool {
+    guard (db.nodes[lit].flags & STRUCT_LIT_HAS_REST) != 0 else { return true; }
+    let decl = struct_lit_decl(db, lit);
+    guard decl >= 0 else { return true; }
+    var f = db.nodes[decl].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if rest_field_is_filled(db, lit, f) {
+            let fsp = db.nodes[f].aux_span;
+            if !default_value_is_exact(db, parse_type_desc(db, text_of(db, fsp), fsp.file_id), 0) { return false; }
+        }
+        f = db.nodes[f].next;
+    }
+    return true;
+}
+
 fn is_supported_param_ty(db: const CompilerDb&, td: TypeDesc) -> bool {
     if td.kind == TyKind.ByteBuf {
         if td.array_kind == ArrayKind.StaticCap || td.array_kind == ArrayKind.Bounded {
@@ -1485,6 +1565,10 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
         let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
         if sym < 0 || !struct_is_supported(db, sym, 0) {
             mark_skip(plan, "unsupported struct literal", sp);
+            return false;
+        }
+        if !rest_fields_are_exact(db, node_id) {
+            mark_skip(plan, "`..` field of an enum whose first variant declares defaults", sp);
             return false;
         }
         record_used_type(db, st, TypeDesc { kind: TyKind.Struct, sym_id: sym, .. }, 0);
