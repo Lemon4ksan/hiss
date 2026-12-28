@@ -49,6 +49,13 @@ theorem cast_if_mask_le_two (k : Int64) (h : ¬ (k > 2)) : cast_if_mask k = .ok 
   rfl
 -- Up to the capacity, then an abort, as in Goose.
 #guard fill4 4 == .ok 4 && fill4 5 == .error .outOfBounds
+-- Untyped integer constants are Int64 (UInt64 above i64.max), not Nat or Int:
+-- -1 * 2^62 * 4 wraps to 0, 1 - 2 is below zero, -1 and 1 << 63 are negative.
+#guard wraps_to_zero == true
+#guard below_zero == true
+#guard u64_max_positive == true
+#guard neg_consts_below_zero == true
+#guard wraps_after_if false == true
 
 theorem emod_div_by_zero (a : Int32) : Gen.Basic.emod a 0 = .error .divByZero := by
   simp [Gen.Basic.emod, Hiss.emod]

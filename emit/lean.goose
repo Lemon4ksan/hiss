@@ -448,6 +448,18 @@ fn rhs_needs_bool_ann(db: const CompilerDb&, rhs: i32) -> bool {
     return rk == AstKind.IfExpr && db.nodes[rhs].ty_kind == TyKind.Bool;
 }
 
+// The integer type of a `let` or `var` without a written type, where Lean
+// would not infer it: from an untyped constant expression (`var x = -1;`,
+// `1 - 2`, `'a'`), Lean would make Nat or Int, which do not wrap, where Goose
+// has an i64, or a u64 above i64.max (goose_spec.md §3.1). From `default`
+// (an `if` with a returning arm) Lean has nothing to go on.
+fn untyped_let_int_ann(db: const CompilerDb&, node_id: i32, rhs: i32, from_default: bool) -> const u8[:] {
+    let tk = db.nodes[node_id].ty_kind;
+    guard is_int_ty(tk) && slice_find(text_of(db, db.nodes[node_id].span), ",") < 0 else { return ""; }
+    guard from_default || !int_expr_types_itself(db, rhs) else { return ""; }
+    return lean_ty_kind_name(tk);
+}
+
 fn write_let_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -466,9 +478,13 @@ fn write_let_stmt(
         out.append("let mut ");
         write_let_lhs(out, lhs_raw);
         let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
+        let int_ann = untyped_let_int_ann(db, node_id, rhs, true);
         if ann.len > 0 {
             out.append(" : ");
             write_lean_type_sym(db, st, db.nodes[node_id].aux_span.file_id, ann, out);
+        } else if int_ann.len > 0 {
+            out.append(" : ");
+            out.append(int_ann);
         }
         out.append(" := default\n");
         write_if_expr_into_var(db, st, ec, rhs, lhs_raw, depth, false, out);
@@ -480,11 +496,13 @@ fn write_let_stmt(
     out.append(if db.nodes[node_id].op_tok == TOK_VAR { "let mut " } else { "let " });
     write_let_lhs(out, lhs_raw);
     let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
+    let int_ann = untyped_let_int_ann(db, node_id, rhs, false);
     if ann.len > 0 {
         out.append(" : ");
         write_lean_type_sym(db, st, db.nodes[node_id].aux_span.file_id, ann, out);
-    } else if db.nodes[node_id].ty_kind == TyKind.I64 && rhs >= 0 && db.nodes[rhs].kind == AstKind.IntLit {
-        out.append(" : Int64");
+    } else if int_ann.len > 0 {
+        out.append(" : ");
+        out.append(int_ann);
     } else if db.nodes[node_id].ty_kind == TyKind.Bool && slice_find(lhs_raw, ",") < 0 && rhs_needs_bool_ann(db, rhs) {
         out.append(" : Bool");
     }
@@ -2262,12 +2280,13 @@ fn write_type_decl(
     }
 }
 
-fn infer_const_lean_type(db: const CompilerDb&, sym: const Symbol, rhs: i32) -> const u8[:] {
+fn infer_const_lean_type(db: const CompilerDb&, rhs: i32) -> const u8[:] {
     let rk = db.nodes[rhs].kind;
     if rk == AstKind.StringLit { return "Array UInt8"; }
     if rk == AstKind.BoolLit { return "Bool"; }
     if rk == AstKind.FloatLit { return "Float"; }
-    if sym.has_const && sym.const_val > 0x7FFFFFFFFFFFFFFF { return "UInt64"; }
+    // Not by its value's bits: -3 and 1 << 63 are i64 constants.
+    if int_const_is_u64(db, rhs) { return "UInt64"; }
     return "Int64";
 }
 
@@ -2308,7 +2327,7 @@ fn write_const_decl(
     write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), out);
     out.append(" : ");
     if raw_ty.len > 0 { write_lean_type_sym(db, st, sym.type_span.file_id, raw_ty, out); }
-    else { out.append(infer_const_lean_type(db, sym, rhs)); }
+    else { out.append(infer_const_lean_type(db, rhs)); }
     out.append(" := ");
     write_inline_expr(db, st, rhs, out, false);
     out.append("\n\n");

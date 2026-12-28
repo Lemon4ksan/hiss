@@ -110,6 +110,13 @@
 // CHECK: kw_struct_type_ok
 // CHECK: kw_enum_type_ok
 // CHECK: bounded_append_checked_ok
+// CHECK: untyped_neg_let_ok
+// CHECK: untyped_expr_let_ok
+// CHECK: untyped_u64_let_ok
+// CHECK: untyped_if_return_let_ok
+// CHECK: neg_named_const_ok
+// CHECK: shift_named_const_ok
+// CHECK: u64_named_const_ok
 
 import std;
 import hiss from "../..";
@@ -801,6 +808,48 @@ fn main() {
         "fn set4(d: u8[..4]&, v: const u8[:]) { d.clear(); d.append(v); }",
         "d := (← Hiss.appendBounded d (v) 4)",
         "bounded_append_checked_ok",
+        rel,
+    );
+    check_emit(
+        "fn wraps() -> bool { var x = -1; x = x * 4611686018427387904; x = x * 4; return x == 0; }",
+        "let mut x : Int64 := -1",
+        "untyped_neg_let_ok",
+        rel,
+    );
+    check_emit(
+        "fn below() -> bool { let x = 1 - 2; return x < 0; }",
+        "let x : Int64 := 1 - 2",
+        "untyped_expr_let_ok",
+        rel,
+    );
+    check_emit(
+        "fn top() -> bool { let m = 18446744073709551615; return m > 0; }",
+        "let m : UInt64 := 18446744073709551615",
+        "untyped_u64_let_ok",
+        rel,
+    );
+    check_emit(
+        "fn pick(c: bool) -> i64 { var x = if c { return 0; } else { -1 }; return x; }",
+        "let mut x : Int64 := default",
+        "untyped_if_return_let_ok",
+        rel,
+    );
+    check_emit(
+        "let NEG = -3; fn neg() -> bool { return NEG < 0; }",
+        "def NEG : Int64 := -3",
+        "neg_named_const_ok",
+        rel,
+    );
+    check_emit(
+        "let TOP = 1 << 63; fn top() -> bool { return TOP < 0; }",
+        "def TOP : Int64 := Hiss.shl 1 63",
+        "shift_named_const_ok",
+        rel,
+    );
+    check_emit(
+        "let HI = 9223372036854775808 - 1; fn hi() -> u64 { return HI; }",
+        "def HI : UInt64 := 9223372036854775808 - 1",
+        "u64_named_const_ok",
         rel,
     );
 }

@@ -6,6 +6,7 @@
 
 import std;
 import model.db;
+import frontend.hir;
 
 struct TypeDesc {
     kind:         TyKind    = TyKind.Unknown,
@@ -1357,6 +1358,71 @@ fn type_let_multi(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, rhs_id: i32) {
     }
 }
 
+fn named_const_is_u64(db: const CompilerDb&, node_id: i32, depth: i32) -> bool {
+    var sid = db.nodes[node_id].ref_sym;
+    if sid < 0 {
+        sid = find_symbol_in_file(db, db.nodes[node_id].span.file_id, trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+    }
+    guard sid >= 0 && sid < db.symbols.len && db.symbols[sid].kind == SymKind.ConstSym else { return false; }
+    let tsp = db.symbols[sid].type_span;
+    if trim_ascii_ws(text_of(db, tsp)).len > 0 {
+        return parse_type_desc(db, text_of(db, tsp), tsp.file_id).kind == TyKind.U64;
+    }
+    let decl = db.symbols[sid].decl_node;
+    guard db.symbols[sid].is_const_global && decl >= 0 && decl < db.nodes.len else { return false; }
+    return int_const_is_u64(db, db.nodes[decl].first, inc_i32(depth));
+}
+
+fn next_of(db: const CompilerDb&, node_id: i32) -> i32 {
+    return if node_id >= 0 && node_id < db.nodes.len { db.nodes[node_id].next } else { -1 };
+}
+
+// The operands whose types decide a constant expression's: both of a
+// binary operator, the left of a shift, the arms of an `if`, a block's one
+// expression. A negated literal decides nothing: only -(2^63) is allowed of
+// a u64 literal, and it is i64.min.
+fn int_const_operands(db: const CompilerDb&, node_id: i32) -> i32, i32 {
+    let k = db.nodes[node_id].kind;
+    let a = db.nodes[node_id].first;
+    let op = db.nodes[node_id].op_tok;
+    if k == AstKind.UnaryExpr {
+        let neg_lit = op == TOK_MINUS && a >= 0 && db.nodes[a].kind == AstKind.IntLit;
+        return if neg_lit { -1 } else { a }, -1;
+    }
+    if k == AstKind.BinaryExpr {
+        return a, if op == TOK_SHL || op == TOK_SHR { -1 } else { next_of(db, a) };
+    }
+    if k == AstKind.IfExpr { return next_of(db, a), next_of(db, next_of(db, a)); }
+    let blk = if k == AstKind.Block { node_id } else if k == AstKind.BlockExpr { a } else { -1 };
+    guard blk >= 0 && blk < db.nodes.len else { return -1, -1; }
+    let inner = db.nodes[blk].first;
+    return if next_of(db, inner) < 0 { inner } else { -1 }, -1;
+}
+
+fn int_lit_is_u64(db: const CompilerDb&, node_id: i32) -> bool {
+    let v, ok = eval_int_literal_str(text_of(db, db.nodes[node_id].span));
+    return ok && v > 0x7FFFFFFFFFFFFFFF;
+}
+
+// Whether an untyped integer constant expression is a u64 rather than an
+// i64 (goose_spec.md §3.1, §6.2): a literal above i64.max is a u64 constant
+// and the constants it meets adapt to it. A named constant without a
+// written type is what its initializer is.
+recursive fn int_const_is_u64(db: const CompilerDb&, node_id: i32, depth: i32 = 0) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len && depth < 32 else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.IntLit { return int_lit_is_u64(db, node_id); }
+    if k == AstKind.Ident { return named_const_is_u64(db, node_id, depth); }
+    let a, b = int_const_operands(db, node_id);
+    return int_const_is_u64(db, a, inc_i32(depth)) || int_const_is_u64(db, b, inc_i32(depth));
+}
+
+// The type of an untyped integer constant where nothing gives it one: i64,
+// or u64 for a u64 constant (goose_spec.md §3.1).
+fn untyped_int_const_ty(db: const CompilerDb&, node_id: i32) -> TyKind {
+    return if int_const_is_u64(db, node_id) { TyKind.U64 } else { TyKind.I64 };
+}
+
 fn type_let_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     let lhs_span = db.nodes[node_id].span;
     let ty_span = db.nodes[node_id].aux_span;
@@ -1382,7 +1448,7 @@ fn type_let_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     let final_ty = if has_ann {
         ann_ty
     } else if rt.kind == TyKind.IntLit {
-        prim_ty(TyKind.I64)
+        prim_ty(untyped_int_const_ty(db, rhs_id))
     } else {
         rt
     };
