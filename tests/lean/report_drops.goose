@@ -56,6 +56,11 @@
 // CHECK: untyped_cmp_ok
 // CHECK: const_untyped_cmp_ok
 // CHECK: uninit_local_ok
+// CHECK: elementwise_skip_ok
+// CHECK: elementwise_compound_skip_ok
+// CHECK: cast_bool_skip_ok
+// CHECK: abs_skip_ok
+// CHECK: io_unknown_arg_skip_ok
 
 import std;
 import os;
@@ -482,4 +487,41 @@ fn main() {
         "  let mut b : Big := default\n  b := ({ n := 7 } : Big)",
         "uninit_local_ok",
     );
+    // What the emitter would write at a type it does not have is skipped instead.
+    check_skip(
+        "fn h(a: i64[2]) -> i64[2] { return a * 2; }",
+        "-- hiss: skipped h: unsupported operator on a value hiss does not take for a number: a * 2 (",
+        "operator on a value hiss does not take for a number: a * 2 (in h)",
+        "elementwise_skip_ok",
+    );
+    check_skip(
+        "fn f() { var v: i8[2] = [2, 100]; v *= 2; }",
+        "-- hiss: skipped f: unsupported compound assignment to a value hiss does not take for a number: v (",
+        "compound assignment to a value hiss does not take for a number: v (in f)",
+        "elementwise_compound_skip_ok",
+    );
+    check_skip(
+        "fn k(b: bool) -> u8 { return b as u8; }",
+        "-- hiss: skipped k: unsupported cast of a value hiss does not take for a number: b as u8 (",
+        "cast of a value hiss does not take for a number: b as u8 (in k)",
+        "cast_bool_skip_ok",
+    );
+    // abs and clamp, which Hiss does not define, were written as unknown functions.
+    check_skip(
+        "fn f(x: i64) -> i64 { return abs(x); }",
+        "-- hiss: skipped f: unsupported builtin hiss does not translate: abs (",
+        "builtin hiss does not translate: abs (in f)",
+        "abs_skip_ok",
+    );
+    // An argument of a type the sema did not infer is not rendered through toString.
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    var io_opts = hiss::default_emit_options();
+    io_opts.allow_io = true;
+    let io_clean = hiss::lean_of_source_opts("inline.goose", "fn f(v: i16[4]) { print(12 / v); }", io_opts, out, diags);
+    if io_clean || !has_sub(diags[..], "io builtin argument of a type hiss does not infer: 12 / v (in f)") {
+        print("io_unknown_arg_skip_ok mismatch\n", out[..], "\n", diags[..]);
+        exit(1);
+    }
+    print("io_unknown_arg_skip_ok");
 }

@@ -1160,20 +1160,17 @@ fn io_builtin_needs_io(name: const u8[:]) -> bool {
 }
 
 // Whether print, format and str render a value as Goose does: a byte string
-// as its bytes, anything else through Lean's toString, which writes
-// integers and bools as Goose does. Not a value of a type Goose writes
-// otherwise: a float (Goose writes the shortest decimal that reads back,
-// `0.1`; toString another), an array of another element (`[1, 2]`, not
-// `#[1, 2]`), a struct, an enum, an optional. A value whose type the sema
-// did not infer keeps toString, as print did.
+// as its bytes, an integer or a bool through Lean's toString, which writes
+// them as Goose does. Not a value of a type Goose writes otherwise: a float
+// (Goose writes the shortest decimal that reads back, `0.1`; toString
+// another), an array of another element (`[1, 2]`, not `#[1, 2]`), a
+// struct, an enum, an optional; nor one whose type the sema did not infer,
+// which toString would write as whatever it is.
 fn is_rendered_arg(db: const CompilerDb&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     if k == AstKind.StringLit || k == AstKind.CharLit || k == AstKind.IntLit || k == AstKind.BoolLit { return true; }
     let tk = db.nodes[node_id].ty_kind;
-    if tk == TyKind.ByteSlice || tk == TyKind.ByteBuf { return true; }
-    if is_float_ty(tk) || tk == TyKind.Struct || is_enum_or_variant_ty(tk) || tk == TyKind.Optional { return false; }
-    return tk != TyKind.Slice && tk != TyKind.FixedArray && tk != TyKind.BoundedVec
-        && tk != TyKind.GrowVec && tk != TyKind.GrowShrinkVec && tk != TyKind.Varint;
+    return tk == TyKind.ByteSlice || tk == TyKind.ByteBuf || tk == TyKind.Bool || is_int_or_lit(tk);
 }
 
 // Why hiss lean --io cannot translate a call of an I/O builtin, or "": an
@@ -1202,7 +1199,10 @@ fn io_builtin_call_problem(db: const CompilerDb&, node_id: i32) -> const u8[:], 
     }
     for step in db.nodes.len {
         guard a >= 0 && a < db.nodes.len else { break; }
-        if !is_rendered_arg(db, a) { return "io builtin argument hiss does not render as Goose does: ", a; }
+        if !is_rendered_arg(db, a) {
+            let unknown = db.nodes[a].ty_kind == TyKind.Unknown || db.nodes[a].ty_kind == TyKind.Unsupported;
+            return if unknown { "io builtin argument of a type hiss does not infer: " } else { "io builtin argument hiss does not render as Goose does: " }, a;
+        }
         a = db.nodes[a].next;
     }
     return "", -1;
@@ -1219,7 +1219,7 @@ fn check_minmax_builtin(db: const CompilerDb&, node_id: i32) -> bool {
 }
 
 fn check_unary_builtin(db: const CompilerDb&, node_id: i32, name: const u8[:], base: const u8[:]) -> bool {
-    if base == "abs" || base == "copy" { return true; }
+    if base == "copy" { return true; }
     let a0 = db.nodes[node_id].first;
     let t0 = if a0 >= 0 { db.nodes[a0].ty_kind } else { TyKind.Unknown };
     if is_bit_builtin(name) {
@@ -1260,7 +1260,7 @@ fn check_scalar_builtin_call(db: const CompilerDb&, node_id: i32) -> bool {
     }
     if argc == 1 { return check_unary_builtin(db, node_id, name, base); }
     if argc == 2 { return check_binary_builtin(db, node_id, name, base); }
-    return base == "clamp" && argc == 3;
+    return false;
 }
 
 fn is_alias_sensitive_param(td: TypeDesc) -> bool {
@@ -1555,7 +1555,11 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
             }
             return;
         }
-        let what = if is_name_text(name) { "call to unknown or stdlib fn " } else { "construct hiss does not parse: " };
+        // abs and clamp, which Hiss does not define, were written as calls
+        // to unknown Lean functions.
+        let base = strip_ns_prefix(name);
+        let unwritten = base == "abs" || base == "clamp";
+        let what = if unwritten { "builtin hiss does not translate: " } else if is_name_text(name) { "call to unknown or stdlib fn " } else { "construct hiss does not parse: " };
         mark_skip_callee(st.plans[plan_idx], what, name, sp);
         return;
     }
@@ -1667,6 +1671,24 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
     return false;
 }
 
+// Why hiss does not write a compound assignment (`v *= 2`, `n++`), or "":
+// as binary_problem, on the target: one that is no number (elementwise on
+// an array), or of a type the sema did not infer where the translation
+// depends on it (`/=`, `%=`, shifts, checked arithmetic under --mode debug).
+fn compound_problem(db: const CompilerDb&, node_id: i32, debug: bool) -> const u8[:] {
+    let op = db.nodes[node_id].op_tok;
+    guard op != TOK_ASSIGN && op != TOK_REBIND else { return ""; }
+    let t = db.nodes[node_id].ty_kind;
+    let bitwise = op == TOK_ANDEQ || op == TOK_OREQ || op == TOK_XOREQ;
+    if t == TyKind.Unknown {
+        let by_type = op == TOK_DIVEQ || op == TOK_MODEQ || op == TOK_SHLEQ || op == TOK_SHREQ;
+        let checked = debug && (op == TOK_PLUSEQ || op == TOK_MINUSEQ || op == TOK_MULEQ || op == TOK_INC || op == TOK_DEC);
+        return if by_type || checked { "compound assignment to a value of a type hiss does not infer: " } else { "" };
+    }
+    let ok = is_number_ty(t) || (bitwise && t == TyKind.Bool);
+    return if ok { "" } else { "compound assignment to a value hiss does not take for a number: " };
+}
+
 // The global variable an assignment the sema flagged (ASSIGN_FLAG_GLOBAL)
 // writes: the first of its targets' roots that names one.
 fn global_target_name(db: const CompilerDb&, lhs: const u8[:], file_id: i32) -> const u8[:] {
@@ -1721,6 +1743,11 @@ fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, n
             mark_skip(plan, "field or index assignment", sp);
             return false;
         }
+    }
+    let problem = compound_problem(db, node_id, st.debug_mode);
+    if problem.len > 0 {
+        mark_skip_callee(plan, problem, lhs, sp);
+        return false;
     }
     if (op == TOK_DIVEQ || op == TOK_MODEQ) && !is_float_ty(db.nodes[node_id].ty_kind) { plan.may_abort = true; }
     if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
@@ -1883,15 +1910,21 @@ recursive fn const_init_problem(db: const CompilerDb&, node: i32, debug: bool, s
         return init_reason(db, why, "", node, ", which may abort");
     } else if k == AstKind.BinaryExpr {
         if !is_supported_bin_op(op) || tk == TyKind.Unsupported { return init_reason(db, why, "operator hiss does not translate: ", node, ""); }
+        let problem = binary_problem(db, node, debug);
+        if problem.len > 0 { return init_reason(db, why, problem, node, ""); }
         if (op == TOK_DIV || op == TOK_MOD) && !is_float_ty(tk) { return init_reason(db, why, "", node, ", which may abort"); }
         if debug && is_debug_checked_bin(op, tk) { return init_reason(db, why, "", node, ", which may abort (--mode debug)"); }
     } else if k == AstKind.UnaryExpr {
         let a = db.nodes[node].first;
         let lit = a >= 0 && db.nodes[a].kind == AstKind.IntLit;
         if op == TOK_AMP || tk == TyKind.Unsupported { return init_reason(db, why, "operator hiss does not translate: ", node, ""); }
+        let problem = unary_problem(db, node, debug);
+        if problem.len > 0 { return init_reason(db, why, problem, node, ""); }
         if debug && op == TOK_MINUS && is_signed_ty(tk) && !lit { return init_reason(db, why, "", node, ", which may abort (--mode debug)"); }
     } else if k == AstKind.CastExpr {
         if !is_scalar_ty_kind(tk) { return init_reason(db, why, "cast target: ", node, ""); }
+        let problem = cast_problem(db, node);
+        if problem.len > 0 { return init_reason(db, why, problem, node, ""); }
         let checked = debug && db.nodes[node].cast_mode == CastMode.CheckedAs && !is_float_ty(tk);
         if checked { return init_reason(db, why, "", node, ", which may abort (--mode debug)"); }
     } else if k != AstKind.ArrayLit && k != AstKind.FieldDecl {
@@ -2557,6 +2590,73 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
     return check_reference_binding(db, st, plan, node_id);
 }
 
+// A value Lean's and Hiss's operators on numbers take: an integer, an
+// untyped integer constant, a float.
+fn is_number_ty(k: TyKind) -> bool {
+    return is_int_or_lit(k) || is_float_ty(k);
+}
+
+fn operand_ty(db: const CompilerDb&, node_id: i32) -> TyKind {
+    return if node_id >= 0 && node_id < db.nodes.len { db.nodes[node_id].ty_kind } else { TyKind.Unknown };
+}
+
+// Why hiss does not write a unary operator, or "": `-` and `~` on a value
+// that is no number (elementwise on an array or a struct, goose_spec.md
+// §6.1), `!` on one that is no bool, and under --mode debug a `-` on a
+// value whose signedness the sema did not infer, which decides the check.
+// `&x` reads `x` (a copy: check_reference_binding refuses writes through).
+fn unary_problem(db: const CompilerDb&, node_id: i32, debug: bool) -> const u8[:] {
+    let op = db.nodes[node_id].op_tok;
+    let ta = operand_ty(db, db.nodes[node_id].first);
+    if op == TOK_AMP || ta == TyKind.Unknown && !(debug && op == TOK_MINUS) { return ""; }
+    if op == TOK_BANG { return if ta == TyKind.Bool { "" } else { "operator on a value hiss does not take for a bool: " }; }
+    if ta == TyKind.Unknown { return "operator on a value of a type hiss does not infer: "; }
+    let ok = if op == TOK_TILDE { is_int_or_lit(ta) } else { is_number_ty(ta) };
+    return if ok { "" } else { "operator on a value hiss does not take for a number: " };
+}
+
+// Why hiss does not write a binary operator, or "": arithmetic, a bitwise
+// operator, a shift or an ordering on a value that is no number
+// (elementwise on arrays and structs, goose_spec.md §6.1); `&&` and `||` on
+// one that is no bool; `/`, `%` and shifts, which it writes for integers or
+// floats, and under --mode debug checked arithmetic, on a value whose type
+// the sema did not infer. Equality takes any type Lean compares.
+fn binary_problem(db: const CompilerDb&, node_id: i32, debug: bool) -> const u8[:] {
+    let op = db.nodes[node_id].op_tok;
+    let a = db.nodes[node_id].first;
+    let ta = operand_ty(db, a);
+    let tb = operand_ty(db, if a >= 0 { db.nodes[a].next } else { -1 });
+    if op == TOK_EQ || op == TOK_NE || op == TOK_REF_EQ || op == TOK_REF_NE { return ""; }
+    if op == TOK_ANDAND || op == TOK_OROR {
+        let ok = (ta == TyKind.Bool || ta == TyKind.Unknown) && (tb == TyKind.Bool || tb == TyKind.Unknown);
+        return if ok { "" } else { "operator on a value hiss does not take for a bool: " };
+    }
+    let bitwise = op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET;
+    let ok_a = ta == TyKind.Unknown || is_number_ty(ta) || (bitwise && ta == TyKind.Bool);
+    let ok_b = tb == TyKind.Unknown || is_number_ty(tb) || (bitwise && tb == TyKind.Bool);
+    guard ok_a && ok_b else { return "operator on a value hiss does not take for a number: "; }
+    guard ta == TyKind.Unknown || tb == TyKind.Unknown else { return ""; }
+    let by_type = op == TOK_DIV || op == TOK_MOD || op == TOK_SHL || op == TOK_SHR;
+    let checked = debug && (op == TOK_PLUS || op == TOK_MINUS || op == TOK_MUL);
+    return if by_type || checked { "operator on a value of a type hiss does not infer: " } else { "" };
+}
+
+// Why hiss does not write a cast, or "": a value that is no number (a
+// bool, an enum) or of a type the sema did not infer, which Hiss.cast,
+// intToFloat and floatToInt, chosen by its type, would take for an integer.
+fn cast_problem(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    let ta = operand_ty(db, db.nodes[node_id].first);
+    if is_number_ty(ta) { return ""; }
+    return if ta == TyKind.Unknown { "cast of a value of a type hiss does not infer: " } else { "cast of a value hiss does not take for a number: " };
+}
+
+fn mark_skip_quoted(db: const CompilerDb&, plan: FnPlan&, what: const u8[:], node_id: i32) {
+    var why: u8[..256] = [];
+    reason_push(why, what);
+    push_quote(why, text_of(db, db.nodes[node_id].span));
+    mark_skip(plan, why[..], db.nodes[node_id].span);
+}
+
 fn check_op_constraint(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
@@ -2566,6 +2666,8 @@ fn check_op_constraint(db: const CompilerDb&, st: const AnalysisState&, plan: Fn
             mark_skip(plan, "cast target", sp);
             return false;
         }
+        let problem = cast_problem(db, node_id);
+        if problem.len > 0 { mark_skip_quoted(db, plan, problem, node_id); return false; }
         if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs && !is_float_ty(td.kind) {
             plan.may_abort = true;
         }
@@ -2573,10 +2675,14 @@ fn check_op_constraint(db: const CompilerDb&, st: const AnalysisState&, plan: Fn
         let op = db.nodes[node_id].op_tok;
         if !is_supported_bin_op(op) { mark_skip(plan, "binary operator", sp); return false; }
         if db.nodes[node_id].ty_kind == TyKind.Unsupported { mark_skip(plan, "incompatible binary operand types", sp); return false; }
+        let problem = binary_problem(db, node_id, st.debug_mode);
+        if problem.len > 0 { mark_skip_quoted(db, plan, problem, node_id); return false; }
         if (op == TOK_DIV || op == TOK_MOD) && !is_float_ty(db.nodes[node_id].ty_kind) { plan.may_abort = true; }
         if st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind) { plan.may_abort = true; }
     } else if k == AstKind.UnaryExpr {
         if db.nodes[node_id].ty_kind == TyKind.Unsupported { mark_skip(plan, "unary operand type", sp); return false; }
+        let problem = unary_problem(db, node_id, st.debug_mode);
+        if problem.len > 0 { mark_skip_quoted(db, plan, problem, node_id); return false; }
         if db.nodes[node_id].op_tok == TOK_MINUS && st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
             plan.may_abort = true;
         }
