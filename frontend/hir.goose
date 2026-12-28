@@ -898,6 +898,42 @@ fn process_file_functions(db: CompilerDb&, cfg: const Config&, file_id: i32, any
     }
 }
 
+fn next_value_field(db: const CompilerDb&, f: i32) -> i32 {
+    var cur = f;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if db.nodes[cur].kind == AstKind.FieldDecl && (db.nodes[cur].extra_flags & PARAM_FLAG_PAD_FIELD) == 0 {
+            return cur;
+        }
+        cur = db.nodes[cur].next;
+    }
+    return -1;
+}
+
+// A positional literal (`Pair { x, true }`, goose_spec.md §4.2) gives the
+// fields in declaration order, pad fields left out, and may leave out the
+// trailing ones that have defaults: each value is named after its field, so
+// that typing and emission see a named literal.
+fn name_positional_fields(db: CompilerDb&, lit: i32) {
+    let first_v = db.nodes[lit].first;
+    guard first_v >= 0 && db.nodes[first_v].kind == AstKind.FieldDecl && db.nodes[first_v].span.len == 0 else { return; }
+    let sym = find_symbol_in_file(db, db.nodes[lit].span.file_id, trim_ascii_ws(text_of(db, db.nodes[lit].span)));
+    guard sym >= 0 && sym < db.symbols.len else { return; }
+    guard db.symbols[sym].kind == SymKind.StructSym || db.symbols[sym].kind == SymKind.VariantSym else { return; }
+    let decl = db.symbols[sym].decl_node;
+    guard decl >= 0 && decl < db.nodes.len else { return; }
+    var f = next_value_field(db, db.nodes[decl].first);
+    var v = first_v;
+    for step in db.nodes.len {
+        guard v >= 0 && v < db.nodes.len && f >= 0 else { break; }
+        if db.nodes[v].kind == AstKind.FieldDecl && db.nodes[v].span.len == 0 {
+            db.nodes[v].span = db.nodes[f].span;
+        }
+        f = next_value_field(db, db.nodes[f].next);
+        v = db.nodes[v].next;
+    }
+}
+
 fn build_hir(db: CompilerDb&, cfg: Config&) -> bool {
     var any_target = false;
     for i in db.files.len {
@@ -911,6 +947,9 @@ fn build_hir(db: CompilerDb&, cfg: Config&) -> bool {
     eval_pending_consts(db);
     for j in db.files.len {
         process_file_functions(db, cfg, j as i32, any_target);
+    }
+    for n in db.nodes.len {
+        if db.nodes[n].kind == AstKind.StructLit { name_positional_fields(db, n as i32); }
     }
     return true;
 }

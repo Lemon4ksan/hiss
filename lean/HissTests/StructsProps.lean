@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Copyright (c) 2026 Lemon4ksan
+
+-- Handwritten `#guard` checks over `HissTests.Gen.Structs`, against what `goose run` prints.
+import HissTests.Gen.Structs
+
+namespace HissTests.StructsProps
+
+open HissTests.Gen.Structs
+
+-- Positional literals (goose run: `pair 3 true`, `wide -3 200 7`, `padded 1 515`, `layout 3`).
+#guard (make_pair 3).a == 3 && (make_pair 3).b == true
+#guard (widen (-3) 200).lo == -3 && (widen (-3) 200).hi == 200 && (widen (-3) 200).tag == 7
+#guard (padded 1 515).a == 1 && (padded 1 515).b == 515
+#guard layout_sum == .ok 3
+
+end HissTests.StructsProps
