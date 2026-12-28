@@ -29,4 +29,15 @@ open HissTests.Gen.Expressions
 #guard first_even == .ok 8 && count_known #[116, 111] == 1 && count_known #[116] == 0
 #guard wide_sum == 0 && lit_wraps == true && pt_sum == 4
 
+-- An aborting operand of an `if` in a literal (goose run: `lowered 122 0 99 7 124`):
+-- the branch not taken is not evaluated, so an empty `s` does not abort.
+#guard pick #[122] true == .ok { n := 1, b := 122 } && pick #[] false == .ok { n := 1, b := 0 }
+#guard pick_two #[97, 98, 99] true == .ok { n := 97, b := 99 } && pick_two #[] false == .ok { n := 7, b := 1 }
+#guard pick_two #[97] true == .error .outOfBounds && wrapped #[122] true == .ok 124
+-- The same in a positional, a `..` and a variant literal (goose run:
+-- `literals 122 0 122 0 false 9 1`).
+#guard pick_pos #[122] true == .ok { n := 1, b := 122 } && pick_pos #[] false == .ok { n := 1, b := 0 }
+#guard pick_rest #[122] true == .ok { a := 122, b := 0, c := false } && pick_rest #[] false == .ok { a := 9, b := 0, c := false }
+#guard circle #[] false == .ok (Shape.Circle 1) && (circle #[5] true).map is_circle == .ok 1
+
 end HissTests.ExpressionsProps

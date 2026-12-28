@@ -7,6 +7,8 @@
 // CHECK: index 65 9 3
 // CHECK: copy 34 15
 // CHECK: array 8 1 0 true 4
+// CHECK: lowered 122 0 99 7 124
+// CHECK: literals 122 0 122 0 false 9 1
 
 // Expressions, literals and casts; translated to lean/HissTests/Gen/Expressions.lean.
 fn second(m: const u8[:]) -> u8 { return m[1]; }
@@ -106,6 +108,38 @@ fn pt_sum() -> i64 {
     return t;
 }
 
+struct Out { n: i64, b: u8 }
+struct Wrap { o: Out, k: i64 }
+
+// An aborting operand of an `if` inside a struct or array literal is lowered
+// before the literal, in field order; the branch not taken is not evaluated.
+fn pick(s: const u8[:], ok: bool) -> Out {
+    return Out { n: 1, b: if ok { s[0] } else { 0 } };
+}
+
+fn pick_two(s: const u8[:], c: bool) -> Out {
+    return Out { n: if c { s[0] } else { 7 }, b: if c { s[2] } else { 1 } };
+}
+
+fn wrapped(s: const u8[:], ok: bool) -> u8 {
+    let w = Wrap { o: Out { n: 1, b: if ok { s[0] } else { 0 } }, k: 2 };
+    let xs = [if ok { w.o.b } else { s[1] }, 2];
+    return xs[0] + xs[1];
+}
+
+struct Rest { a: u8, b: i64, c: bool }
+enum Shape { Circle { r: i64 }, Dot }
+
+// The same in a positional literal, a `..` literal (the fields it leaves
+// out at their defaults) and a variant literal.
+fn pick_pos(s: const u8[:], ok: bool) -> Out { return Out { 1, if ok { s[0] } else { 0 } }; }
+
+fn pick_rest(s: const u8[:], ok: bool) -> Rest { return Rest { a: if ok { s[0] } else { 9 }, .. }; }
+
+fn circle(s: const u8[:], ok: bool) -> Shape { return Shape.Circle { r: if ok { s[0] } else { 1 } }; }
+
+fn is_circle(sh: Shape) -> i64 { return match sh { Circle c => 1, Dot => 0, }; }
+
 fn main() {
     print("tail ", second_or_zero("ab"), " ", second_or_zero("a"), " ", tail_wraps(true), " ", tail_index("xyz", 1), " ", tail_index("xyz", 7));
     var b: u8[>..] = [1, 2, 3];
@@ -113,4 +147,6 @@ fn main() {
     print("index ", hex_digit(26), " ", b[1], " ", mid_len("abcdef", 1, 4));
     print("copy ", copies("abc"), " ", moved(Pt { x: 1, y: 2 }));
     print("array ", first_even(), " ", count_known("to"), " ", wide_sum(), " ", lit_wraps(), " ", pt_sum());
+    print("lowered ", pick("z", true).b, " ", pick("", false).b, " ", pick_two("abc", true).b, " ", pick_two("", false).n, " ", wrapped("z", true));
+    print("literals ", pick_pos("z", true).b, " ", pick_pos("", false).b, " ", pick_rest("z", true).a, " ", pick_rest("z", true).b, " ", pick_rest("z", true).c, " ", pick_rest("", false).a, " ", is_circle(circle("", false)));
 }

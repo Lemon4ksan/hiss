@@ -582,14 +582,38 @@ fn write_rest_fields(
     return count;
 }
 
+// The value of the `k`-th field a struct or variant literal writes: the
+// `k`-th of `vals` where the caller lowered the values first
+// (lower_struct_lit), else the value written inline.
+fn write_lit_field_value(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    val_n: i32,
+    k:     i32,
+    vbuf:  const u8[:],
+    voffs: const i32[:],
+    vlens: const i32[:],
+    out:   u8[>..]&,
+) {
+    if k < voffs.len {
+        out.append(get_str_list(vbuf, voffs, vlens, k));
+        return;
+    }
+    write_inline_expr(db, st, val_n, out, false);
+}
+
 // A variant literal (`Shape.Circle { r: 1 }`, goose_spec.md §4.2) is its
 // constructor applied to the fields by name, `(Shape.Circle (r := 1))`;
-// the fields `..` leaves out take their types' default values.
-fn write_variant_lit_inline(
+// the fields `..` leaves out take their types' default values. Values as
+// write_lit_field_value gives them.
+fn write_variant_lit_vals(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
     node_id: i32,
     vsym:    i32,
+    vbuf:    const u8[:],
+    voffs:   const i32[:],
+    vlens:   const i32[:],
     out:     u8[>..]&,
 ) {
     let esym = db.symbols[vsym].ty_sym;
@@ -598,14 +622,16 @@ fn write_variant_lit_inline(
     out.append(".");
     write_lean_member_ident(out, text_of(db, db.symbols[vsym].name_span));
     var cur = db.nodes[node_id].first;
+    var k: i32 = 0;
     for step in db.nodes.len {
         guard cur >= 0 && cur < db.nodes.len else { break; }
         if db.nodes[cur].kind == AstKind.FieldDecl {
             out.append(" (");
             write_lean_ident(out, text_of(db, db.nodes[cur].span));
             out.append(" := ");
-            write_inline_expr(db, st, db.nodes[cur].first, out, false);
+            write_lit_field_value(db, st, db.nodes[cur].first, k, vbuf, voffs, vlens, out);
             out.append(")");
+            k = inc_i32(k);
         }
         cur = db.nodes[cur].next;
     }
@@ -631,9 +657,26 @@ fn write_struct_lit_inline(
     node_id: i32,
     out:     u8[>..]&,
 ) {
+    write_struct_lit_vals(db, st, node_id, "", [], [], out);
+}
+
+// A struct or variant literal (goose_spec.md §4.2): the fields it writes,
+// by name (a positional literal's named after their fields by the HIR),
+// then the fields `..` leaves out at their types' default values. Values
+// as write_lit_field_value gives them, so the inline and the lowered
+// literal (lower_struct_lit) are one.
+fn write_struct_lit_vals(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    node_id: i32,
+    vbuf:    const u8[:],
+    voffs:   const i32[:],
+    vlens:   const i32[:],
+    out:     u8[>..]&,
+) {
     let vsym = variant_lit_sym(db, node_id);
     if vsym >= 0 && db.symbols[vsym].decl_node >= 0 {
-        write_variant_lit_inline(db, st, node_id, vsym, out);
+        write_variant_lit_vals(db, st, node_id, vsym, vbuf, voffs, vlens, out);
         return;
     }
     let first_f = db.nodes[node_id].first;
@@ -646,14 +689,16 @@ fn write_struct_lit_inline(
     out.append("({ ");
     var cur = first_f;
     var first = true;
+    var k: i32 = 0;
     for step in db.nodes.len {
         guard cur >= 0 && cur < db.nodes.len else { break; }
         if db.nodes[cur].kind == AstKind.FieldDecl {
             if !first { out.append(", "); }
             write_lean_member_ident(out, text_of(db, db.nodes[cur].span));
             out.append(" := ");
-            write_inline_expr(db, st, db.nodes[cur].first, out, false);
+            write_lit_field_value(db, st, db.nodes[cur].first, k, vbuf, voffs, vlens, out);
             first = false;
+            k = inc_i32(k);
         }
         cur = db.nodes[cur].next;
     }
@@ -1327,6 +1372,21 @@ fn write_array_lit_inline(
     }
 }
 
+// `[v; n]` up to its value: `(Array.replicate n`. The count is a constant
+// expression (goose_spec.md §4.2), so nothing in it is lowered.
+fn write_replicate_head(db: const CompilerDb&, st: const AnalysisState&, cnt_n: i32, out: u8[>..]&) {
+    out.append("(Array.replicate ");
+    if cnt_n >= 0 && db.nodes[cnt_n].kind == AstKind.IntLit {
+        write_expr_atom(db, cnt_n, out);
+    } else {
+        out.append("(");
+        write_inline_expr(db, st, cnt_n, out, false);
+        out.append(")");
+        let ctk = if cnt_n >= 0 { db.nodes[cnt_n].ty_kind } else { TyKind.I64 };
+        write_count_nat_suffix(ctk, out);
+    }
+}
+
 fn write_array_lit_elems(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1335,17 +1395,7 @@ fn write_array_lit_elems(
 ) {
     if (db.nodes[node_id].flags & ARRAY_LIT_FLAG_REPEAT) != 0 {
         let val_n = db.nodes[node_id].first;
-        let cnt_n = db.nodes[val_n].next;
-        out.append("(Array.replicate ");
-        if cnt_n >= 0 && db.nodes[cnt_n].kind == AstKind.IntLit {
-            write_expr_atom(db, cnt_n, out);
-        } else {
-            out.append("(");
-            write_inline_expr(db, st, cnt_n, out, false);
-            out.append(")");
-            let ctk = if cnt_n >= 0 { db.nodes[cnt_n].ty_kind } else { TyKind.I64 };
-            write_count_nat_suffix(ctk, out);
-        }
+        write_replicate_head(db, st, db.nodes[val_n].next, out);
         out.append(" (");
         write_inline_expr(db, st, val_n, out, false);
         out.append("))");
@@ -2130,6 +2180,150 @@ recursive fn lower_cast_expr(
     bapp(ec, raw, ")");
 }
 
+// A struct or variant literal with a field value to lower (an aborting
+// operand of an `if`, say): the values in order (goose_spec.md §4.2), then
+// the literal, written by write_struct_lit_vals as an inline one is. The
+// values are held in bounded buffers: nothing growable may be live across
+// the lowering's recursion.
+recursive fn lower_struct_lit(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    raw:     u8[..4096]&,
+) {
+    var vbuf:  u8[..8192] = [];
+    var voffs: i32[..256] = [];
+    var vlens: i32[..256] = [];
+    var cur = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if db.nodes[cur].kind == AstKind.FieldDecl {
+            var fv: u8[..4096] = [];
+            lower_expr_buf(db, st, ec, db.nodes[cur].first, depth, out, fv);
+            if voffs.len < voffs.cap {
+                voffs.push(vbuf.len as i32);
+                vlens.push(fv.len as i32);
+            } else {
+                ec.buf_overflow = true;
+            }
+            bapp(ec, vbuf, fv[..]);
+        }
+        cur = db.nodes[cur].next;
+    }
+    var lit: u8[>..] = [];
+    write_struct_lit_vals(db, st, node_id, vbuf[..], voffs[..], vlens[..], lit);
+    bapp(ec, raw, lit[..]);
+}
+
+// An array literal with an element to lower: the elements in order (`[v;
+// n]` evaluates v once), then the literal, typed as write_array_lit_inline
+// types it.
+recursive fn lower_array_lit(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    raw:     u8[..4096]&,
+) {
+    let ascribe = array_lit_needs_ascription(db, node_id);
+    if ascribe { bapp(ec, raw, "("); }
+    var cur = db.nodes[node_id].first;
+    if (db.nodes[node_id].flags & ARRAY_LIT_FLAG_REPEAT) != 0 {
+        var vv: u8[..4096] = [];
+        lower_expr_buf(db, st, ec, cur, depth, out, vv);
+        var head: u8[>..] = [];
+        write_replicate_head(db, st, db.nodes[cur].next, head);
+        bapp(ec, raw, head[..]);
+        bapp(ec, raw, " (");
+        bapp(ec, raw, vv[..]);
+        bapp(ec, raw, "))");
+    } else {
+        bapp(ec, raw, "#[");
+        for step in db.nodes.len {
+            guard cur >= 0 && cur < db.nodes.len else { break; }
+            var ev: u8[..4096] = [];
+            lower_expr_buf(db, st, ec, cur, depth, out, ev);
+            if cur != db.nodes[node_id].first { bapp(ec, raw, ", "); }
+            bapp(ec, raw, ev[..]);
+            cur = db.nodes[cur].next;
+        }
+        bapp(ec, raw, "]");
+    }
+    if ascribe {
+        bapp(ec, raw, " : Array ");
+        bapp(ec, raw, lean_ty_kind_name(db.nodes[node_id].elem_ty));
+        bapp(ec, raw, ")");
+    }
+}
+
+// A field of a value to lower; an enum variant (`E.v`) has nothing to.
+recursive fn lower_field_expr(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    raw:     u8[..4096]&,
+) {
+    let base = db.nodes[node_id].first;
+    let fname = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
+    var bv: u8[..4096] = [];
+    lower_expr_buf(db, st, ec, base, depth, out, bv);
+    if base >= 0 && is_slice_or_buf_ty(db.nodes[base].ty_kind) && fname == "len" {
+        bapp(ec, raw, "(Hiss.len (");
+        bapp(ec, raw, bv[..]);
+        bapp(ec, raw, "))");
+        return;
+    }
+    var name: u8[>..] = [];
+    write_lean_member_ident(name, fname);
+    bapp(ec, raw, "(");
+    bapp(ec, raw, bv[..]);
+    bapp(ec, raw, ").");
+    bapp(ec, raw, name[..]);
+}
+
+// What lower_expr_buf lowers by its parts: every node with operands, so a
+// nested action never stays inside a branch of an expression (an `if` in a
+// struct literal's field, say).
+recursive fn lower_composite_expr(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    raw:     u8[..4096]&,
+) -> bool {
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.StructLit && db.nodes[node_id].first >= 0 {
+        lower_struct_lit(db, st, ec, node_id, depth, out, raw);
+        return true;
+    }
+    if k == AstKind.ArrayLit && db.nodes[node_id].first >= 0 {
+        lower_array_lit(db, st, ec, node_id, depth, out, raw);
+        return true;
+    }
+    if k == AstKind.FieldExpr && db.nodes[node_id].first >= 0 && db.nodes[db.nodes[node_id].first].ty_kind != TyKind.Enum {
+        lower_field_expr(db, st, ec, node_id, depth, out, raw);
+        return true;
+    }
+    if k == AstKind.BlockExpr {
+        let inner = unwrap_single_block_expr(db, db.nodes[node_id].first);
+        if inner >= 0 {
+            lower_expr_buf(db, st, ec, inner, depth, out, raw);
+            return true;
+        }
+    }
+    return false;
+}
+
 recursive fn lower_expr_buf(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -2158,7 +2352,7 @@ recursive fn lower_expr_buf(
     else if k == AstKind.CastExpr { lower_cast_expr(db, st, ec, node_id, depth, out, raw); }
     else if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
         lower_call_expr(db, st, ec, node_id, depth, out, raw);
-    } else {
+    } else if !lower_composite_expr(db, st, ec, node_id, depth, out, raw) {
         var tmp: u8[>..] = [];
         write_inline_raw(db, st, node_id, tmp, false);
         bapp(ec, raw, tmp[..]);
