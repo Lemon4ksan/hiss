@@ -540,12 +540,151 @@ fn type_reason(db: const CompilerDb&, what: const u8[:], raw_ty: const u8[:], fi
 fn push_struct_drop(db: const CompilerDb&, sym: i32, buf: u8[..256]&) {
     let s, f = unsupported_struct_field(db, sym, 0);
     guard f >= 0 else { return; }
-    reason_push(buf, ": field ");
-    reason_push(buf, strip_ns_prefix(trim_ascii_ws(text_of(db, db.symbols[s].name_span))));
+    reason_push(buf, ": ");
+    push_member_reason(db, "field ", s, f, buf);
+}
+
+// "field Opt.a: i64?" or "variant Shape.Circle: field r: Opt": a member
+// of type `sym` (`f`), and the type it has, as written.
+fn push_member_reason(db: const CompilerDb&, what: const u8[:], sym: i32, f: i32, buf: u8[..256]&) {
+    reason_push(buf, what);
+    reason_push(buf, strip_ns_prefix(trim_ascii_ws(text_of(db, db.symbols[sym].name_span))));
     reason_push(buf, ".");
     reason_push(buf, trim_ascii_ws(text_of(db, db.nodes[f].span)));
     reason_push(buf, ": ");
     let _ = push_one_line(buf, trim_ascii_ws(text_of(db, db.nodes[f].aux_span)));
+}
+
+// A declaration hiss leaves out of the module that is no function: the
+// keyword declaring it (`struct`, `enum`, `type`, `const`, `let`, `var`),
+// its name, why, and where. `hiss check` lists them after the functions,
+// the module's header and the diagnostics after the skipped functions.
+struct DeclSkip {
+    kind:    u8[..8] = [],
+    name:    Span,
+    file_id: i32       = -1,
+    reason:  u8[..256] = [],
+    line:    i32       = 0,
+    col:     i32       = 0,
+}
+
+// The variant and payload field that keep an enum from translating
+// (enum_is_supported), or -1, -1.
+fn unsupported_enum_payload(db: const CompilerDb&, sym: i32) -> i32, i32 {
+    let node_id = db.symbols[sym].decl_node;
+    guard node_id >= 0 && node_id < db.nodes.len else { return -1, -1; }
+    var v = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard v >= 0 && v < db.nodes.len else { break; }
+        var pf = db.nodes[v].first;
+        for ps in db.nodes.len {
+            guard pf >= 0 && pf < db.nodes.len else { break; }
+            if db.nodes[pf].kind == AstKind.FieldDecl {
+                let ftd = parse_type_desc(db, text_of(db, db.nodes[pf].aux_span), db.nodes[pf].aux_span.file_id);
+                if ftd.is_ref || !is_supported_value_ty(db, ftd, 1) { return v, pf; }
+            }
+            pf = db.nodes[pf].next;
+        }
+        v = db.nodes[v].next;
+    }
+    return -1, -1;
+}
+
+// The first field of a struct whose type keeps it from translating, where
+// a report of the struct points; -1 if none.
+fn own_unsupported_field(db: const CompilerDb&, sym: i32) -> i32 {
+    let node_id = db.symbols[sym].decl_node;
+    var f = if node_id >= 0 && node_id < db.nodes.len { db.nodes[node_id].first } else { -1 };
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if db.nodes[f].kind == AstKind.FieldDecl && (db.nodes[f].extra_flags & PARAM_FLAG_PAD_FIELD) == 0 {
+            let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span), db.nodes[f].aux_span.file_id);
+            if ftd.is_ref || !is_supported_value_ty(db, ftd, 1) { return f; }
+        }
+        f = db.nodes[f].next;
+    }
+    return -1;
+}
+
+fn push_decl_skip(db: const CompilerDb&, kind: const u8[:], decl: i32, at: i32, reason: const u8[:], out: DeclSkip[>..]&) {
+    let where = if at >= 0 && at < db.nodes.len { db.nodes[at].span } else { db.nodes[decl].span };
+    var d = DeclSkip { name: db.nodes[decl].span, file_id: db.nodes[decl].span.file_id, line: where.line, col: where.col, .. };
+    copy_bounded_str(d.kind, kind);
+    copy_bounded_str(d.reason, reason);
+    out.push(d);
+}
+
+// Why hiss leaves out a struct, an enum or a type alias, and the node that
+// is about; false if it declares it.
+fn type_decl_problem(db: const CompilerDb&, decl: i32, why: u8[..256]&) -> bool, i32 {
+    why.clear();
+    let k = db.nodes[decl].kind;
+    let sym = db.nodes[decl].ref_sym;
+    guard sym >= 0 && sym < db.symbols.len else { reason_push(why, "declaration hiss does not resolve"); return true, -1; }
+    if (k == AstKind.StructDecl || k == AstKind.EnumDecl) && db.nodes[decl].gen_count > 0 {
+        reason_push(why, if k == AstKind.StructDecl { "generic struct" } else { "generic enum" });
+        return true, -1;
+    }
+    if k == AstKind.StructDecl {
+        guard !struct_is_supported(db, sym, 0) else { return false, -1; }
+        let s, f = unsupported_struct_field(db, sym, 0);
+        if f >= 0 { push_member_reason(db, "field ", s, f, why); }
+        else { reason_push(why, "struct hiss does not translate"); }
+        return true, own_unsupported_field(db, sym);
+    }
+    if k == AstKind.EnumDecl {
+        guard !enum_is_supported(db, sym, 0) else { return false, -1; }
+        let v, f = unsupported_enum_payload(db, sym);
+        guard v >= 0 else { reason_push(why, "enum hiss does not translate"); return true, -1; }
+        reason_push(why, "variant ");
+        reason_push(why, strip_ns_prefix(trim_ascii_ws(text_of(db, db.symbols[sym].name_span))));
+        reason_push(why, ".");
+        reason_push(why, trim_ascii_ws(text_of(db, db.nodes[v].span)));
+        reason_push(why, ": field ");
+        reason_push(why, trim_ascii_ws(text_of(db, db.nodes[f].span)));
+        reason_push(why, ": ");
+        let _ = push_one_line(why, trim_ascii_ws(text_of(db, db.nodes[f].aux_span)));
+        return true, f;
+    }
+    guard k == AstKind.TypeAlias && !alias_is_declared(db, sym) else { return false, -1; }
+    let tsp = db.symbols[sym].type_span;
+    type_reason(db, "aliased type", text_of(db, tsp), tsp.file_id, parse_type_desc(db, text_of(db, tsp), tsp.file_id), why);
+    return true, -1;
+}
+
+// Every declaration of the files translated that hiss leaves out of the
+// module, besides functions: structs and enums it does not translate (the
+// field or variant why), type aliases of a type it does not, constants it
+// cannot declare (const_problem), global variables. Under --fn none: the
+// module holds what the selected functions use, and those that use one of
+// these are skipped, naming it.
+fn collect_decl_skips(db: const CompilerDb&, st: const AnalysisState&, out: DeclSkip[>..]&) {
+    out.clear();
+    guard !st.fn_filtered else { return; }
+    var why:   u8[..256] = [];
+    var stack: i32[..32] = [];
+    for fi in db.files.len {
+        guard db.files[fi].is_target else { continue; }
+        let mod_id = db.files[fi].root_node;
+        guard mod_id >= 0 && mod_id < db.nodes.len else { continue; }
+        var cur = db.nodes[mod_id].first;
+        for step in db.nodes.len {
+            guard cur >= 0 && cur < db.nodes.len else { break; }
+            let k = db.nodes[cur].kind;
+            let sym = db.nodes[cur].ref_sym;
+            if k == AstKind.StructDecl || k == AstKind.EnumDecl || k == AstKind.TypeAlias {
+                let bad, at = type_decl_problem(db, cur, why);
+                let kw = if k == AstKind.StructDecl { "struct" } else if k == AstKind.EnumDecl { "enum" } else { "type" };
+                if bad { push_decl_skip(db, kw, cur, at, why[..], out); }
+            } else if (k == AstKind.ConstDecl || k == AstKind.LetDecl) && sym >= 0 && sym < db.symbols.len && !const_is_declared(db, sym) {
+                stack.clear();
+                let _, at = const_problem(db, sym, st.debug_mode, stack, why);
+                let kw = if db.symbols[sym].is_var { "var" } else if k == AstKind.ConstDecl { "const" } else { "let" };
+                push_decl_skip(db, kw, cur, at, why[..], out);
+            }
+            cur = db.nodes[cur].next;
+        }
+    }
 }
 
 // Whether a name quoted from source is a name: `a`, `ns::a`, `T.v`. Not
@@ -2665,6 +2804,28 @@ fn i32_in_slice(arr: const i32[:], val: i32) -> bool {
     return false;
 }
 
+fn push_fn_plan(db: const CompilerDb&, st: AnalysisState&, mono_nodes: const i32[:], fi: i32, cur: i32) {
+    let fn_sym = db.nodes[cur].ref_sym;
+    let plan_idx = st.plans.len as i32;
+    let is_m = i32_in_slice(mono_nodes, cur);
+    var mname: u8[..128] = [];
+    if is_m { copy_bounded_str(mname, trim_ascii_ws(text_of(db, db.nodes[cur].span))); }
+    st.plans.push(FnPlan {
+        fn_node:   cur,
+        fn_sym:    fn_sym,
+        file_id:   fi,
+        selected:  db.files[fi].is_target,
+        mono_name: mname,
+        is_mono:   is_m,
+        ..
+    });
+    if fn_sym >= 0 && fn_sym < st.sym_to_plan.len && st.sym_to_plan[fn_sym] < 0 {
+        st.sym_to_plan[fn_sym] = plan_idx;
+    }
+}
+
+// A plan for every function, those of an `extern "lib" { ... }` block too,
+// which are skipped as extern fns, as one declared alone is.
 fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&, mono_nodes: const i32[:]) {
     st.sym_to_plan.clear();
     for s in db.symbols.len { st.sym_to_plan.push(-1); }
@@ -2674,23 +2835,13 @@ fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&, mono_nodes: con
         var cur = db.nodes[mod_id].first;
         for step in db.nodes.len {
             guard cur >= 0 && cur < db.nodes.len else { break; }
-            if db.nodes[cur].kind == AstKind.FnDecl {
-                let fn_sym = db.nodes[cur].ref_sym;
-                let plan_idx = st.plans.len as i32;
-                let is_m = i32_in_slice(mono_nodes, cur);
-                var mname: u8[..128] = [];
-                if is_m { copy_bounded_str(mname, trim_ascii_ws(text_of(db, db.nodes[cur].span))); }
-                st.plans.push(FnPlan {
-                    fn_node:   cur,
-                    fn_sym:    fn_sym,
-                    file_id:   fi as i32,
-                    selected:  db.files[fi].is_target,
-                    mono_name: mname,
-                    is_mono:   is_m,
-                    ..
-                });
-                if fn_sym >= 0 && fn_sym < st.sym_to_plan.len && st.sym_to_plan[fn_sym] < 0 {
-                    st.sym_to_plan[fn_sym] = plan_idx;
+            if db.nodes[cur].kind == AstKind.FnDecl { push_fn_plan(db, st, mono_nodes, fi as i32, cur); }
+            if db.nodes[cur].kind == AstKind.ExternBlock {
+                var ef = db.nodes[cur].first;
+                for estep in db.nodes.len {
+                    guard ef >= 0 && ef < db.nodes.len else { break; }
+                    if db.nodes[ef].kind == AstKind.FnDecl { push_fn_plan(db, st, mono_nodes, fi as i32, ef); }
+                    ef = db.nodes[ef].next;
                 }
             }
             cur = db.nodes[cur].next;

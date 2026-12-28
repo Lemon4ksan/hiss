@@ -163,7 +163,14 @@ fn run_lean(args: const CliArgs&) {
     } else {
         print(out[..]);
     }
+    write_summary(r);
     if r.has_errors || (args.strict && !r.all_translated) { exit(1); }
+}
+
+fn write_summary(r: const hiss::RunResult&) {
+    var line: u8[>..] = [];
+    hiss::write_run_summary(r, line);
+    write_stderr(line[..]);
 }
 
 fn run_check(args: const CliArgs&) {
@@ -176,6 +183,7 @@ fn run_check(args: const CliArgs&) {
         exit(2);
     }
     print(report[..]);
+    write_summary(r);
     if r.has_errors || (args.strict && !r.all_translated) { exit(1); }
 }
 

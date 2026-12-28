@@ -2810,6 +2810,41 @@ fn write_skip_entry(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&, di
     diags.append(")\n");
 }
 
+// A declaration hiss leaves out (collect_decl_skips), as a function's skip
+// is written: "-- hiss: skipped struct Opt: unsupported field Opt.a: i64?
+// (f.goose:1:15)" in the header, and on stderr "f.goose:1:15: hiss:
+// unsupported field Opt.a: i64? (in struct Opt)".
+fn write_decl_skip_entry(db: const CompilerDb&, d: const DeclSkip, out: u8[>..]&, diags: u8[>..]&) {
+    let name = trim_ascii_ws(text_of(db, d.name));
+    let fpath = file_path_of(db, d.file_id);
+    out.append("-- hiss: skipped ");
+    out.append(d.kind[..]);
+    out.append(" ");
+    write_comment_text(out, name);
+    out.append(": unsupported ");
+    write_comment_text(out, d.reason[..]);
+    out.append(" (");
+    write_comment_text(out, fpath);
+    out.append(":");
+    format_int(out, d.line);
+    out.append(":");
+    format_int(out, d.col);
+    out.append(")\n");
+
+    diags.append(fpath);
+    diags.append(":");
+    format_int(diags, d.line);
+    diags.append(":");
+    format_int(diags, d.col);
+    diags.append(": hiss: unsupported ");
+    diags.append(d.reason[..]);
+    diags.append(" (in ");
+    diags.append(d.kind[..]);
+    diags.append(" ");
+    diags.append(name);
+    diags.append(")\n");
+}
+
 fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: const FnPlan) -> bool {
     guard st.allow_io && plan.ret_is_void && plan.mut_ref_count == 0 && !plan.mangle_arity && !plan.mangle_types else {
         return false;
@@ -2844,9 +2879,13 @@ fn settle_emit_skips(db: const CompilerDb&, st: AnalysisState&) {
     }
 }
 
+// Writes the module, every function hiss skipped and every declaration it
+// left out (`decls`, collect_decl_skips) listed in its header and on
+// `diags`. True if nothing was left out.
 fn emit_lean_module(
     db:          const CompilerDb&,
     st:          AnalysisState&,
+    decls:       const DeclSkip[:],
     version_str: const u8[:],
     path:        const u8[:],
     ns_override: const u8[:],
@@ -2860,13 +2899,14 @@ fn emit_lean_module(
     out.append(" from ");
     write_comment_text(out, path);
     out.append(". Do not edit.\n");
-    var any_skipped = false;
+    var any_skipped = decls.len > 0;
     for i in st.plans.len {
         if st.plans[i].selected && st.plans[i].skipped {
             any_skipped = true;
             write_skip_entry(db, st.plans[i], out, diags);
         }
     }
+    for d in decls { write_decl_skip_entry(db, d, out, diags); }
     out.append("import Hiss\n");
     out.append("open Hiss\n");
     out.append("namespace ");
@@ -2922,12 +2962,11 @@ fn emit_lean_module(
             out.append("\n");
             if fn_is_io_entry_main(db, st, p) { has_io_main = true; }
         } else {
+            // settle_emit_skips decided these already; counted as skipped
+            // all the same if one is left.
             any_skipped = true;
-            var ov = p;
-            copy_bounded_str(ov.skip_reason, err_buf[..]);
-            ov.skip_line = db.nodes[p.fn_node].span.line;
-            ov.skip_col = db.nodes[p.fn_node].span.col;
-            write_skip_entry(db, ov, out, diags);
+            mark_skip(st.plans[st.topo[ti]], err_buf[..], db.nodes[p.fn_node].span);
+            write_skip_entry(db, st.plans[st.topo[ti]], out, diags);
         }
     }
     out.append("end ");

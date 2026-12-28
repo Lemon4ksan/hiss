@@ -25,6 +25,19 @@
 // CHECK: const_type_skip_ok
 // CHECK: const_variant_skip_ok
 // CHECK: global_read_skip_ok
+// CHECK: decl_struct_reported_ok
+// CHECK: decl_enum_reported_ok
+// CHECK: decl_generic_reported_ok
+// CHECK: decl_alias_reported_ok
+// CHECK: decl_const_reported_ok
+// CHECK: decl_let_reported_ok
+// CHECK: decl_global_reported_ok
+// CHECK: extern_block_reported_ok
+// CHECK: decl_fn_filter_ok
+// CHECK: probe_check_ok
+// CHECK: probe_summary_ok
+// CHECK: summary_clean_ok
+// CHECK: decl_only_not_clean_ok
 
 import std;
 import os;
@@ -90,6 +103,41 @@ fn check_skip(src: const u8[:], out_needle: const u8[:], diag_needle: const u8[:
         exit(1);
     }
     print(label);
+}
+
+// A file of the test's own beside its %t (the RUN line passes it), for
+// hiss's file entry points.
+fn scratch_file(name: const u8[:], src: const u8[:], path: u8[>..]&) {
+    var pfx: u8[>..] = [];
+    if arg_count() > 1 { arg(1, pfx); }
+    if pfx.len == 0 {
+        print("report_drops: run with a scratch path (goose-lit passes %t)");
+        exit(1);
+    }
+    var last: i64 = -1;
+    for i in pfx.len {
+        if pfx[i] == '/' || pfx[i] == '\\' { last = i; }
+    }
+    path.clear();
+    path.append(if last >= 0 { pfx[..last] } else { "." });
+    path.append("/");
+    path.append(name);
+    assert(write_file(path[..], src));
+}
+
+// `hiss check` on a file: its report and what the CLI would sum up.
+fn check_file(src: const u8[:], report: u8[>..]&, summary: u8[>..]&) -> hiss::RunResult {
+    var path: u8[>..] = [];
+    scratch_file("report_drops_check.goose", src, path);
+    var opts = hiss::default_emit_options();
+    let r = hiss::check_file_run(path[..], opts, report);
+    if !r.io_ok {
+        print("could not read ", path[..], "\n", report[..]);
+        exit(1);
+    }
+    summary.clear();
+    hiss::write_run_summary(r, summary);
+    return r;
 }
 
 // The module lacks `needle`, translated with --fn `filter` when not empty.
@@ -223,4 +271,94 @@ fn main() {
         "hiss: unsupported global mutable variable counter (in r)",
         "global_read_skip_ok",
     );
+    // Every declaration left out is reported, after the functions, with the keyword declaring it.
+    check_skip(
+        "struct Opt { a: i64? } fn f() -> i64 { return 1; }",
+        "-- hiss: skipped struct Opt: unsupported field Opt.a: i64? (inline.goose:1:14)\nimport Hiss",
+        "inline.goose:1:14: hiss: unsupported field Opt.a: i64? (in struct Opt)",
+        "decl_struct_reported_ok",
+    );
+    check_skip(
+        "enum E { V { v: i64? }, W } fn f() -> i64 { return 1; }",
+        "-- hiss: skipped enum E: unsupported variant E.V: field v: i64? (",
+        "hiss: unsupported variant E.V: field v: i64? (in enum E)",
+        "decl_enum_reported_ok",
+    );
+    check_skip(
+        "struct Gen<T> { v: T } fn f() -> i64 { return 1; }",
+        "-- hiss: skipped struct Gen: unsupported generic struct (",
+        "hiss: unsupported generic struct (in struct Gen)",
+        "decl_generic_reported_ok",
+    );
+    check_skip(
+        "type M = i64?; fn f() -> i64 { return 1; }",
+        "-- hiss: skipped type M: unsupported aliased type i64? (",
+        "hiss: unsupported aliased type i64? (in type M)",
+        "decl_alias_reported_ok",
+    );
+    check_skip(
+        "fn h(x: i64) -> i64 { return x; } const C = h(1);",
+        "-- hiss: skipped const C: unsupported initializer: call to h (inline.goose:1:45)",
+        "hiss: unsupported initializer: call to h (in const C)",
+        "decl_const_reported_ok",
+    );
+    check_skip(
+        "let D = 10 / 0;",
+        "-- hiss: skipped let D: unsupported initializer: 10 / 0, which may abort (",
+        "(in let D)",
+        "decl_let_reported_ok",
+    );
+    check_skip(
+        "var counter = 0; fn f() -> i64 { return 1; }",
+        "-- hiss: skipped var counter: unsupported global mutable variable (inline.goose:1:5)",
+        "inline.goose:1:5: hiss: unsupported global mutable variable (in var counter)",
+        "decl_global_reported_ok",
+    );
+    // A function of an extern block is an extern fn as one declared alone, and its callers say so.
+    check_skip(
+        "extern \"c\" { fn ext_b(x: i64) -> i64; } fn call_ext() -> i64 { return ext_b(2); }",
+        "-- hiss: skipped ext_b: unsupported extern fn (inline.goose:1:17)\n-- hiss: skipped call_ext: unsupported calls skipped fn ext_b (",
+        "hiss: unsupported extern fn (in ext_b)",
+        "extern_block_reported_ok",
+    );
+    // --fn: only the selected functions, and what they use, are reported.
+    check_lacks("struct Opt { a: i64? } var counter = 0; fn f() -> i64 { return 1; }", "f", "skipped", "decl_fn_filter_ok");
+    // The probe this report started from: `hiss check`'s lines and the summary.
+    let probe = "struct Opt { a: i64? }\nstruct Point { x: i64, y: i64 }\ntype Meters = i64;\nconst ORIGIN = Point { x: 0, y: 0 };\nconst LIMIT = 10;\nvar counter = 0;\nextern fn ext_twice(x: i64) -> i64;\nenum Mode { Fast, Slow }\n\nfn uses_opt(o: Opt) -> i64 { return 1; }\nfn uses_origin() -> i64 { return ORIGIN.x; }\nfn bump() -> i64 { counter += 1; return counter; }\nfn meters(m: Meters) -> Meters { return m + LIMIT; }\nfn pick(m: Mode) -> i64 { if m == Mode.Fast { return 1; } return 2; }\nfn ok(x: i64) -> i64 { return x + 1; }\n\nfn main() { print(ok(1), \" \", meters(2), \" \", pick(Mode.Slow), \" \", uses_opt(default<Opt>()), \" \", uses_origin(), \" \", bump()); }\n";
+    var report:  u8[>..] = [];
+    var summary: u8[>..] = [];
+    let r = check_file(probe, report, summary);
+    let lines: const u8[:][4] = [
+        "ok (pure) uses_origin\nskip bump: ",
+        "ok (pure) meters\nok (pure) pick\nok (pure) ok\nskip main: unsupported io builtin (use --io) print (",
+        "report_drops_check.goose:17:13)\nskip struct Opt: unsupported field Opt.a: i64? (",
+        "report_drops_check.goose:1:14)\nskip var counter: unsupported global mutable variable (",
+    ];
+    var all = !r.all_translated && !r.has_errors;
+    for l in lines {
+        if !has_sub(report[..], l) { all = false; }
+    }
+    if !all {
+        print("probe_check_ok mismatch\n", report[..]);
+        exit(1);
+    }
+    print("probe_check_ok");
+    if summary[..] != "hiss: translated 4 of 8 functions; left out 4 functions, 1 struct, 1 global\n" {
+        print("probe_summary_ok mismatch: ", summary[..]);
+        exit(1);
+    }
+    print("probe_summary_ok");
+    let r2 = check_file("fn ok(x: i64) -> i64 { return x + 1; }\n", report, summary);
+    if !r2.all_translated || summary[..] != "hiss: translated 1 of 1 function; nothing left out\n" {
+        print("summary_clean_ok mismatch: ", summary[..]);
+        exit(1);
+    }
+    print("summary_clean_ok");
+    // A declaration left out is enough for --strict to fail; it is no error.
+    let r3 = check_file("var counter = 0;\nfn ok(x: i64) -> i64 { return x + 1; }\n", report, summary);
+    if r3.all_translated || r3.has_errors || r3.globals_left != 1 || r3.fns_translated != 1 {
+        print("decl_only_not_clean_ok mismatch: ", summary[..], report[..]);
+        exit(1);
+    }
+    print("decl_only_not_clean_ok");
 }

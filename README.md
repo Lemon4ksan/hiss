@@ -77,6 +77,7 @@ Run `lake update && lake build`. Download prebuilt `linux-x64`, `macos-arm64`, o
 - Statements: `let`, `var`, assignments, `++`/`--`, `if`/`else`, `guard ... else`, `for`, `while`, `loop`, `break`, `continue`, `match`, `return`, `assert(c)`.
 - Expressions: integer/hex/char/bool literals, unary/binary ops, implicit widening (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`, calls, UFCS.
 - Skipped with stderr diagnostic: generics, overloads, recursion, `defer`, `return from`, floats, externs, `const for`, non-byte indexing, reference rebinding `.=`, field/index assignment.
+- Every other declaration left out (a struct or enum of a type hiss does not translate, a constant it cannot declare, a global variable) is listed in the module's header, on stderr and by `hiss check`, which end with a summary line; `--strict` fails on any.
 
 </details>
 
