@@ -109,7 +109,13 @@ recursive fn write_lean_type(raw: const u8[:], out: u8[>..]&) {
             }
         }
     }
-    write_lean_raw_ident(out, lean_scalar_type(t));
+    // A Goose scalar is Lean's own type; any other name is the program's.
+    let pk = ty_kind_from_prim_name_v2(t);
+    if pk != TyKind.Unknown {
+        out.append(lean_ty_kind_name(pk));
+        return;
+    }
+    write_lean_raw_ident(out, strip_ns_prefix(t));
 }
 
 fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
@@ -185,7 +191,7 @@ fn is_lean_keyword(s: const u8[:]) -> bool {
     return false;
 }
 
-fn write_lean_raw_ident(out: u8[>..]&, t: const u8[:]) {
+fn write_lean_quoted(out: u8[>..]&, t: const u8[:]) {
     if is_lean_keyword(t) {
         out.append("«");
         out.append(t);
@@ -193,6 +199,65 @@ fn write_lean_raw_ident(out: u8[>..]&, t: const u8[:]) {
         return;
     }
     out.append(t);
+}
+
+// Names a Lean pattern reads as something other than a new variable, in a
+// module that opens Hiss (Lean v4.37.1): a constructor or `[match_pattern]`
+// constant (`none`, `some`, `rfl`, `isTrue`, `isFalse`), or a name of two
+// declarations (`max` is Hiss.max and Max.max). Bound as `let (max, ok) :=`
+// or in a match arm, the name is not bound. lean/HissTests/NamesProps.lean
+// fails to build on a toolchain with a name this list lacks.
+let LEAN_PATTERN_NAMES = ["cast", "get", "isFalse", "isTrue", "max", "min", "none", "rfl", "set", "some"];
+
+// The names hiss's output uses: on their own or as the first part of a
+// dotted name (`Id.run`, `Array UInt8`, `pure ()`, `Hiss.get`), and the names
+// it declares and binds itself (`_ioFmtBytes`, `_m`, `_ioRes`, and `_h0`,
+// `_h1`, ...: is_hiss_temp_name). A Goose name equal to one would hide it:
+// a parameter `Id` from `Id.run`, a function `pure` from every `pure ()` of
+// its module, a field `Int64` from the types of the fields after it.
+let HISS_OUTPUT_NAMES = [
+    "Abort", "Array", "BEq", "Bool", "ByteArray", "DecidableEq", "ExceptT", "Float", "Float32",
+    "Hiss", "IO", "Id", "Inhabited", "Int16", "Int32", "Int64", "Int8", "MonadLift", "Option",
+    "Repr", "Res", "String", "UInt16", "UInt32", "UInt64", "UInt8", "Unit", "_e", "_ioFmtBytes",
+    "_ioRes", "_m", "_v", "decide", "default", "id", "none", "pure", "reprStr", "throw",
+    "toString",
+];
+
+// `_h` and digits: the temporaries hiss binds (fresh_tmp, write_tmp_name).
+fn is_hiss_temp_name(s: const u8[:]) -> bool {
+    guard s.len > 2 && s[0] == '_' && s[1] == 'h' else { return false; }
+    for b in s[2..] {
+        if b < '0' || b > '9' { return false; }
+    }
+    return true;
+}
+
+fn is_hiss_output_name(s: const u8[:]) -> bool {
+    if is_hiss_temp_name(s) { return true; }
+    for k in HISS_OUTPUT_NAMES {
+        if k == s { return true; }
+    }
+    return false;
+}
+
+// Whether a Goose name is written primed, `max'`: no Goose name has a
+// prime, so the primed name is the program's alone.
+fn is_lean_reserved_name(s: const u8[:]) -> bool {
+    for k in LEAN_PATTERN_NAMES {
+        if k == s { return true; }
+    }
+    return is_hiss_output_name(s);
+}
+
+// A Goose name as a Lean identifier: a keyword quoted, «def»; a name Lean
+// or hiss's output already gives a meaning to primed, max'.
+fn write_lean_raw_ident(out: u8[>..]&, t: const u8[:]) {
+    if is_lean_reserved_name(t) {
+        out.append(t);
+        out.append("'");
+        return;
+    }
+    write_lean_quoted(out, t);
 }
 
 fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
@@ -224,16 +289,34 @@ fn is_lean_type_member(s: const u8[:]) -> bool {
     return false;
 }
 
-// A struct field or enum variant: a keyword quoted, and a name Lean gives a
-// declaration of the type's own primed (`rec'`), which no Goose name can be.
+// The names of hiss's output that a structure's field types and defaults
+// use (`Int64`, `Array UInt8`, `(default : T)`, `none`, `Hiss.cast`): a field
+// of the name would hide it from the fields after it, which Lean binds.
+let HISS_FIELD_SCOPE_NAMES = [
+    "Array", "Bool", "Float", "Float32", "Hiss", "Id", "Int16", "Int32", "Int64", "Int8",
+    "Option", "UInt16", "UInt32", "UInt64", "UInt8", "Unit", "default", "none",
+];
+
+fn is_hiss_field_scope_name(s: const u8[:]) -> bool {
+    for k in HISS_FIELD_SCOPE_NAMES {
+        if k == s { return true; }
+    }
+    return false;
+}
+
+// A struct field or enum variant: a keyword quoted, and primed (`rec'`,
+// which no Goose name can be) a name Lean gives a declaration of the type's
+// own and a name the types and defaults of the fields after it use. A field
+// is never bound in a pattern, and is not a local, so no other name needs
+// it.
 fn write_lean_member_ident(out: u8[>..]&, name: const u8[:]) {
     let t = strip_ns_prefix(name);
-    if is_lean_type_member(t) {
+    if is_lean_type_member(t) || is_hiss_field_scope_name(t) {
         out.append(t);
         out.append("'");
         return;
     }
-    write_lean_raw_ident(out, t);
+    write_lean_quoted(out, t);
 }
 
 fn sym_kind_group(k: SymKind) -> u8 {

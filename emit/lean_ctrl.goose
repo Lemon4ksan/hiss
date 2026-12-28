@@ -1652,8 +1652,14 @@ fn write_tmp_name(ec: EmitCtx&, dst: u8[..64]&) {
     }
 }
 
+// write_lean_ident into a bounded buffer.
 fn bapp_lean_ident<B>(ec: EmitCtx&, dst: B&, name: const u8[:]) {
     let t = strip_ns_prefix(name);
+    if is_lean_reserved_name(t) {
+        bapp(ec, dst, t);
+        bapp(ec, dst, "'");
+        return;
+    }
     if is_lean_keyword(t) {
         bapp(ec, dst, "«");
         bapp(ec, dst, t);
