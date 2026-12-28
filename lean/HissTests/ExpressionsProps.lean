@@ -62,4 +62,10 @@ open HissTests.Gen.Expressions
 #guard add_sz 250 == 9 && add_neg 10 == 7 && scaled 0.5 == 7.5
 #guard [255, 251, 3].map road8 == [1, 2, 0] && [-1, -5, 5].map roadi8 == [1, 2, 3]
 
+-- Same-arity overloads (goose run: `overloads 4.0 3264 16 0.75 64`): an f32 argument
+-- calls the f32 overload (width 32), an i32 one the i32 overload, a float literal the
+-- f64 overload though the f32 one comes first.
+#guard halves 3.0 5.0 == 4.0 && widths 1.0 2.0 == 3264 && doubles 3 5 == 16 && halved_lit 3.0 == 0.75
+#guard literal_bits == 64
+
 end HissTests.ExpressionsProps

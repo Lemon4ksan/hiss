@@ -11,6 +11,7 @@
 // CHECK: literals 122 0 122 0 false 9 1
 // CHECK: float 1.0 -2 44 -8446744073709551616 0 1.5 1.2 0.5 16777216.0 -1.0 0.0625
 // CHECK: named 9 7 1 2 0 1 2 3 7.5
+// CHECK: overloads 4.0 3264 16 0.75 64
 
 // Expressions, literals and casts; translated to lean/HissTests/Gen/Expressions.lean.
 fn second(m: const u8[:]) -> u8 { return m[1]; }
@@ -197,6 +198,30 @@ fn roadi8(x: i8) -> i64 { match x { ALL => 1, NOT_ROAD => 2, -NOT_ROAD => 3, _ =
 
 fn scaled(x: f64) -> f64 { return x * SZ; }
 
+// Same-arity overloads at f64 and f32, i64 and i32: each call is typed
+// against the overload its arguments' types pick, and its result widens
+// where it meets a wider operand.
+fn halved(x: f64) -> f64 { return x * 0.5; }
+fn halved(x: f32) -> f32 { return x * 0.5; }
+fn width_of(x: f64) -> i64 { return 64; }
+fn width_of(x: f32) -> i64 { return 32; }
+fn doubled(x: i64) -> i64 { return x * 2; }
+fn doubled(x: i32) -> i32 { return x * 2; }
+
+fn halves(a: f32, b: f64) -> f64 { return halved(a) + halved(b); }
+
+fn widths(a: f32, b: f64) -> i64 { return width_of(a) * 100 + width_of(b); }
+
+fn doubles(a: i32, b: i64) -> i64 { return doubled(a) + doubled(b); }
+
+fn halved_lit(a: f32) -> f32 { return halved(a * 0.5); }
+
+// A float literal calls the f64 overload, as Goose does, whichever comes first.
+fn bits_of(x: f32) -> i64 { return 32; }
+fn bits_of(x: f64) -> i64 { return 64; }
+
+fn literal_bits() -> i64 { return bits_of(0.5); }
+
 fn main() {
     print("tail ", second_or_zero("ab"), " ", second_or_zero("a"), " ", tail_wraps(true), " ", tail_index("xyz", 1), " ", tail_index("xyz", 7));
     var b: u8[>..] = [1, 2, 3];
@@ -208,4 +233,5 @@ fn main() {
     print("literals ", pick_pos("z", true).b, " ", pick_pos("", false).b, " ", pick_rest("z", true).a, " ", pick_rest("z", true).b, " ", pick_rest("z", true).c, " ", pick_rest("", false).a, " ", is_circle(circle("", false)));
     print("float ", ratio(76), " ", whole(-2.9), " ", wrap_u8(300.7), " ", whole(1e19), " ", edges(0.0), " ", half32(3), " ", mix32(2.0, 1), " ", quarter32(2.0), " ", near32(16777217), " ", fmod_neg(-7.0, 3.0), " ", halve(5));
     print("named ", add_sz(250), " ", add_neg(10), " ", road8(255), " ", road8(251), " ", road8(3), " ", roadi8(-1), " ", roadi8(-5), " ", roadi8(5), " ", scaled(0.5));
+    print("overloads ", halves(3.0, 5.0), " ", widths(1.0, 2.0), " ", doubles(3, 5), " ", halved_lit(3.0), " ", literal_bits());
 }

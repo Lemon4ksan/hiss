@@ -822,6 +822,107 @@ fn infer_bin_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeDe
     return record_node_ty(db, node_id, prim_ty(uni));
 }
 
+// How a function's parameters take a call's arguments, by the arguments'
+// types: 2 exactly, 1 by an implicit conversion or a literal, 0 not at all.
+// The plan resolution (find_plan_by_node) and the typing of a call's
+// arguments (pick_call_overload) choose among same-arity overloads by it.
+fn plan_param_sig_score(db: const CompilerDb&, fn_node: i32, call_node: i32) -> i32 {
+    var p = db.nodes[fn_node].first;
+    var a = db.nodes[call_node].first;
+    var score: i32 = 2;
+    for step in db.nodes.len {
+        let has_p = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl;
+        let has_a = a >= 0 && a < db.nodes.len;
+        if !has_p && !has_a { return score; }
+        // A parameter the call leaves to its default (goose_spec.md §7.1).
+        if has_p && !has_a { return if (db.nodes[p].extra_flags & PARAM_FLAG_HAS_DEFAULT) != 0 { score } else { 0 }; }
+        if has_p != has_a { return 0; }
+        let ptd = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
+        let aty = db.nodes[a].ty_kind;
+        // Which struct or enum, where both sides know it: overloads on
+        // `const Tea&` and `const Xtea&` differ only there.
+        let asym = db.nodes[a].ty_sym;
+        if (aty == TyKind.Struct || aty == TyKind.Enum || aty == TyKind.Variant) && ptd.kind == aty && asym >= 0 && ptd.sym_id >= 0 && asym != ptd.sym_id {
+            return 0;
+        }
+        let aak = db.nodes[a].array_kind;
+        if aak != ArrayKind.None && ptd.array_kind != ArrayKind.None {
+            if ptd.array_kind != aak {
+                if ptd.array_kind == ArrayKind.Slice { score = 1; }
+                else { return 0; }
+            } else if ptd.array_kind == ArrayKind.Fixed && ptd.static_len >= 0 && db.nodes[a].arr_len >= 0 && ptd.static_len != db.nodes[a].arr_len {
+                return 0;
+            }
+        }
+        if db.nodes[a].kind == AstKind.IntLit || aty == TyKind.Unknown || aty == TyKind.IntLit {
+            score = 1;
+        } else if ptd.kind != aty {
+            if (is_int_ty(ptd.kind) && can_implicitly_widen(aty, ptd.kind)) || (is_float_ty(ptd.kind) && (is_int_ty(aty) || aty == TyKind.F32)) {
+                score = 1;
+            } else {
+                return 0;
+            }
+        }
+        p = db.nodes[p].next;
+        a = db.nodes[a].next;
+    }
+    return score;
+}
+
+// The head of the overload chain a call's name resolves to, as
+// find_fn_decl_in_file_argc resolves it, or -1.
+fn call_overload_head(db: const CompilerDb&, file_id: i32, name: const u8[:]) -> i32 {
+    if slice_starts_with(name, "::") && name.len > 2 { return find_symbol_global(db, name[2..]); }
+    var resolved: u8[>..] = [];
+    if resolve_ns_alias_dyn(db, file_id, name, resolved) { return find_symbol(db, resolved[..]); }
+    return find_symbol(db, name);
+}
+
+// The function a call's arguments are typed against. `first` takes them
+// (find_fn_decl_in_file_argc); where other overloads of that arity differ
+// by their parameters' types, the arguments' own types pick one as the plan
+// resolution picks it (plan_param_sig_score): the exact match, else the one
+// match by implicit conversion, else `first`. Typed against the first, an
+// f32 argument of `fract(x: f64)`/`fract(x: f32)` was converted to f64.
+recursive fn pick_call_overload(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, first: i32, argc: i32) -> i32 {
+    guard first >= 0 else { return first; }
+    var cands: i32[..16] = [];
+    var cur = call_overload_head(db, db.nodes[node_id].span.file_id, trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+    for step in db.symbols.len {
+        guard cur >= 0 && cur < db.symbols.len else { break; }
+        let d = db.symbols[cur].decl_node;
+        if db.symbols[cur].kind == SymKind.FnSym && fn_accepts_argc(db, d, argc) && cands.len < cands.cap {
+            cands.push(d);
+        }
+        let nxt = db.symbols[cur].next_overload;
+        guard nxt > cur else { break; }
+        cur = nxt;
+    }
+    guard cands.len >= 2 else { return first; }
+    var a = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard a >= 0 && a < db.nodes.len else { break; }
+        infer_expr(db, ctx, a, unknown_ty());
+        a = db.nodes[a].next;
+    }
+    var exact:   i32 = -1;
+    var exact_n: i32 = 0;
+    var widen:   i32 = -1;
+    var widen_n: i32 = 0;
+    for ci in cands.len {
+        let sc = plan_param_sig_score(db, cands[ci], node_id);
+        if sc == 2 {
+            exact = cands[ci];
+            exact_n = inc_i32(exact_n);
+        } else if sc == 1 {
+            widen = cands[ci];
+            widen_n = inc_i32(widen_n);
+        }
+    }
+    if exact_n == 1 { return exact; }
+    return if exact_n == 0 && widen_n == 1 { widen } else { first };
+}
+
 fn infer_call_args(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fn_node: i32) {
     var arg_n = db.nodes[node_id].first;
     var param_n = if fn_node >= 0 { db.nodes[fn_node].first } else { -1 };
@@ -991,7 +1092,7 @@ fn infer_call_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeD
         if handled { return btd; }
     }
     let argc = count_call_args(db, node_id);
-    let fn_node = find_fn_decl_in_file_argc(db, db.nodes[node_id].span.file_id, name, argc);
+    let fn_node = pick_call_overload(db, ctx, node_id, find_fn_decl_in_file_argc(db, db.nodes[node_id].span.file_id, name, argc), argc);
     if fn_node < 0 && db.nodes[node_id].kind == AstKind.CallExpr {
         if is_minmax_builtin(name) && argc == 2 {
             return infer_minmax_call(db, ctx, node_id, expected);
