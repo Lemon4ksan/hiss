@@ -1749,18 +1749,7 @@ recursive fn type_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
         return;
     }
     if k == AstKind.ForStmt { type_for_stmt(db, ctx, node_id); return; }
-    if k == AstKind.IfStmt {
-        let cond_n = db.nodes[node_id].first;
-        let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
-        let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
-        infer_expr(db, ctx, cond_n, prim_ty(TyKind.Bool));
-        type_block(db, ctx, then_n);
-        if else_n >= 0 {
-            if db.nodes[else_n].kind == AstKind.IfStmt { type_stmt(db, ctx, else_n); }
-            else { type_block(db, ctx, else_n); }
-        }
-        return;
-    }
+    if k == AstKind.IfStmt { type_if_stmt(db, ctx, node_id, false); return; }
     if k == AstKind.GuardStmt {
         let cond_n = db.nodes[node_id].first;
         let else_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
@@ -1792,21 +1781,45 @@ recursive fn type_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     }
 }
 
-recursive fn type_block(db: CompilerDb&, ctx: TypeCtx&, block_id: i32) {
+// An `if` statement; one in tail position (`in_tail`) gives the function's
+// value, so each branch's last statement is typed as the result is.
+recursive fn type_if_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, in_tail: bool) {
+    let cond_n = db.nodes[node_id].first;
+    let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+    let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
+    infer_expr(db, ctx, cond_n, prim_ty(TyKind.Bool));
+    type_block(db, ctx, then_n, in_tail);
+    if else_n >= 0 {
+        if db.nodes[else_n].kind == AstKind.IfStmt { type_if_stmt(db, ctx, else_n, in_tail); }
+        else { type_block(db, ctx, else_n, in_tail); }
+    }
+}
+
+// The last statement of a function body, or of a branch of an `if` that is
+// one: an expression is the function's result; an `if` is typed through to
+// its branches' last statements (it has no type of its own to infer).
+recursive fn type_tail_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.IfStmt { type_if_stmt(db, ctx, node_id, true); return; }
+    if is_stmt_only_kind(k) { type_stmt(db, ctx, node_id); return; }
+    let exp = TypeDesc { kind: ctx.ret_kinds[0], sym_id: ctx.ret_syms[0], elem_kind: ctx.ret_elems[0], .. };
+    let rt = infer_expr(db, ctx, node_id, exp);
+    if (is_int_ty(exp.kind) && is_int_or_lit(rt.kind)) || (is_float_ty(exp.kind) && (is_int_or_lit(rt.kind) || is_float_ty(rt.kind))) {
+        mark_coercion(db, node_id, exp.kind);
+    }
+}
+
+recursive fn type_block(db: CompilerDb&, ctx: TypeCtx&, block_id: i32, in_tail: bool = false) {
     guard block_id >= 0 && block_id < db.nodes.len else { return; }
     let saved = ctx.cur_depth;
     ctx.cur_depth = inc_i32(ctx.cur_depth);
-    let is_fn_body = ctx.fn_node >= 0 && db.nodes[block_id].parent == ctx.fn_node;
+    let is_tail = in_tail || (ctx.fn_node >= 0 && db.nodes[block_id].parent == ctx.fn_node);
     var cur = db.nodes[block_id].first;
     for step in db.nodes.len {
         guard cur >= 0 && cur < db.nodes.len else { break; }
         let nxt = db.nodes[cur].next;
-        if nxt < 0 && is_fn_body && ctx.ret_kinds.len == 1 && !is_stmt_only_kind(db.nodes[cur].kind) {
-            let exp = TypeDesc { kind: ctx.ret_kinds[0], sym_id: ctx.ret_syms[0], elem_kind: ctx.ret_elems[0], .. };
-            let rt = infer_expr(db, ctx, cur, exp);
-            if (is_int_ty(exp.kind) && is_int_or_lit(rt.kind)) || (is_float_ty(exp.kind) && (is_int_or_lit(rt.kind) || is_float_ty(rt.kind))) {
-                mark_coercion(db, cur, exp.kind);
-            }
+        if nxt < 0 && is_tail && ctx.ret_kinds.len == 1 {
+            type_tail_stmt(db, ctx, cur);
         } else {
             type_stmt(db, ctx, cur);
         }

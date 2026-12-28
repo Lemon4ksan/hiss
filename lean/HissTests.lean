@@ -9,6 +9,8 @@ import HissTests.Gen.QualifiedMatch
 import HissTests.QualifiedMatchProps
 import HissTests.Gen.StepSubset
 import HissTests.StepSubsetProps
+import HissTests.Gen.Expressions
+import HissTests.ExpressionsProps
 import HissTests.Gen.Hex
 import HissTests.HexProps
 import HissTests.Gen.Structs
