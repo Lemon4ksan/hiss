@@ -13,6 +13,12 @@
 // CHECK: copy_ok
 // CHECK: copy_stmt_ok
 // CHECK: copy_named_id_ok
+// CHECK: for_array_literal_ok
+// CHECK: let_array_literal_ok
+// CHECK: array_const_strings_ok
+// CHECK: array_const_structs_ok
+// CHECK: array_const_u64_ok
+// CHECK: append_array_literal_ok
 
 import std;
 import hiss from "../..";
@@ -115,6 +121,45 @@ fn main() {
         "struct P { a: i64 } fn f(id: const P&) -> P { return copy(id); }",
         "def f (id : P) : P := Id.run do\n  return id",
         "copy_named_id_ok",
+        rel,
+    );
+    // An array literal no destination types is an array of its elements'
+    // type, i64 for untyped integer constants, written where Lean would
+    // make Nat of it.
+    check_emit(
+        "fn first_even() -> i64 { for a in [3, 5, 8, 9] { if a % 2 == 0 { return a; } } return -1; }",
+        "  for a in (#[3, 5, 8, 9] : Array Int64) do\n    if (← Hiss.emod a 2) == 0 then",
+        "for_array_literal_ok",
+        rel,
+    );
+    check_emit(
+        "fn sum3() -> i64 { let xs = [1, -2, 3]; var s: i64 = 0; for x in xs { s += x; } return s; }",
+        "  let xs := (#[1, -2, 3] : Array Int64)",
+        "let_array_literal_ok",
+        rel,
+    );
+    check_emit(
+        "let NAMES = [\"from\", \"to\"]; fn count_known(s: const u8[:]) -> i64 { var n: i64 = 0; for name in NAMES { if name == s { n++; } } return n; }",
+        "def NAMES : Array (Array UInt8) := #[(#[102, 114, 111, 109] : Array UInt8), (#[116, 111] : Array UInt8)]",
+        "array_const_strings_ok",
+        rel,
+    );
+    check_emit(
+        "struct P { a: i64 } let PTS = [P { a: 1 }, P { a: 2 }]; fn total() -> i64 { var t: i64 = 0; for p in PTS { t += p.a; } return t; }",
+        "  deriving DecidableEq, Repr, Inhabited\n\ndef PTS : Array P := #[({ a := 1 } : P), ({ a := 2 } : P)]",
+        "array_const_structs_ok",
+        rel,
+    );
+    check_emit(
+        "let WIDE = [18446744073709551615, 1]; fn total() -> u64 { var t: u64 = 0; for x in WIDE { t = t + x; } return t; }",
+        "def WIDE : Array UInt64 := (#[18446744073709551615, 1] : Array UInt64)",
+        "array_const_u64_ok",
+        rel,
+    );
+    check_emit(
+        "fn app(b: u8[>..]&) { b.append([7, 8]); }",
+        "  b := b ++ (#[7, 8])",
+        "append_array_literal_ok",
         rel,
     );
 }

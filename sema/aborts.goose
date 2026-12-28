@@ -1363,6 +1363,19 @@ recursive fn init_fills_exactly(db: const CompilerDb&, node_id: i32, depth: i32)
     return true;
 }
 
+// A constant's type: the written one, or for an array literal without one
+// the type the sema gave it from its elements. Any other global without a
+// written type is Void here: an untyped constant or a string.
+fn const_sym_desc(db: const CompilerDb&, sym: i32) -> TypeDesc {
+    let tsp = db.symbols[sym].type_span;
+    let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
+    guard td.kind == TyKind.Void else { return td; }
+    let decl = db.symbols[sym].decl_node;
+    let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
+    guard rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].kind == AstKind.ArrayLit else { return td; }
+    return recorded_const_ty(db, rhs);
+}
+
 fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
     guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return false; }
     let decl_n = db.symbols[sym].decl_node;
@@ -1372,8 +1385,7 @@ fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
     guard dk == AstKind.ConstDecl || dk == AstKind.LetDecl else { return false; }
     let rhs = db.nodes[decl_n].first;
     guard rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].kind == AstKind.ArrayLit else { return false; }
-    let tsp = db.symbols[sym].type_span;
-    let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
+    let td = const_sym_desc(db, sym);
     if td.elem_kind == TyKind.Struct && !struct_is_supported(db, td.sym_id, 0) {
         return false;
     }
@@ -1393,7 +1405,7 @@ fn record_ident_const(db: const CompilerDb&, st: AnalysisState&, file_id: i32, t
         if decl_n >= 0 && decl_n < db.nodes.len && db.nodes[decl_n].kind == AstKind.LetDecl && db.nodes[decl_n].op_tok == TOK_VAR {
             return;
         }
-        let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id);
+        let td = const_sym_desc(db, sym);
         if is_scalar_ty_kind(td.kind) || td.kind == TyKind.Void {
             push_unique_i32(st.used_consts, sym);
         } else if is_const_array_sym(db, sym) {
@@ -1675,7 +1687,7 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
             mark_skip(plan, "global mutable variable", sp);
             return false;
         }
-        let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id);
+        let td = const_sym_desc(db, sym);
         if !is_scalar_ty_kind(td.kind) && td.kind != TyKind.Void && !is_const_array_sym(db, sym) {
             mark_skip(plan, "non-scalar const", sp);
             return false;

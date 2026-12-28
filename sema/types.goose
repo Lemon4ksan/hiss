@@ -602,6 +602,36 @@ fn infer_default_call_ty(db: CompilerDb&, ctx: const TypeCtx&, node_id: i32) -> 
     return record_node_ty(db, node_id, unknown_ty());
 }
 
+// The type infer_expr recorded on a node, as far as the node keeps it, for
+// a value that is not written to (a global's initializer).
+fn recorded_const_ty(db: const CompilerDb&, node_id: i32) -> TypeDesc {
+    return TypeDesc {
+        kind:       db.nodes[node_id].ty_kind,
+        sym_id:     db.nodes[node_id].ty_sym,
+        elem_kind:  db.nodes[node_id].elem_ty,
+        is_const:   true,
+        array_kind: db.nodes[node_id].array_kind,
+        static_len: db.nodes[node_id].arr_len,
+        elem_const: db.nodes[node_id].elem_ty == TyKind.ByteSlice,
+        ..
+    };
+}
+
+// A global without a written type is what its initializer is: an untyped
+// integer constant (IntLit), which each use adapts (goose_spec.md §3.1),
+// unless the initializer is a string, a bool or an array literal (§4.2),
+// whose type type_check_all_functions recorded before any function's.
+fn untyped_global_ty(db: CompilerDb&, sym: i32) -> TypeDesc {
+    let decl = db.symbols[sym].decl_node;
+    let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
+    guard rhs >= 0 && rhs < db.nodes.len else { return prim_ty(TyKind.IntLit); }
+    let rk = db.nodes[rhs].kind;
+    if rk == AstKind.StringLit { return infer_string_lit_ty(db, rhs); }
+    if rk == AstKind.BoolLit { return prim_ty(TyKind.Bool); }
+    guard rk == AstKind.ArrayLit else { return prim_ty(TyKind.IntLit); }
+    return recorded_const_ty(db, rhs);
+}
+
 fn infer_ident_ty(db: CompilerDb&, ctx: const TypeCtx&, node_id: i32) -> TypeDesc {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let fid = db.nodes[node_id].span.file_id;
@@ -620,7 +650,7 @@ fn infer_ident_ty(db: CompilerDb&, ctx: const TypeCtx&, node_id: i32) -> TypeDes
         let sk = db.symbols[sym].kind;
         if sk == SymKind.ConstSym {
             let td = parse_type_desc(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id);
-            let res = if td.kind == TyKind.Void { prim_ty(TyKind.IntLit) } else { td };
+            let res = if td.kind == TyKind.Void { untyped_global_ty(db, sym) } else { td };
             return record_node_ty(db, node_id, res);
         }
         if sk == SymKind.EnumSym {
@@ -789,7 +819,9 @@ fn infer_buf_ufcs_call(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, name: const
         return record_node_ty(db, node_id, ret), true;
     }
     if name == "append" || name == "move_from" {
-        infer_expr(db, ctx, arg0, unknown_ty());
+        // A run of the receiver's elements, which an array literal adapts to.
+        let run_kind = if rt.kind == TyKind.Slice { TyKind.Slice } else { TyKind.ByteSlice };
+        infer_expr(db, ctx, arg0, TypeDesc { kind: run_kind, sym_id: rt.sym_id, elem_kind: rt.elem_kind, .. });
         return record_node_ty(db, node_id, prim_ty(TyKind.Void)), true;
     }
     if name == "pop" {
@@ -1130,7 +1162,77 @@ recursive fn infer_match_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expe
     return record_node_ty(db, node_id, res);
 }
 
+// Two element types of one array literal: numbers unify (§6.1), anything
+// else must be the same type.
+fn join_elem_ty(a: TypeDesc, b: TypeDesc) -> TypeDesc {
+    let an = is_int_or_lit(a.kind) || is_float_ty(a.kind);
+    let bn = is_int_or_lit(b.kind) || is_float_ty(b.kind);
+    if an && bn { return prim_ty(unify_num_ty(a.kind, b.kind)); }
+    if a.kind == b.kind && a.sym_id == b.sym_id && a.kind != TyKind.Slice { return a; }
+    return unknown_ty();
+}
+
+fn is_array_lit_elem_kind(k: TyKind) -> bool {
+    if is_int_ty(k) || is_float_ty(k) || k == TyKind.Bool || k == TyKind.ByteSlice { return true; }
+    return k == TyKind.Struct || k == TyKind.Enum;
+}
+
+fn array_lit_count(db: const CompilerDb&, node_id: i32, repeat: bool, elems: i32) -> i32 {
+    guard repeat else { return elems; }
+    let first = db.nodes[node_id].first;
+    let cnt = if first >= 0 { db.nodes[first].next } else { -1 };
+    guard cnt >= 0 && db.nodes[cnt].kind == AstKind.IntLit else { return -1; }
+    let v, ok = eval_int_literal_str(text_of(db, db.nodes[cnt].span));
+    return if ok && v <= 2147483647 { v as i32 } else { -1 };
+}
+
+// An array literal no destination types is a `T[k]` of its elements'
+// common type (goose_spec.md §4.2), an untyped integer constant being an
+// i64, or a u64 above i64.max (§3.1): `for a in [3, 5, 8, 9]` walks i64s,
+// `let NAMES = ["from", "to"];` is an array of strings.
+fn infer_array_lit_own(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
+    let repeat = (db.nodes[node_id].flags & ARRAY_LIT_FLAG_REPEAT) != 0;
+    var elem = unknown_ty();
+    var n: i32 = 0;
+    var any_u64 = false;
+    var cur = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        let et = infer_expr(db, ctx, cur, unknown_ty());
+        if et.kind == TyKind.IntLit && int_const_is_u64(db, cur) { any_u64 = true; }
+        elem = if n == 0 { et } else { join_elem_ty(elem, et) };
+        n = inc_i32(n);
+        cur = db.nodes[cur].next;
+        if repeat {
+            infer_expr(db, ctx, cur, unknown_ty());
+            break;
+        }
+    }
+    if elem.kind == TyKind.IntLit { elem = prim_ty(if any_u64 { TyKind.U64 } else { TyKind.I64 }); }
+    guard is_array_lit_elem_kind(elem.kind) else { return record_node_ty(db, node_id, unknown_ty()); }
+    var c = db.nodes[node_id].first;
+    for step in n {
+        guard c >= 0 && c < db.nodes.len else { break; }
+        mark_coercion(db, c, elem.kind);
+        c = db.nodes[c].next;
+    }
+    db.nodes[node_id].flags = db.nodes[node_id].flags | ARRAY_LIT_FLAG_SELF_TY;
+    return record_node_ty(db, node_id, TypeDesc {
+        kind:       if elem.kind == TyKind.U8 { TyKind.ByteSlice } else { TyKind.Slice },
+        sym_id:     elem.sym_id,
+        elem_kind:  elem.kind,
+        is_const:   true,
+        array_kind: ArrayKind.Fixed,
+        static_len: array_lit_count(db, node_id, repeat, n),
+        elem_const: elem.kind == TyKind.ByteSlice,
+        ..
+    });
+}
+
 fn infer_array_lit(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeDesc) -> TypeDesc {
+    if !is_slice_or_buf_ty(expected.kind) && db.nodes[node_id].first >= 0 {
+        return infer_array_lit_own(db, ctx, node_id);
+    }
     if db.nodes[node_id].first >= 0 {
         let elem_td = if expected.kind == TyKind.ByteSlice || expected.kind == TyKind.ByteBuf {
             prim_ty(TyKind.U8)

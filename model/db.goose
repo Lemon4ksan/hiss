@@ -329,6 +329,7 @@ const SLICE_FLAG_NEG_HI:      u8  = 16;
 const STRUCT_LIT_HAS_REST:    u8  = 1;
 const STRUCT_FLAG_ROOT:       u8  = 1;
 const ARRAY_LIT_FLAG_REPEAT:  u8  = 1;
+const ARRAY_LIT_FLAG_SELF_TY: u8  = 8; // Typed by its elements: no destination names its type.
 const MATCH_FLAG_EXPR:        u8  = 1;
 const SYM_FLAG_CONST_REF:     u8  = 1;
 const SYM_FLAG_MUT_REF:       u8  = 2;

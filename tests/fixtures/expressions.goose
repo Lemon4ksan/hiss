@@ -6,6 +6,7 @@
 // CHECK: tail 98 0 true 121 0
 // CHECK: index 65 9 3
 // CHECK: copy 34 15
+// CHECK: array 8 1 0 true 4
 
 // Expressions, literals and casts; translated to lean/HissTests/Gen/Expressions.lean.
 fn second(m: const u8[:]) -> u8 { return m[1]; }
@@ -64,10 +65,52 @@ fn moved(p: Pt) -> i64 {
     return p.x * 10 + q.x;
 }
 
+// An array literal no destination types is an array of its elements' type:
+// i64 for untyped integer constants (a u64 above i64.max), strings, structs.
+let NAMES = ["from", "to", "cc"];
+let WIDE = [18446744073709551615, 1];
+let PTS = [Pt { x: 1, y: 2 }, Pt { x: 3, y: 4 }];
+
+fn first_even() -> i64 {
+    for a in [3, 5, 8, 9] {
+        if a % 2 == 0 { return a; }
+    }
+    return -1;
+}
+
+fn count_known(s: const u8[:]) -> i64 {
+    var n: i64 = 0;
+    for name in NAMES {
+        if name == s { n++; }
+    }
+    return n;
+}
+
+fn wide_sum() -> u64 {
+    var t: u64 = 0;
+    for x in WIDE { t = t + x; }
+    return t;
+}
+
+// -1 * 2^62 * 4 wraps to 0: the elements are i64s, not unbounded integers.
+fn lit_wraps() -> bool {
+    let xs = [-1, 4611686018427387904, 4];
+    var p: i64 = 1;
+    for x in xs { p = p * x; }
+    return p == 0;
+}
+
+fn pt_sum() -> i64 {
+    var t: i64 = 0;
+    for p in PTS { t += p.x; }
+    return t;
+}
+
 fn main() {
     print("tail ", second_or_zero("ab"), " ", second_or_zero("a"), " ", tail_wraps(true), " ", tail_index("xyz", 1), " ", tail_index("xyz", 7));
     var b: u8[>..] = [1, 2, 3];
     put_at(b, 1, 9);
     print("index ", hex_digit(26), " ", b[1], " ", mid_len("abcdef", 1, 4));
     print("copy ", copies("abc"), " ", moved(Pt { x: 1, y: 2 }));
+    print("array ", first_even(), " ", count_known("to"), " ", wide_sum(), " ", lit_wraps(), " ", pt_sum());
 }
