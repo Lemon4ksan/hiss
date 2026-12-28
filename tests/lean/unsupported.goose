@@ -229,8 +229,8 @@ fn main() {
     );
     check_skip(
         "var g_seq: u32 = 0; fn f() -> u32 { g_seq += 1; return g_seq; }",
-        "-- hiss: skipped f: unsupported assignment to immutable or loop binding",
-        "assignment to immutable or loop binding",
+        "-- hiss: skipped f: unsupported assignment to global mutable variable g_seq",
+        "assignment to global mutable variable g_seq",
         "global_var_skip_ok",
     );
     check_skip(

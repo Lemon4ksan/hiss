@@ -1907,10 +1907,42 @@ fn type_multi_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, lhs: con
     }
 }
 
+// The name a place starts with: `gp` of `gp.x`, `buf` of `buf[i]`.
+fn place_root_name(t: const u8[:]) -> const u8[:] {
+    let s = trim_ascii_ws(t);
+    var n: i64 = 0;
+    for b in s {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == ':';
+        if !ok { break; }
+        n = inc_i64(n);
+    }
+    return s[..n];
+}
+
+// The first target of an assignment that writes a global variable, a place
+// whose root no local binds and names one (`counter += 1`, `gp.x = 3`,
+// `buf[0] = 1`); "" if none.
+fn assign_global_target(db: const CompilerDb&, ctx: const TypeCtx&, node_id: i32) -> const u8[:] {
+    let fid = db.nodes[node_id].span.file_id;
+    var rest = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    for step in inc_i64(rest.len) {
+        let part, tail, has_comma = split_at_str(rest, ",");
+        let root = place_root_name(part);
+        let sym = if root.len > 0 && find_local(db, ctx, root) < 0 { find_symbol_in_file(db, fid, root) } else { -1 };
+        if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym && db.symbols[sym].is_var { return root; }
+        if !has_comma { break; }
+        rest = tail;
+    }
+    return "";
+}
+
 fn type_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     let lhs = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let op = db.nodes[node_id].op_tok;
     let rhs = db.nodes[node_id].first;
+    if assign_global_target(db, ctx, node_id).len > 0 {
+        db.nodes[node_id].flags = db.nodes[node_id].flags | ASSIGN_FLAG_GLOBAL;
+    }
     if (db.nodes[node_id].flags & ASSIGN_FLAG_INDEX) != 0 {
         type_index_assign_stmt(db, ctx, node_id, op, rhs);
         return;
