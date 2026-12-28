@@ -589,20 +589,30 @@ struct RunResult {
     has_errors:     bool = false,
     fns:            i32  = 0,
     fns_translated: i32  = 0,
-    structs_left:   i32  = 0,
-    enums_left:     i32  = 0,
-    aliases_left:   i32  = 0,
-    consts_left:    i32  = 0,
-    globals_left:   i32  = 0,
+    // Of those translated, the extern fns declared opaque.
+    fns_opaque: i32 = 0,
+    // Extern fns whose calls are a Hiss builtin: not declared, not left out.
+    builtin_externs: i32 = 0,
+    structs_left:    i32 = 0,
+    enums_left:      i32 = 0,
+    aliases_left:    i32 = 0,
+    consts_left:     i32 = 0,
+    globals_left:    i32 = 0,
 }
 
 // Counts the functions selected and translated, and the declarations left
-// out by kind (collect_decl_skips), into `r`.
-fn tally_run(st: const AnalysisState&, decls: const DeclSkip[:], r: RunResult&) {
+// out by kind (collect_decl_skips), into `r`. An extern fn declared opaque
+// is a function translated, one skipped (with effects, without --io) a
+// function left out, and one whose calls are a Hiss builtin is counted on
+// its own.
+fn tally_run(db: const CompilerDb&, st: const AnalysisState&, decls: const DeclSkip[:], r: RunResult&) {
     for i in st.plans.len {
+        if st.plans[i].builtin_extern { r.builtin_externs = inc_i32(r.builtin_externs); }
         guard st.plans[i].selected else { continue; }
         r.fns = inc_i32(r.fns);
-        if !st.plans[i].skipped { r.fns_translated = inc_i32(r.fns_translated); }
+        guard !st.plans[i].skipped else { continue; }
+        r.fns_translated = inc_i32(r.fns_translated);
+        if is_extern_fn(db, st.plans[i].fn_node) { r.fns_opaque = inc_i32(r.fns_opaque); }
     }
     for d in decls {
         let k = d.kind[..];
@@ -625,13 +635,20 @@ fn append_left_count(out: u8[>..]&, n: i32, one: const u8[:], many: const u8[:],
 
 // The line the CLI writes last on stderr for `hiss lean` and `hiss check`:
 // "hiss: translated 3 of 8 functions; left out 5 functions, 1 struct, 1
-// type alias, 1 global", or "...; nothing left out".
+// type alias, 1 global", or "...; nothing left out". Extern fns declared
+// opaque are named among those translated, "(2 opaque externs)", and those
+// written as a builtin at the end, "; 1 builtin extern fn".
 fn write_run_summary(r: const RunResult&, out: u8[>..]&) {
     out.append("hiss: translated ");
     format_int(out, r.fns_translated);
     out.append(" of ");
     format_int(out, r.fns);
     out.append(if r.fns == 1 { " function" } else { " functions" });
+    if r.fns_opaque > 0 {
+        out.append(" (");
+        format_int(out, r.fns_opaque);
+        out.append(if r.fns_opaque == 1 { " opaque extern)" } else { " opaque externs)" });
+    }
     var parts: i32 = 0;
     append_left_count(out, sub_i32(r.fns, r.fns_translated), "function", "functions", parts);
     append_left_count(out, r.structs_left, "struct", "structs", parts);
@@ -640,6 +657,11 @@ fn write_run_summary(r: const RunResult&, out: u8[>..]&) {
     append_left_count(out, r.consts_left, "constant", "constants", parts);
     append_left_count(out, r.globals_left, "global", "globals", parts);
     if parts == 0 { out.append("; nothing left out"); }
+    if r.builtin_externs > 0 {
+        out.append("; ");
+        format_int(out, r.builtin_externs);
+        out.append(if r.builtin_externs == 1 { " builtin extern fn" } else { " builtin extern fns" });
+    }
     out.append("\n");
 }
 
@@ -676,7 +698,7 @@ fn run_pipeline_on_db(
     let has_fe_err = format_frontend_diags(cdb, diags);
     if !cfg_ok { diags.append("hiss: warning: config buffer overflow\n"); }
     var r = RunResult { io_ok: true, all_translated: clean && !has_fe_err && cfg_ok, has_errors: has_fe_err, .. };
-    tally_run(st, decls[..], r);
+    tally_run(cdb, st, decls[..], r);
     return r;
 }
 
@@ -940,6 +962,27 @@ fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&
     return r.io_ok, r.all_translated;
 }
 
+// An extern fn, which has no body to translate: `opaque (pure)` or
+// `opaque (io)`, declared opaque (emit/lean.goose write_extern_decl), or
+// `builtin`, whose calls are a Hiss builtin; with its C symbol.
+fn report_extern(cdb: const CompilerDb&, p: const FnPlan, name: const u8[:], report: u8[>..]&) {
+    if p.builtin_extern {
+        report.append("builtin ");
+    } else {
+        report.append(if p.uses_io { "opaque (io) " } else { "opaque (pure) " });
+    }
+    report.append(name);
+    report.append(" = \"");
+    report.append(extern_c_symbol(cdb, p.fn_node));
+    report.append("\"");
+    if p.builtin_extern {
+        report.append(" (");
+        report.append(lean_scalar_builtin_name(name));
+        report.append(")");
+    }
+    report.append("\n");
+}
+
 // Reports translatable and skipped functions, then the other declarations
 // left out: what check_file_opts returns, whether the source has errors,
 // and the counts.
@@ -993,8 +1036,12 @@ fn check_file_run(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&)
     var all_ok = cfg_ok && !has_err;
     for i in st.plans.len {
         let p = st.plans[i];
-        if !p.selected { continue; }
         let name = if p.mono_name.len > 0 { p.mono_name[..] } else { trim_ascii_ws(text_of(cdb, cdb.nodes[p.fn_node].span)) };
+        if p.builtin_extern || (p.selected && !p.skipped && is_extern_fn(cdb, p.fn_node)) {
+            report_extern(cdb, p, name, report);
+            continue;
+        }
+        if !p.selected { continue; }
         if p.skipped {
             all_ok = false;
             report.append("skip ");
@@ -1018,7 +1065,7 @@ fn check_file_run(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&)
     collect_decl_skips(cdb, st, decls);
     write_check_decl_lines(cdb, decls[..], report);
     var r = RunResult { io_ok: true, all_translated: all_ok && decls.len == 0, has_errors: has_err, .. };
-    tally_run(st, decls[..], r);
+    tally_run(cdb, st, decls[..], r);
     return r;
 }
 

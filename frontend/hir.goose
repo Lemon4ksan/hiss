@@ -157,8 +157,11 @@ recursive fn eval_simple_const_node(db: CompilerDb&, node_id: i32) -> u64, bool 
 }
 
 fn effective_decl_ns(db: const CompilerDb&, file_ns: const u8[:], node_id: i32) -> const u8[:] {
-    if (db.nodes[node_id].extra_flags & IDENT_FLAG_GLOBAL_QUAL) != 0
-        || (db.nodes[node_id].flags & IDENT_FLAG_GLOBAL_QUAL) != 0 {
+    // A function keeps a written `::name` in extra_flags: its flags are
+    // FN_FLAG_*, and FN_FLAG_EXTERN has IDENT_FLAG_GLOBAL_QUAL's bit.
+    let glob_in_flags = db.nodes[node_id].kind != AstKind.FnDecl
+        && (db.nodes[node_id].flags & IDENT_FLAG_GLOBAL_QUAL) != 0;
+    if (db.nodes[node_id].extra_flags & IDENT_FLAG_GLOBAL_QUAL) != 0 || glob_in_flags {
         return "";
     }
     let explicit_ns = trim_ascii_ws(text_of(db, db.nodes[node_id].decl_ns_span));

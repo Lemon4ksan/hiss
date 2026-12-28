@@ -2485,6 +2485,121 @@ fn write_param_rebinds(db: const CompilerDb&, ec: const EmitCtx&, plan: const Fn
     }
 }
 
+// Text for a doc comment: one line, and no `-/` or `/-`, which would end or
+// nest the comment.
+fn write_doc_text(out: u8[>..]&, s: const u8[:]) {
+    for b in s {
+        let prev: u8 = if out.len > 0 { out[dec_i64(out.len)] } else { ' ' };
+        if (b == '/' && prev == '-') || (b == '-' && prev == '/') { out.push(' '); }
+        out.push(if b == '\n' || b == '\r' { ' ' } else { b });
+    }
+}
+
+// Text inside a Lean string literal.
+fn write_lean_str_text(out: u8[>..]&, s: const u8[:]) {
+    for b in s {
+        if b == '"' || b == '\\' { out.push('\\'); }
+        out.push(if b == '\n' || b == '\r' { ' ' } else { b });
+    }
+}
+
+// The Goose name of an extern fn, with its namespace: `cpu_detail::clmul`.
+fn write_extern_goose_name(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&) {
+    let ns = effective_fn_ns(db, plan.fn_node, plan.file_id);
+    if ns.len > 0 {
+        out.append(ns);
+        out.append("::");
+    }
+    out.append(strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[plan.fn_node].span))));
+}
+
+fn write_extern_doc(db: const CompilerDb&, plan: const FnPlan, is_pure: bool, out: u8[>..]&) {
+    var name: u8[>..] = [];
+    write_extern_goose_name(db, plan, name);
+    out.append(if is_pure { "/-- Goose `extern pure fn " } else { "/-- Goose `extern fn " });
+    write_doc_text(out, name[..]);
+    out.append("`, C symbol `");
+    write_doc_text(out, extern_c_symbol(db, plan.fn_node));
+    out.append(if is_pure {
+        "`: opaque, a function of its arguments that has no Lean implementation. -/\n"
+    } else {
+        "`: opaque, an IO action (C may have effects, abort or crash) that has no Lean implementation. -/\n"
+    });
+}
+
+// What an extern fn with effects does when evaluated: throws an IO error
+// that names it (`@[implemented_by]` of its opaque declaration), whatever
+// its `argc` arguments.
+fn write_extern_unavailable(db: const CompilerDb&, plan: const FnPlan, ident: const u8[:], sig: const u8[:], argc: i32, out: u8[>..]&) {
+    out.append("private def ");
+    out.append(ident);
+    out.append(".unavailable : ");
+    out.append(sig);
+    out.append(" :=\n  ");
+    for i in argc {
+        out.append(if i == 0 { "fun _" } else { " _" });
+    }
+    if argc > 0 { out.append(" => "); }
+    out.append("throw (IO.userError \"hiss: extern fn ");
+    var name: u8[>..] = [];
+    write_extern_goose_name(db, plan, name);
+    write_lean_str_text(out, name[..]);
+    out.append(" (C symbol ");
+    write_lean_str_text(out, extern_c_symbol(db, plan.fn_node));
+    out.append(") has no Lean implementation\")\n");
+}
+
+// An extern fn (goose_spec.md §7.10), declared opaque: a constant of its
+// type with its value hidden, so a proof can use the type and nothing
+// else, and Lean takes no axiom for it. Mutable parameters are results, as
+// for any function: C may write through them. The type is written with
+// arrows, without binders, which a parameter named as a type it uses
+// (`tree: tree&`) would shadow. `extern pure fn` is a function of its
+// arguments, noncomputable: Lean has no code for it, so what evaluates it
+// is refused when compiled (emit_lean_module opens a `noncomputable
+// section`, which marks its callers) instead of running with a default.
+// Any other extern may have effects and is an IO action, which throws
+// when evaluated.
+fn write_extern_decl(db: const CompilerDb&, st: const AnalysisState&, plan: const FnPlan, out: u8[>..]&) -> bool {
+    var ident: u8[>..] = [];
+    let ns_col = fn_has_emitted_ns_collision(db, st, plan.fn_sym);
+    write_mangled_fn_ident(db, plan.fn_node, plan.fn_sym, plan.mangle_arity, plan.mangle_types, ns_col, ident);
+    var sig:  u8[>..] = [];
+    var argc: i32     = 0;
+    var child = db.nodes[plan.fn_node].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.ParamDecl {
+            let p_sp = db.nodes[child].aux_span;
+            write_lean_type_sym(db, st, p_sp.file_id, text_of(db, p_sp), sig);
+            sig.append(" → ");
+            argc = inc_i32(argc);
+        }
+        child = db.nodes[child].next;
+    }
+    var ret: u8[>..] = [];
+    let total = write_ret_tuple_type(db, st, plan, ret);
+    let is_pure = is_pure_extern_fn(db, plan.fn_node);
+    let paren = !is_pure && (total > 1 || slice_find(ret[..], " ") >= 0);
+    sig.append(if is_pure { "" } else if paren { "IO (" } else { "IO " });
+    sig.append(ret[..]);
+    if paren { sig.append(")"); }
+    if !is_pure { write_extern_unavailable(db, plan, ident[..], sig[..], argc, out); }
+    write_extern_doc(db, plan, is_pure, out);
+    if is_pure {
+        out.append("noncomputable opaque ");
+    } else {
+        out.append("@[implemented_by ");
+        out.append(ident[..]);
+        out.append(".unavailable] opaque ");
+    }
+    out.append(ident[..]);
+    out.append(" : ");
+    out.append(sig[..]);
+    out.append("\n");
+    return true;
+}
+
 fn write_fn_def(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -2492,6 +2607,7 @@ fn write_fn_def(
     out:     u8[>..]&,
     err_out: u8[>..]&,
 ) -> bool {
+    if is_extern_fn(db, plan.fn_node) { return write_extern_decl(db, st, plan, out); }
     var written:  u8[..64][>..] = [];
     var wb_nodes: i32[>..]      = [];
     var wb_loops: i32[>..]      = [];
@@ -3264,6 +3380,40 @@ fn write_decl_skip_entry(db: const CompilerDb&, d: const DeclSkip, out: u8[>..]&
     diags.append(")\n");
 }
 
+// The module header lists, beside the skips, what has no translated body:
+// an extern fn declared opaque, and one whose calls are a Hiss builtin.
+fn write_extern_entry(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&) {
+    let fname = trim_ascii_ws(text_of(db, db.nodes[plan.fn_node].span));
+    out.append(if plan.builtin_extern { "-- hiss: builtin " } else { "-- hiss: opaque " });
+    write_comment_text(out, fname);
+    if plan.builtin_extern {
+        out.append(": calls are the builtin ");
+        out.append(lean_scalar_builtin_name(fname));
+    } else if is_pure_extern_fn(db, plan.fn_node) {
+        out.append(": extern pure fn");
+    } else {
+        out.append(": extern fn with effects, an IO action");
+    }
+    out.append(", C symbol ");
+    write_comment_text(out, extern_c_symbol(db, plan.fn_node));
+    out.append(" (");
+    write_comment_text(out, file_path_of(db, plan.file_id));
+    out.append(":");
+    format_int(out, db.nodes[plan.fn_node].span.line);
+    out.append(":");
+    format_int(out, db.nodes[plan.fn_node].span.col);
+    out.append(")\n");
+}
+
+// Whether the module declares an `extern pure fn`, whose callers Lean must
+// mark noncomputable (write_extern_decl).
+fn declares_pure_extern(db: const CompilerDb&, st: const AnalysisState&) -> bool {
+    for ti in st.topo.len {
+        if is_pure_extern_fn(db, st.plans[st.topo[ti]].fn_node) { return true; }
+    }
+    return false;
+}
+
 fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: const FnPlan) -> bool {
     guard st.allow_io && plan.ret_is_void && plan.mut_ref_count == 0 && !plan.mangle_arity && !plan.mangle_types else {
         return false;
@@ -3323,11 +3473,18 @@ fn emit_lean_module(
         if st.plans[i].selected && st.plans[i].skipped {
             any_skipped = true;
             write_skip_entry(db, st.plans[i], out, diags);
+        } else if st.plans[i].builtin_extern || (st.plans[i].selected && is_extern_fn(db, st.plans[i].fn_node)) {
+            write_extern_entry(db, st.plans[i], out);
         }
     }
     for d in decls { write_decl_skip_entry(db, d, out, diags); }
     out.append("import Hiss\n");
     out.append("open Hiss\n");
+    let nc_section = declares_pure_extern(db, st);
+    if nc_section {
+        out.append("-- What calls an extern pure fn has no Lean code: the section marks it noncomputable.\n");
+        out.append("noncomputable section\n");
+    }
     out.append("namespace ");
     var ns_buf: u8[>..] = [];
     write_lean_namespace(db, path, ns_override, ns_buf);
@@ -3398,5 +3555,6 @@ fn emit_lean_module(
         out.append(ns_buf[..]);
         out.append(".main\n");
     }
+    if nc_section { out.append("end\n"); }
     return !any_skipped;
 }

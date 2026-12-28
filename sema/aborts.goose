@@ -39,6 +39,9 @@ struct FnPlan {
     uses_long_return: bool      = false,
     // hiss lean --io: an I/O builtin in the body or a callee, so `IO`.
     uses_io: bool = false,
+    // An extern fn whose calls hiss writes as a Hiss builtin (Hiss.popcount):
+    // not declared, and reported as such (check_extern_header).
+    builtin_extern: bool = false,
 }
 
 const NODE_ABORT_UNKNOWN: u8 = 0;
@@ -928,16 +931,54 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bo
     return true;
 }
 
-fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
+// An `extern fn` (goose_spec.md §7.10): a C function, which hiss declares
+// opaque, its type without a body (emit/lean.goose write_extern_decl).
+fn is_extern_fn(db: const CompilerDb&, fn_node: i32) -> bool {
+    return (db.nodes[fn_node].flags & FN_FLAG_EXTERN) != 0 || (db.nodes[fn_node].mod_flags & FN_MOD_EXTERN) != 0;
+}
+
+// `extern pure fn`: no effects, so equal arguments give equal results.
+fn is_pure_extern_fn(db: const CompilerDb&, fn_node: i32) -> bool {
+    return is_extern_fn(db, fn_node) && (db.nodes[fn_node].mod_flags & FN_MOD_PURE) != 0;
+}
+
+// The C symbol of an extern fn: the string after `=` (or, deprecated,
+// after `extern`), else its Goose leaf name (goose_spec.md §7.10).
+fn extern_c_symbol(db: const CompilerDb&, fn_node: i32) -> const u8[:] {
+    let sym_n = db.nodes[fn_node].ext_sym_node;
+    if sym_n >= 0 && sym_n < db.nodes.len { return text_of(db, db.nodes[sym_n].span); }
+    return strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[fn_node].span)));
+}
+
+let EXTERN_EFFECTS_REASON = "extern fn with effects (use --io)";
+
+// An extern fn has no body to check. One whose calls hiss writes as a
+// Hiss builtin (min, popcount, ...) is not declared. `extern pure fn`
+// promises no effects. Any other extern may have some, an abort or a crash
+// in C among them: with --io it is an IO action that may abort, and its
+// callers are IO too (propagate_one_round); without --io it is skipped.
+fn check_extern_header(db: const CompilerDb&, plan: FnPlan&, allow_io: bool) -> bool {
+    let sp = db.nodes[plan.fn_node].span;
+    if is_scalar_builtin_name(trim_ascii_ws(text_of(db, sp))) {
+        plan.selected = false;
+        plan.builtin_extern = true;
+        return false;
+    }
+    if is_pure_extern_fn(db, plan.fn_node) { return true; }
+    guard allow_io else {
+        mark_skip(plan, EXTERN_EFFECTS_REASON, sp);
+        return false;
+    }
+    plan.may_abort = true;
+    plan.uses_io = true;
+    return true;
+}
+
+fn check_fn_header(db: const CompilerDb&, plan: FnPlan&, allow_io: bool) -> bool {
     let flags = db.nodes[plan.fn_node].flags;
     let mflags = db.nodes[plan.fn_node].mod_flags;
     let sp = db.nodes[plan.fn_node].span;
-    if (flags & FN_FLAG_EXTERN) != 0 || (mflags & FN_MOD_EXTERN) != 0 {
-        if is_scalar_builtin_name(trim_ascii_ws(text_of(db, sp))) {
-            plan.selected = false;
-            return false;
-        }
-        mark_skip(plan, "extern fn", sp);
+    if is_extern_fn(db, plan.fn_node) && !check_extern_header(db, plan, allow_io) {
         return false;
     }
     if (flags & FN_FLAG_GENERIC) != 0 || (mflags & FN_MOD_GENERIC) != 0 {
@@ -1549,10 +1590,7 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         mark_skip_callee(st.plans[plan_idx], "overload the argument types do not pick: ", name, sp);
         return;
     }
-    let is_ext_builtin = callee_idx >= 0 && callee_idx < st.plans.len
-        && (db.nodes[st.plans[callee_idx].fn_node].flags & FN_FLAG_EXTERN) != 0
-        && check_scalar_builtin_call(db, node_id);
-    if is_ext_builtin {
+    if is_builtin_extern_callee(db, st, node_id, callee_idx) && check_scalar_builtin_call(db, node_id) {
         return;
     }
     if callee_idx < 0 {
@@ -1592,11 +1630,71 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         if !check_call_mut_ref_aliasing(db, st, st.plans[plan_idx], node_id, callee_idx) {
             return;
         }
+        if !check_extern_ref_args(db, st, plan_idx, node_id, callee_idx) {
+            return;
+        }
     }
     if call_needs_fit(db, st, node_id) { st.plans[plan_idx].may_abort = true; }
     if st.record_callees {
         st.callees.push(callee_idx);
     }
+}
+
+// A call of an extern fn whose calls hiss writes as a Hiss builtin
+// (check_extern_header does not declare it). Any other extern is called as
+// the opaque declaration it is.
+fn is_builtin_extern_callee(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, pidx: i32) -> bool {
+    guard pidx >= 0 && pidx < st.plans.len && is_extern_fn(db, st.plans[pidx].fn_node) else { return false; }
+    return db.nodes[node_id].kind == AstKind.CallExpr && is_scalar_builtin_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+}
+
+// An identifier that may name an element or a field of something larger:
+// a reference parameter of the caller, or a `for &x` binder (an element of
+// what the loop iterates).
+fn arg_may_be_inner_ref(db: const CompilerDb&, arg: i32) -> bool {
+    guard db.nodes[arg].kind == AstKind.Ident else { return false; }
+    let sym = db.nodes[arg].ref_sym;
+    if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ParamSym {
+        let pd = db.symbols[sym].decl_node;
+        guard pd >= 0 && pd < db.nodes.len else { return true; }
+        return parse_type_desc(db, text_of(db, db.nodes[pd].aux_span), db.nodes[pd].aux_span.file_id).is_ref;
+    }
+    let name = trim_ascii_ws(text_of(db, db.nodes[arg].span));
+    var cur = db.nodes[arg].parent;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { return false; }
+        if db.nodes[cur].kind == AstKind.ForStmt && for_ref_binder(db, cur) == name { return true; }
+        cur = db.nodes[cur].parent;
+    }
+    return false;
+}
+
+// The C of an extern fn without `pure` may write past a reference into the
+// array or struct around its referent (it has the pointer: goose-crypto's
+// shim writes a block through a `u64&` to its first word), and hiss writes
+// back the referent only. An element or a field is refused as a mutable
+// argument already (check_call_mut_ref_aliasing), and a reference
+// parameter or a `for &x` binder may be one, so neither is passed to such
+// an extern's reference parameter. `extern pure fn` writes nothing through
+// its parameters (goose_spec.md §7.10).
+fn check_extern_ref_args(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32, callee_idx: i32) -> bool {
+    let fn_n = st.plans[callee_idx].fn_node;
+    guard is_extern_fn(db, fn_n) && !is_pure_extern_fn(db, fn_n) else { return true; }
+    var p = db.nodes[fn_n].first;
+    var a = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        let ptd = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
+        let is_ref_param = ptd.is_ref && !ptd.is_const && !ptd.is_buf && ptd.kind != TyKind.ByteBuf;
+        if is_ref_param && arg_may_be_inner_ref(db, a) {
+            let what = "reference parameter or for &x binder passed to extern fn ";
+            mark_skip_callee(st.plans[plan_idx], what, trim_ascii_ws(text_of(db, db.nodes[node_id].span)), db.nodes[a].span);
+            return false;
+        }
+        p = db.nodes[p].next;
+        a = db.nodes[a].next;
+    }
+    return true;
 }
 
 recursive fn block_has_defer_hazard(db: const CompilerDb&, node_id: i32) -> bool {
@@ -3575,7 +3673,7 @@ recursive fn walk_left_out_defaults(db: const CompilerDb&, st: AnalysisState&, p
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     guard name != "assert" && !(db.nodes[node_id].kind == AstKind.UfcsCallExpr && is_buf_ufcs_name(name)) else { return; }
     let pidx = find_plan_by_node(db, st, node_id);
-    guard pidx >= 0 && pidx < st.plans.len && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) == 0 else { return; }
+    guard pidx >= 0 && pidx < st.plans.len && !is_builtin_extern_callee(db, st, node_id, pidx) else { return; }
     let fn_node = st.plans[pidx].fn_node;
     let argc = count_call_args(db, node_id);
     let sp = db.nodes[node_id].span;
@@ -3683,7 +3781,7 @@ fn push_fn_plan(db: const CompilerDb&, st: AnalysisState&, mono_nodes: const i32
 }
 
 // A plan for every function, those of an `extern "lib" { ... }` block too,
-// which are skipped as extern fns, as one declared alone is.
+// which are declared opaque, or skipped, as one declared alone is.
 fn collect_target_fns(db: const CompilerDb&, st: AnalysisState&, mono_nodes: const i32[:]) {
     st.sym_to_plan.clear();
     for s in db.symbols.len { st.sym_to_plan.push(-1); }
@@ -3982,6 +4080,15 @@ recursive fn dfs_cycle(db: const CompilerDb&, st: AnalysisState&, idx: i32, stac
     st.plans[idx].visit_state = 2;
 }
 
+// A caller of an extern fn skipped for its effects: --io is what it needs.
+fn mark_skip_effects_caller(plan: FnPlan&, name: const u8[:], sp: Span) {
+    var buf: u8[..256] = [];
+    reason_push(buf, "calls extern fn ");
+    let _ = push_one_line(buf, name);
+    reason_push(buf, ", which has effects (use --io)");
+    mark_skip(plan, buf[..], sp);
+}
+
 fn propagate_one_round(db: const CompilerDb&, st: AnalysisState&) -> bool {
     var changed = false;
     for i in st.plans.len {
@@ -3993,7 +4100,12 @@ fn propagate_one_round(db: const CompilerDb&, st: AnalysisState&) -> bool {
             if t < 0 || t >= st.plans.len { continue; }
             if st.plans[t].skipped {
                 let tname = trim_ascii_ws(text_of(db, db.nodes[st.plans[t].fn_node].span));
-                mark_skip_callee(st.plans[i], "calls skipped fn ", tname, db.nodes[st.plans[i].fn_node].span);
+                let sp = db.nodes[st.plans[i].fn_node].span;
+                if st.plans[t].skip_reason[..] == EXTERN_EFFECTS_REASON {
+                    mark_skip_effects_caller(st.plans[i], tname, sp);
+                } else {
+                    mark_skip_callee(st.plans[i], "calls skipped fn ", tname, sp);
+                }
                 changed = true;
                 break;
             }
@@ -4145,7 +4257,7 @@ fn close_callee_closure(
                 let t = st.callees[add_i32(cs, k)];
                 if t >= 0 && t < st.plans.len && !st.plans[t].selected && !i32_in_slice(mono_templates, st.plans[t].fn_node) {
                     st.plans[t].selected = true;
-                    check_fn_header(db, st.plans[t]);
+                    check_fn_header(db, st.plans[t], st.allow_io);
                     added = true;
                 }
             }
@@ -4174,7 +4286,7 @@ fn analyze_functions_mono(
         st.plans[i].selected = is_targ && (!has_filter || fn_matches_filter(name, filter_csv));
     }
     for i in st.plans.len {
-        if st.plans[i].selected { check_fn_header(db, st.plans[i]); }
+        if st.plans[i].selected { check_fn_header(db, st.plans[i], st.allow_io); }
     }
     mark_type_overloads(db, st);
     close_callee_closure(db, st, has_filter, mono_templates, mono_nodes);

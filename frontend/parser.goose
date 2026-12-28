@@ -1925,9 +1925,10 @@ fn parse_top_fn(db: CompilerDb&, mod_id: i32, fn_kw_tok: i32, limit_tok: i32, fn
 // A function declaration's qualifiers before `fn`, read in goose v2026.6's
 // order (parser.h ParseFnDecl): deprecated and its message, checkfree,
 // trusted, export or extern and its string, trusted, checkfree, simd,
-// inline, recursive, coro, then `fn` or `thread_fn`. Each goose rejects
-// where it stands, or with what came before, is goose's error, the first
-// of a declaration only, as goose stops at it.
+// inline, recursive, coro, then `fn` or `thread_fn`; and goose master's
+// `pure` directly before an extern's `fn`. Each goose rejects where it
+// stands, or with what came before, is goose's error, the first of a
+// declaration only, as goose stops at it.
 struct FnQuals {
     p:        i32  = 0,
     limit:    i32  = 0,
@@ -2092,6 +2093,15 @@ fn scan_qual_coro(db: CompilerDb&, q: FnQuals&) {
     q.p = inc_i32(q.p);
 }
 
+// `pure` directly before an extern's `fn` (goose master's ParseFnDecl,
+// goose_spec.md §7.10), after the other qualifiers. Anywhere else it is a
+// name, and before a function's `fn` goose v2026.6's error (scan_qual_fn).
+fn scan_qual_pure(db: CompilerDb&, q: FnQuals&) {
+    guard is_extern_pure_kw(db, q.p, q.limit, q.flags) else { return; }
+    q.flags = q.flags | FN_MOD_PURE;
+    q.p = inc_i32(q.p);
+}
+
 fn qual_flag_of(k: u8) -> u16 {
     if k == TOK_RECURSIVE { return FN_MOD_RECURSIVE; }
     if k == TOK_EXTERN { return FN_MOD_EXTERN; }
@@ -2106,6 +2116,14 @@ fn qual_flag_of(k: u8) -> u16 {
     return 0;
 }
 
+// `pure` at `p` before an extern's `fn`: a keyword only there, a name
+// anywhere else (goose_spec.md §7.10).
+fn is_extern_pure_kw(db: const CompilerDb&, p: i32, limit_tok: i32, mflags: u16) -> bool {
+    guard (mflags & FN_MOD_EXTERN) != 0 && tok_kind(db, p) == TOK_IDENT else { return false; }
+    guard inc_i32(p) < limit_tok && tok_kind(db, inc_i32(p)) == TOK_FN else { return false; }
+    return text_of(db, tok_at(db, p).span) == "pure";
+}
+
 // The qualifiers in [start_tok, end_tok), in whatever order they stand.
 fn qual_flags_in(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> u16 {
     var flags: u16 = 0;
@@ -2115,10 +2133,10 @@ fn qual_flags_in(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> u16 {
     return flags;
 }
 
-// After a word goose rejects before `fn` (goose v2026.6's `extern pure fn`,
-// `checkfree export fn`): the declaration's `fn`, past the qualifiers and
-// names before it, so that hiss still reads the declaration, which ends
-// where it does; -1 if it has none.
+// After a word goose rejects before `fn` (`checkfree export fn` in goose
+// v2026.6): the declaration's `fn`, past the qualifiers and names before it,
+// so that hiss still reads the declaration, which ends where it does; -1 if
+// it has none.
 fn find_fn_keyword(db: const CompilerDb&, p: i32, limit_tok: i32) -> i32 {
     var q = p;
     for step in 16 {
@@ -2175,6 +2193,7 @@ fn scan_fn_quals(db: CompilerDb&, q: FnQuals&) -> i32 {
     scan_qual_inline(db, q);
     scan_qual_recursive(db, q);
     scan_qual_coro(db, q);
+    scan_qual_pure(db, q);
     return scan_qual_fn(db, q);
 }
 

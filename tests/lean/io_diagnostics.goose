@@ -281,11 +281,12 @@ fn main() {
         false,
     );
     // An error in the source: reported once, and the CLI exits 1 on it; skips are no error.
+    // (`pure` is a keyword only before an extern's `fn`.)
     let io1, err1, n1 = run_file(
         "io_diagnostics_err.goose",
-        "extern pure fn csqrt(x: f64) -> f64 = \"sqrt\";\nfn add(a: i64, b: i64) -> i64 { return a + b; }\n",
+        "pure fn csqrt(x: f64) -> f64 = \"sqrt\";\nfn add(a: i64, b: i64) -> i64 { return a + b; }\n",
         false,
-        "hiss: error: expected 'fn' in function declaration, found 'pure'",
+        "hiss: error: unrecognized top-level declaration",
     );
     if !io1 || !err1 || n1 != 1 {
         print("source_error_once_ok mismatch: ", io1, " ", err1, " ", n1);

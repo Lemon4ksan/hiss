@@ -40,7 +40,8 @@
 // CHECK: contextual_keyword_names_ok
 // CHECK: inline_extern_rejected_ok
 // CHECK: extern_inline_rejected_ok
-// CHECK: extern_pure_rejected_ok
+// CHECK: extern_pure_ok
+// CHECK: pure_not_extern_rejected_ok
 // CHECK: checkfree_extern_rejected_ok
 // CHECK: inline_recursive_rejected_ok
 // CHECK: nested_extern_rejected_ok
@@ -230,9 +231,13 @@ fn check_qualifiers() {
     check_rejected("inline extern fn puts(s: const u8[:]) -> i32;", "top-level declaration expected, found 'inline'", "inline_extern_rejected_ok");
     // goose: "extern fn cannot be inline: it has no body to copy"
     check_rejected("extern inline fn puts(s: const u8[:]) -> i32;", "extern fn cannot be inline: it has no body to copy", "extern_inline_rejected_ok");
-    // goose: "expected 'fn' in function declaration, found 'pure'"; goose
-    // master takes `pure` before an extern's `fn`.
-    check_rejected("extern pure fn abs(x: i32) -> i32;", "expected 'fn' in function declaration, found 'pure'", "extern_pure_rejected_ok");
+    // goose v2026.6: "expected 'fn' in function declaration, found 'pure'";
+    // goose master takes `pure` before an extern's `fn`, and so does hiss,
+    // which declares such a function opaque (tests/lean/externs.goose).
+    check_accepted("extern pure fn abs(x: i32) -> i32;", "noncomputable opaque abs : Int32 → Int32", "extern_pure_ok");
+    // goose: "expected 'fn' in function declaration, found 'pure'": `pure`
+    // is for an extern's declaration only.
+    check_rejected("recursive pure fn f() -> i64 { return 1; }", "expected 'fn' in function declaration, found 'pure'", "pure_not_extern_rejected_ok");
     // goose: "extern fn cannot be checkfree: it has no body to check"
     check_rejected("checkfree extern fn f() -> i64;", "extern fn cannot be checkfree: it has no body to check", "checkfree_extern_rejected_ok");
     // goose: "recursive fn cannot be inline"
