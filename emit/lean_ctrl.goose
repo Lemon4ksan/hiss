@@ -116,12 +116,13 @@ fn is_relational_op(op: u8) -> bool {
 }
 
 fn write_one_pat_bound(
-    db:      const CompilerDb&,
-    st:      const AnalysisState&,
-    file_id: i32,
-    raw:     const u8[:],
-    is_neg:  bool,
-    out:     u8[>..]&,
+    db:       const CompilerDb&,
+    st:       const AnalysisState&,
+    file_id:  i32,
+    raw:      const u8[:],
+    is_neg:   bool,
+    out:      u8[>..]&,
+    scrut_ty: TyKind = TyKind.Unknown,
 ) {
     let p = trim_ascii_ws(raw);
     guard p.len > 0 else { out.append("0"); return; }
@@ -131,7 +132,7 @@ fn write_one_pat_bound(
     } else if (p[0] >= '0' && p[0] <= '9') || p[0] == '-' {
         write_lean_int_lit(out, p);
     } else {
-        write_pat_const_name(db, st, file_id, p, out);
+        write_pat_const_name(db, st, file_id, p, out, scrut_ty);
     }
     if is_neg { out.append(")"); }
 }
@@ -164,18 +165,50 @@ fn sym_has_emitted_ns_collision(db: const CompilerDb&, st: const AnalysisState&,
     return false;
 }
 
+// The type a named constant is declared at: an integer constant global
+// without a written type (goose_spec.md §3.1), an Int64, or a UInt64 where a
+// literal above i64.max decides it, as write_const_decl declares it;
+// Unknown for any other symbol.
+fn named_const_decl_ty(db: const CompilerDb&, sym: i32) -> TyKind {
+    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return TyKind.Unknown; }
+    guard trim_ascii_ws(text_of(db, db.symbols[sym].type_span)).len == 0 else { return TyKind.Unknown; }
+    let decl = db.symbols[sym].decl_node;
+    let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
+    guard rhs >= 0 && rhs < db.nodes.len && is_int_or_lit(db.nodes[rhs].ty_kind) else { return TyKind.Unknown; }
+    return if int_const_is_u64(db, rhs) { TyKind.U64 } else { TyKind.I64 };
+}
+
+// A constant used at type `use_ty`. A named constant adapts to it as its
+// value would if written there (goose_spec.md §3.1): `b + SZ` with `b: u8`
+// is an 8-bit add. Goose takes such a use only where the value fits, so
+// the wrapping cast is exact, and it gives `~c` the value `~c` has at that
+// width; at a float the value converts as an integer constant does.
+fn write_const_at(db: const CompilerDb&, st: const AnalysisState&, sym: i32, use_ty: TyKind, out: u8[>..]&) {
+    let decl_ty = named_const_decl_ty(db, sym);
+    let adapt = decl_ty != TyKind.Unknown && use_ty != decl_ty && (is_int_ty(use_ty) || is_float_ty(use_ty));
+    if adapt { out.append(if is_float_ty(use_ty) { "(Hiss.intToFloat " } else { "(Hiss.cast " }); }
+    write_lean_sym_ident(db, sym, sym_has_emitted_ns_collision(db, st, sym), out);
+    if adapt {
+        out.append(" : ");
+        out.append(lean_ty_kind_name(use_ty));
+        out.append(")");
+    }
+}
+
 // A constant a pattern names (goose_spec.md §8.1: `GROUND`, `world::GATE`,
-// `::GATE`), under the name its declaration has, as an expression writes it.
+// `::GATE`), under the name its declaration has, as an expression writes it,
+// at the scrutinee's type.
 fn write_pat_const_name(
-    db:      const CompilerDb&,
-    st:      const AnalysisState&,
-    file_id: i32,
-    name:    const u8[:],
-    out:     u8[>..]&,
+    db:       const CompilerDb&,
+    st:       const AnalysisState&,
+    file_id:  i32,
+    name:     const u8[:],
+    out:      u8[>..]&,
+    scrut_ty: TyKind = TyKind.Unknown,
 ) {
     let sid = find_symbol_in_file(db, file_id, name);
     if sid >= 0 && sid < db.symbols.len && db.symbols[sid].kind == SymKind.ConstSym {
-        write_lean_sym_ident(db, sid, sym_has_emitted_ns_collision(db, st, sid), out);
+        write_const_at(db, st, sid, scrut_ty, out);
         return;
     }
     write_lean_ident(out, name);
@@ -188,6 +221,7 @@ fn write_one_match_pat(
     file_id:   i32,
     pat:       const u8[:],
     out:       u8[>..]&,
+    scrut_ty:  TyKind = TyKind.Unknown,
 ) {
     let p = trim_ascii_ws(pat);
     guard p.len > 0 else { out.append("0"); return; }
@@ -198,7 +232,7 @@ fn write_one_match_pat(
     let neg_name = if p[0] == '-' { trim_ascii_ws(p[1..]) } else { "" };
     if neg_name.len > 0 && (neg_name[0] < '0' || neg_name[0] > '9') {
         out.append("(-");
-        write_pat_const_name(db, st, file_id, neg_name, out);
+        write_pat_const_name(db, st, file_id, neg_name, out, scrut_ty);
         out.append(")");
         return;
     }
@@ -214,7 +248,7 @@ fn write_one_match_pat(
             return;
         }
     }
-    write_pat_const_name(db, st, file_id, p, out);
+    write_pat_const_name(db, st, file_id, p, out, scrut_ty);
 }
 
 fn write_one_pat_cond_str(
@@ -225,24 +259,25 @@ fn write_one_pat_cond_str(
     file_id:    i32,
     p:          const u8[:],
     out:        u8[>..]&,
+    scrut_ty:   TyKind = TyKind.Unknown,
 ) {
     let lo_s, hi_s, has_dots = split_at_str(p, "..");
     if has_dots && trim_ascii_ws(lo_s).len > 0 && trim_ascii_ws(hi_s).len > 0 {
         out.append("((");
         out.append(scrut_expr);
         out.append(" >= ");
-        write_one_match_pat(db, st, scrut_sym, file_id, lo_s, out);
+        write_one_match_pat(db, st, scrut_sym, file_id, lo_s, out, scrut_ty);
         out.append(") && (");
         out.append(scrut_expr);
         out.append(" < ");
-        write_one_match_pat(db, st, scrut_sym, file_id, hi_s, out);
+        write_one_match_pat(db, st, scrut_sym, file_id, hi_s, out, scrut_ty);
         out.append("))");
         return;
     }
     out.append("(");
     out.append(scrut_expr);
     out.append(" == ");
-    write_one_match_pat(db, st, scrut_sym, file_id, p, out);
+    write_one_match_pat(db, st, scrut_sym, file_id, p, out, scrut_ty);
     out.append(")");
 }
 
@@ -253,6 +288,7 @@ recursive fn write_pat_node_cond(
     scrut_expr: const u8[:],
     pat_id:     i32,
     out:        u8[>..]&,
+    scrut_ty:   TyKind = TyKind.Unknown,
 ) {
     guard pat_id >= 0 && pat_id < db.nodes.len else { out.append("true"); return; }
     let pn = db.nodes[pat_id];
@@ -263,7 +299,7 @@ recursive fn write_pat_node_cond(
         for step in db.nodes.len {
             guard child >= 0 && child < db.nodes.len else { break; }
             if !first { out.append(" || "); }
-            write_pat_node_cond(db, st, scrut_sym, scrut_expr, child, out);
+            write_pat_node_cond(db, st, scrut_sym, scrut_expr, child, out, scrut_ty);
             first = false;
             child = db.nodes[child].next;
         }
@@ -278,15 +314,15 @@ recursive fn write_pat_node_cond(
         out.append("((");
         out.append(scrut_expr);
         out.append(" >= ");
-        write_one_pat_bound(db, st, pn.span.file_id, if lo_n >= 0 { text_of(db, db.nodes[lo_n].span) } else { "0" }, neg_lo, out);
+        write_one_pat_bound(db, st, pn.span.file_id, if lo_n >= 0 { text_of(db, db.nodes[lo_n].span) } else { "0" }, neg_lo, out, scrut_ty);
         out.append(") && (");
         out.append(scrut_expr);
         out.append(" < ");
-        write_one_pat_bound(db, st, pn.span.file_id, if hi_n >= 0 { text_of(db, db.nodes[hi_n].span) } else { "0" }, neg_hi, out);
+        write_one_pat_bound(db, st, pn.span.file_id, if hi_n >= 0 { text_of(db, db.nodes[hi_n].span) } else { "0" }, neg_hi, out, scrut_ty);
         out.append("))");
         return;
     }
-    write_one_pat_cond_str(db, st, scrut_sym, scrut_expr, pn.span.file_id, text_of(db, pn.span), out);
+    write_one_pat_cond_str(db, st, scrut_sym, scrut_expr, pn.span.file_id, text_of(db, pn.span), out, scrut_ty);
 }
 
 fn write_match_pat_cond(
@@ -297,6 +333,7 @@ fn write_match_pat_cond(
     file_id:    i32,
     pat_raw:    const u8[:],
     out:        u8[>..]&,
+    scrut_ty:   TyKind = TyKind.Unknown,
 ) {
     var rest = trim_ascii_ws(pat_raw);
     var first = true;
@@ -305,7 +342,7 @@ fn write_match_pat_cond(
         let p = trim_ascii_ws(part);
         if p.len > 0 {
             if !first { out.append(" || "); }
-            write_one_pat_cond_str(db, st, scrut_sym, scrut_expr, file_id, p, out);
+            write_one_pat_cond_str(db, st, scrut_sym, scrut_expr, file_id, p, out, scrut_ty);
             first = false;
         }
         if !has_comma { break; }
@@ -314,6 +351,8 @@ fn write_match_pat_cond(
     if first { out.append("true"); }
 }
 
+// An arm's pattern as a condition on the scrutinee `scrut_expr`, whose type
+// `scrut_ty` a named constant in it adapts to.
 fn write_arm_pat_cond(
     db:         const CompilerDb&,
     st:         const AnalysisState&,
@@ -321,19 +360,20 @@ fn write_arm_pat_cond(
     scrut_expr: const u8[:],
     arm_id:     i32,
     out:        u8[>..]&,
+    scrut_ty:   TyKind = TyKind.Unknown,
 ) {
     if arm_id >= 0 && arm_id < db.nodes.len && db.nodes[arm_id].extra_count > 0 {
         let pat_id = db.nodes[arm_id].extra_start;
         if pat_id >= 0 && pat_id < db.nodes.len {
             let pk = db.nodes[pat_id].kind;
             if pk == AstKind.PatOr || pk == AstKind.PatRange || pk == AstKind.PatWild {
-                write_pat_node_cond(db, st, scrut_sym, scrut_expr, pat_id, out);
+                write_pat_node_cond(db, st, scrut_sym, scrut_expr, pat_id, out, scrut_ty);
                 return;
             }
         }
     }
     let arm_sp = db.nodes[arm_id].span;
-    write_match_pat_cond(db, st, scrut_sym, scrut_expr, arm_sp.file_id, text_of(db, arm_sp), out);
+    write_match_pat_cond(db, st, scrut_sym, scrut_expr, arm_sp.file_id, text_of(db, arm_sp), out, scrut_ty);
 }
 
 fn arm_has_variant_binder(db: const CompilerDb&, arm_id: i32) -> bool {
@@ -1249,7 +1289,7 @@ fn write_do_match_expr(
         {
             var sbuf: u8[>..] = [];
             write_match_scrut_buf(db, scrut, sbuf);
-            write_arm_pat_cond(db, st, scrut_sym, sbuf[..], arm, out);
+            write_arm_pat_cond(db, st, scrut_sym, sbuf[..], arm, out, db.nodes[scrut].ty_kind);
         }
         out.append(" then return ");
         write_inline_expr(db, st, body, out, false);
@@ -1288,7 +1328,7 @@ fn write_chain_match_expr(
         {
             var sbuf: u8[>..] = [];
             write_match_scrut_buf(db, scrut, sbuf);
-            write_arm_pat_cond(db, st, scrut_sym, sbuf[..], arm, out);
+            write_arm_pat_cond(db, st, scrut_sym, sbuf[..], arm, out, db.nodes[scrut].ty_kind);
         }
         out.append(" then ");
         write_inline_expr(db, st, body, out, false);
@@ -1499,13 +1539,13 @@ recursive fn write_inline_raw(
         if write_default_call_sym(db, st, node_id, out) { return; }
         let rsym = db.nodes[node_id].ref_sym;
         if rsym >= 0 && rsym < db.symbols.len && db.symbols[rsym].kind == SymKind.ConstSym && !db.symbols[rsym].is_var {
-            write_lean_sym_ident(db, rsym, sym_has_emitted_ns_collision(db, st, rsym), out);
+            write_const_at(db, st, rsym, db.nodes[node_id].ty_kind, out);
             return;
         }
         let sp = db.nodes[node_id].span;
         let sid = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
         if sid >= 0 && sid < db.symbols.len && db.symbols[sid].kind == SymKind.ConstSym && !db.symbols[sid].is_var {
-            write_lean_sym_ident(db, sid, sym_has_emitted_ns_collision(db, st, sid), out);
+            write_const_at(db, st, sid, db.nodes[node_id].ty_kind, out);
             return;
         }
     }
@@ -2077,7 +2117,7 @@ recursive fn lower_match_expr(
         out.append("if ");
         {
             var tmp_c: u8[>..] = [];
-            write_arm_pat_cond(db, st, scrut_sym, stmp[..], arm, tmp_c);
+            write_arm_pat_cond(db, st, scrut_sym, stmp[..], arm, tmp_c, db.nodes[scrut].ty_kind);
             out.append(tmp_c[..]);
         }
         out.append(" then do\n");

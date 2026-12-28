@@ -10,6 +10,7 @@
 // CHECK: lowered 122 0 99 7 124
 // CHECK: literals 122 0 122 0 false 9 1
 // CHECK: float 1.0 -2 44 -8446744073709551616 0 1.5 1.2 0.5 16777216.0 -1.0 0.0625
+// CHECK: named 9 7 1 2 0 1 2 3 7.5
 
 // Expressions, literals and casts; translated to lean/HissTests/Gen/Expressions.lean.
 fn second(m: const u8[:]) -> u8 { return m[1]; }
@@ -177,6 +178,25 @@ fn halve(n: i64) -> f64 {
     return t;
 }
 
+// A named constant adapts to the type of its use: an 8-bit add that wraps,
+// a negative constant at i32, `~c` at the width of the value it is matched
+// against, an integer constant at f64.
+let SZ = 15;
+let NEG = -3;
+let ALL = ~0;
+let F_ROAD = 4;
+let NOT_ROAD = ~F_ROAD;
+
+fn add_sz(b: u8) -> u8 { return b + SZ; }
+
+fn add_neg(b: i32) -> i32 { return b + NEG; }
+
+fn road8(x: u8) -> i64 { match x { ALL => 1, NOT_ROAD => 2, _ => 0 } }
+
+fn roadi8(x: i8) -> i64 { match x { ALL => 1, NOT_ROAD => 2, -NOT_ROAD => 3, _ => 0 } }
+
+fn scaled(x: f64) -> f64 { return x * SZ; }
+
 fn main() {
     print("tail ", second_or_zero("ab"), " ", second_or_zero("a"), " ", tail_wraps(true), " ", tail_index("xyz", 1), " ", tail_index("xyz", 7));
     var b: u8[>..] = [1, 2, 3];
@@ -187,4 +207,5 @@ fn main() {
     print("lowered ", pick("z", true).b, " ", pick("", false).b, " ", pick_two("abc", true).b, " ", pick_two("", false).n, " ", wrapped("z", true));
     print("literals ", pick_pos("z", true).b, " ", pick_pos("", false).b, " ", pick_rest("z", true).a, " ", pick_rest("z", true).b, " ", pick_rest("z", true).c, " ", pick_rest("", false).a, " ", is_circle(circle("", false)));
     print("float ", ratio(76), " ", whole(-2.9), " ", wrap_u8(300.7), " ", whole(1e19), " ", edges(0.0), " ", half32(3), " ", mix32(2.0, 1), " ", quarter32(2.0), " ", near32(16777217), " ", fmod_neg(-7.0, 3.0), " ", halve(5));
+    print("named ", add_sz(250), " ", add_neg(10), " ", road8(255), " ", road8(251), " ", road8(3), " ", roadi8(-1), " ", roadi8(-5), " ", roadi8(5), " ", scaled(0.5));
 }
