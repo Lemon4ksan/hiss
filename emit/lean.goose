@@ -491,6 +491,19 @@ fn write_let_stmt(
     if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out, is_mut) {
         return;
     }
+    // A local without a value (`var b: Big;`) is assigned before any read
+    // (goose_spec.md §4.4): any value of its type will do. It was written
+    // `0`, whatever the type.
+    let ann0 = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
+    if rhs < 0 && ann0.len > 0 {
+        write_indent(out, depth);
+        out.append(if is_mut { "let mut " } else { "let " });
+        write_let_lhs(out, lhs_raw);
+        out.append(" : ");
+        write_lean_type_sym(db, st, db.nodes[node_id].aux_span.file_id, ann0, out);
+        out.append(" := default\n");
+        return;
+    }
     if rhs >= 0 && db.nodes[rhs].kind == AstKind.IfExpr && if_expr_has_return(db, rhs) {
         write_indent(out, depth);
         out.append("let mut ");

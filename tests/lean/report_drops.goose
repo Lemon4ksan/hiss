@@ -52,6 +52,10 @@
 // CHECK: enum_type_reason_ok
 // CHECK: cross_kind_collision_ok
 // CHECK: empty_enum_reported_ok
+// CHECK: addr_read_copy_ok
+// CHECK: untyped_cmp_ok
+// CHECK: const_untyped_cmp_ok
+// CHECK: uninit_local_ok
 
 import std;
 import os;
@@ -466,5 +470,16 @@ fn main() {
         "-- hiss: skipped enum Empty: unsupported enum without variants (",
         "hiss: unsupported enum without variants (in enum Empty)",
         "empty_enum_reported_ok",
+    );
+    // `&x` reads x; it was written `~~~x`, which Lean takes for the complement.
+    check_emit("fn f(x: i64) -> i64 { let r = &x; return r + 1; }", "  let r := x\n  return r + 1", "addr_read_copy_ok");
+    // Untyped integer constants compare as i64, not as Lean's Nat.
+    check_emit("fn f() -> bool { return (1 << 63) < 0; }", "  return ((Hiss.shl 1 63) : Int64) < 0", "untyped_cmp_ok");
+    check_emit("const NEG = 9223372036854775807 + 1 < 0;", "def NEG : Bool := ((9223372036854775807 + 1) : Int64) < 0\n", "const_untyped_cmp_ok");
+    // A local without a value is assigned before any read: `default`, not `0`, whatever its type.
+    check_emit(
+        "struct Big { n: i64 } fn g() -> i64 { var b: Big; b = Big { n: 7 }; return b.n; }",
+        "  let mut b : Big := default\n  b := ({ n := 7 } : Big)",
+        "uninit_local_ok",
     );
 }
