@@ -738,6 +738,19 @@ fn collect_sourced_pkgs_in_file(db: const CompilerDb&, env: ImportEnv&, file_id:
     }
 }
 
+// "imported module not found: crypto (from SorinS/goose-crypto@v1.0.0)".
+fn record_import_not_found(db: CompilerDb&, child: i32, imp: const u8[:], from: const u8[:]) {
+    var msg: u8[>..] = [];
+    msg.append("imported module not found: ");
+    msg.append(imp);
+    if from.len > 0 {
+        msg.append(" (from ");
+        msg.append(from);
+        msg.append(")");
+    }
+    record_diag(db, db.nodes[child].span, msg[..]);
+}
+
 fn resolve_and_load_dep_env(
     db:      CompilerDb&,
     cfg:     const Config&,
@@ -760,7 +773,7 @@ fn resolve_and_load_dep_env(
     if from_buf.len > 0 {
         if !resolve_sourced_import(ienv, cur_dir_buf[..], imp_buf[..], from_buf[..], pkg_dir, cand) {
             if !is_umb {
-                record_diag(db, db.nodes[child].span, "imported module not found");
+                record_import_not_found(db, child, imp_buf[..], from_buf[..]);
             }
             return -1;
         }
@@ -775,7 +788,7 @@ fn resolve_and_load_dep_env(
     }
     if !resolve_unsourced_import(ienv, cur_dir_buf[..], file_pkg_buf[..], imp_buf[..], pkg_dir, cand) {
         if !is_umb {
-            record_diag(db, db.nodes[child].span, "imported module not found");
+            record_import_not_found(db, child, imp_buf[..], "");
         }
         return -1;
     }

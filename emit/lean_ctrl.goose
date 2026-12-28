@@ -1972,7 +1972,7 @@ recursive fn lower_bin_expr(
     {
         var tmp_op: u8[>..] = [];
         if !write_lean_bin_op_checked(tmp_op, op) {
-            ec_set_err(ec, "unsupported binary operator");
+            ec_set_err(ec, "binary operator");
         }
         bapp(ec, opb, tmp_op[..]);
     }

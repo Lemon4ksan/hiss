@@ -16,6 +16,15 @@
 // CHECK: io_format_bounded_skip_ok
 // CHECK: emit_skip_reaches_caller_ok
 // CHECK: emit_skip_in_check_ok
+// CHECK: no_doubled_unsupported_ok
+// CHECK: emit_reason_not_doubled_ok
+// CHECK: qualified_symbol_named_ok
+// CHECK: struct_drop_named_ok
+// CHECK: struct_drop_nested_ok
+// CHECK: unparsed_construct_named_ok
+// CHECK: source_error_once_ok
+// CHECK: skips_are_no_error_ok
+// CHECK: missing_import_named_ok
 
 import std;
 import os;
@@ -70,6 +79,39 @@ fn check_report(src: const u8[:], needles: const u8[:][:], label: const u8[:]) {
         }
     }
     print(label);
+}
+
+fn count_sub(s: const u8[:], sub: const u8[:]) -> i64 {
+    var n: i64 = 0;
+    for i in s.len {
+        let tail = s[i..];
+        if sub.len <= tail.len && tail[..sub.len] == sub { n += 1; }
+    }
+    return n;
+}
+
+fn check_lacks(src: const u8[:], needle: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    let _ = translate(src, false, out, diags);
+    if has_sub(out[..], needle) || has_sub(diags[..], needle) {
+        print(label, " has: ", needle, "\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
+}
+
+// hiss on a file: whether the source had errors, as the CLI's exit status
+// tells, and how often `needle` is in the diagnostics.
+fn run_file(name: const u8[:], src: const u8[:], follow: bool, needle: const u8[:]) -> bool, bool, i64 {
+    var path:  u8[>..] = [];
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    scratch_file(name, src, path);
+    var opts = hiss::default_emit_options();
+    opts.follow_imports = follow;
+    let r = hiss::lean_of_file_run(path[..], opts, out, diags);
+    return r.io_ok, r.has_errors, count_sub(diags[..], needle);
 }
 
 fn translate(src: const u8[:], allow_io: bool, out: u8[>..]&, diags: u8[>..]&) -> bool {
@@ -195,4 +237,76 @@ fn main() {
         "skip build: unsupported calls skipped fn leave (",
     ];
     check_report(leave_src, needles[..], "emit_skip_in_check_ok");
+    // Reasons are written after "unsupported ", once.
+    check_lacks(
+        "fn f(s: const u8[:]) -> u8[:] { return s; } fn put(b: u8[:], s: const u8[:]) { b[..1].move_from(s[..1]); }",
+        "unsupported unsupported",
+        "no_doubled_unsupported_ok",
+    );
+    check_skip_opts(
+        "fn put(b: u8[:], s: const u8[:]) { b[..1].move_from(s[..1]); }",
+        "-- hiss: skipped put: unsupported assignment target (",
+        "hiss: unsupported assignment target (in put)",
+        "emit_reason_not_doubled_ok",
+        false,
+    );
+    // Messages name what they are about.
+    check_skip_opts(
+        "fn f() -> i64 { return other::LIMIT + 1; }",
+        "-- hiss: skipped f: unsupported unresolved qualified symbol other::LIMIT (",
+        "unresolved qualified symbol other::LIMIT (in f)",
+        "qualified_symbol_named_ok",
+        false,
+    );
+    // A struct hiss cannot declare: each function needing it names the struct, the field and its type.
+    check_skip_opts(
+        "struct Inner { v: i64 } struct Outer { n: i64, next: Inner? } fn get_n(o: const Outer&) -> i64 { return o.n; } fn make() -> Outer { return Outer { n: 2, .. }; }",
+        "-- hiss: skipped get_n: unsupported parameter type const Outer&: field Outer.next: Inner? (inline.goose:1:72)\n-- hiss: skipped make: unsupported return type Outer: field Outer.next: Inner? (",
+        "unsupported parameter type const Outer&: field Outer.next: Inner? (in get_n)",
+        "struct_drop_named_ok",
+        false,
+    );
+    check_skip_opts(
+        "struct Mid { flags: u8[>..]? } struct Outer { n: i64, m: Mid } fn n_of(o: Outer) -> i64 { return o.n; }",
+        "-- hiss: skipped n_of: unsupported parameter type Outer: field Mid.flags: u8[>..]? (",
+        "unsupported parameter type Outer: field Mid.flags: u8[>..]? (in n_of)",
+        "struct_drop_nested_ok",
+        false,
+    );
+    check_skip_opts(
+        "fn f(k: i64) -> i64 { var n: i64 = 0; if k == 2 { n += return 12; } return n; }",
+        "-- hiss: skipped f: unsupported construct hiss does not parse: return 12 (",
+        "construct hiss does not parse: return 12 (in f)",
+        "unparsed_construct_named_ok",
+        false,
+    );
+    // An error in the source: reported once, and the CLI exits 1 on it; skips are no error.
+    let io1, err1, n1 = run_file(
+        "io_diagnostics_err.goose",
+        "extern pure fn csqrt(x: f64) -> f64 = \"sqrt\";\nfn add(a: i64, b: i64) -> i64 { return a + b; }\n",
+        false,
+        "hiss: error: unrecognized top-level declaration",
+    );
+    if !io1 || !err1 || n1 != 1 {
+        print("source_error_once_ok mismatch: ", io1, " ", err1, " ", n1);
+        exit(1);
+    }
+    print("source_error_once_ok");
+    let io2, err2, _ = run_file("io_diagnostics_skip.goose", "fn f(x: f64) { print(x); }\n", false, "");
+    if !io2 || err2 {
+        print("skips_are_no_error_ok mismatch: ", io2, " ", err2);
+        exit(1);
+    }
+    print("skips_are_no_error_ok");
+    let io3, err3, n3 = run_file(
+        "io_diagnostics_imp.goose",
+        "import io_diagnostics_nowhere;\nfn f(a: i64) -> i64 { return a; }\n",
+        true,
+        "hiss: warning: imported module not found: io_diagnostics_nowhere",
+    );
+    if !io3 || err3 || n3 != 1 {
+        print("missing_import_named_ok mismatch: ", io3, " ", err3, " ", n3);
+        exit(1);
+    }
+    print("missing_import_named_ok");
 }

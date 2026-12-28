@@ -91,8 +91,8 @@ fn main() {
     // A reason quoting source over two lines stays one comment line.
     check_skip(
         "fn twice<F>(out: u8[>..]&) { out.append(F()); }\nfn slash(out: u8[>..]&) { out.push('/'); }\nfn build() -> i64 {\n    var fv: u8[>..] = [];\n    twice(fv) { \"ab\" }\n    slash(fv);\n    return fv.len;\n}\n",
-        "-- hiss: skipped build: unsupported call to unknown or stdlib fn twice(fv) { \"ab\" } slash (bad.goose:5:5)\nimport Hiss",
-        "call to unknown or stdlib fn twice(fv) { \"ab\" } slash (in build)",
+        "-- hiss: skipped build: unsupported construct hiss does not parse: twice(fv) { \"ab\" } slash (bad.goose:5:5)\nimport Hiss",
+        "construct hiss does not parse: twice(fv) { \"ab\" } slash (in build)",
         "multiline_skip_reason_ok",
     );
     check_skip(
@@ -127,14 +127,14 @@ fn main() {
     );
     check_skip(
         "fn f(s: const u8[:]) -> u8[:] { return s; }",
-        "-- hiss: skipped f: unsupported unsupported return type",
-        "unsupported return type",
+        "-- hiss: skipped f: unsupported return type u8[:] (",
+        "unsupported return type u8[:] (in f)",
         "mut_byte_slice_ret_skip_ok",
     );
     check_skip(
         "fn f(s: const i32[:]) -> i32[:] { return s; }",
-        "-- hiss: skipped f: unsupported unsupported return type",
-        "unsupported return type",
+        "-- hiss: skipped f: unsupported return type i32[:] (",
+        "unsupported return type i32[:] (in f)",
         "mut_i32_slice_ret_skip_ok",
     );
     check_skip(
@@ -151,8 +151,8 @@ fn main() {
     );
     check_skip(
         "struct Bad { p: i32&, } fn f(b: Bad&) { }",
-        "-- hiss: skipped f: unsupported unsupported parameter type",
-        "unsupported parameter type",
+        "-- hiss: skipped f: unsupported parameter type Bad&: field Bad.p: i32& (",
+        "unsupported parameter type Bad&: field Bad.p: i32& (in f)",
         "struct_ref_field_skip_ok",
     );
     check_skip(
