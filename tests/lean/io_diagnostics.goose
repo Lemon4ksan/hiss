@@ -5,6 +5,8 @@
 // RUN: %t.exe
 // CHECK: abort_tail_no_msg_ok
 // CHECK: abort_lowered_no_msg_ok
+// CHECK: io_caller_io_ok
+// CHECK: io_main_entry_ok
 
 import std;
 import hiss from "../..";
@@ -68,5 +70,18 @@ fn main() {
         "    let _h1 ← Hiss.abort\n",
         "abort_lowered_no_msg_ok",
         false,
+    );
+    // A function that only calls one that prints runs in IO too.
+    check_emit_opts(
+        "fn show(n: i64) -> i64 { print(n); return n * 2; } fn twice(n: i64) -> i64 { return show(n) + show(n + 1); }",
+        "def twice (n : Int64) : IO Int64 := do\n  let _ioRes ← (show ExceptT Abort IO Int64 from do\n    return (← «show» n) + (← «show» (n + 1))",
+        "io_caller_io_ok",
+        true,
+    );
+    check_emit_opts(
+        "fn show(n: i64) { print(n); } fn main() { show(3); }",
+        "def main : IO Unit := do\n",
+        "io_main_entry_ok",
+        true,
     );
 }
