@@ -13,6 +13,8 @@ import HissTests.Gen.QualifiedMatch
 import HissTests.QualifiedMatchProps
 import HissTests.Gen.AbortMessage
 import HissTests.AbortMessageProps
+import HissTests.Gen.IoCalls
+import HissTests.IoCallsProps
 import HissTests.Gen.StepSubset
 import HissTests.StepSubsetProps
 import HissTests.Gen.Expressions

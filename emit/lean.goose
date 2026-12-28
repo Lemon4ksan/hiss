@@ -1374,21 +1374,6 @@ fn write_buf_method_stmt(
     return true;
 }
 
-recursive fn fn_uses_io(db: const CompilerDb&, node_id: i32) -> bool {
-    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
-    let k = db.nodes[node_id].kind;
-    if k == AstKind.CallExpr && trim_ascii_ws(text_of(db, db.nodes[node_id].span)) == "print" {
-        return true;
-    }
-    var child = db.nodes[node_id].first;
-    for step in db.nodes.len {
-        guard child >= 0 && child < db.nodes.len else { break; }
-        if fn_uses_io(db, child) { return true; }
-        child = db.nodes[child].next;
-    }
-    return false;
-}
-
 fn is_byte_arr_arg(db: const CompilerDb&, node_id: i32) -> bool {
     guard node_id >= 0 && node_id < db.nodes.len else { return false; }
     let tk = db.nodes[node_id].ty_kind;
@@ -2181,7 +2166,7 @@ fn write_fn_def(
     var defer_nodes:      i32[>..] = [];
     var defer_marks:      i32[>..] = [];
     var loop_defer_marks: i32[>..] = [];
-    let use_io = st.allow_io && fn_uses_io(db, plan.body_node);
+    let use_io = st.allow_io && plan.uses_io;
     var ec = EmitCtx {
         tmp_counter:      0,
         ret_is_void:      plan.ret_is_void,
@@ -2734,7 +2719,7 @@ fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: co
         return false;
     }
     guard count_fn_params(db, plan.fn_node) == 0 else { return false; }
-    guard fn_uses_io(db, plan.body_node) else { return false; }
+    guard plan.uses_io else { return false; }
     guard strip_ns_prefix(text_of(db, db.nodes[plan.fn_node].span)) == "main" else { return false; }
     return !fn_has_emitted_ns_collision(db, st, plan.fn_sym);
 }
@@ -2772,7 +2757,7 @@ fn emit_lean_module(
     if st.allow_io {
         var any_io = false;
         for ti in st.topo.len {
-            if fn_uses_io(db, st.plans[st.topo[ti]].body_node) { any_io = true; }
+            if st.plans[st.topo[ti]].uses_io { any_io = true; }
         }
         if any_io {
             out.append("private def _ioFmtBytes (a : Array UInt8) : String := String.fromUTF8Lossy (ByteArray.mk a)\n");

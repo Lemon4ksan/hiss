@@ -37,6 +37,8 @@ struct FnPlan {
     is_simd:          bool      = false,
     has_float:        bool      = false,
     uses_long_return: bool      = false,
+    // hiss lean --io: an I/O builtin in the body or a callee, so `IO`.
+    uses_io: bool = false,
 }
 
 const NODE_ABORT_UNKNOWN: u8 = 0;
@@ -1172,6 +1174,7 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         if is_io_builtin(name) && db.nodes[node_id].kind == AstKind.CallExpr {
             if st.allow_io {
                 st.plans[plan_idx].may_abort = true;
+                st.plans[plan_idx].uses_io = true;
                 return;
             }
             mark_skip_callee(st.plans[plan_idx], "io builtin (use --io) ", name, sp);
@@ -2599,6 +2602,10 @@ fn propagate_one_round(db: const CompilerDb&, st: AnalysisState&) -> bool {
             }
             if st.plans[t].may_abort && !st.plans[i].may_abort {
                 st.plans[i].may_abort = true;
+                changed = true;
+            }
+            if st.plans[t].uses_io && !st.plans[i].uses_io {
+                st.plans[i].uses_io = true;
                 changed = true;
             }
         }
