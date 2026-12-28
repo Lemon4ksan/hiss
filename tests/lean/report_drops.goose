@@ -64,6 +64,10 @@
 // CHECK: const_if_skip_ok
 // CHECK: abs_skip_ok
 // CHECK: io_unknown_arg_skip_ok
+// CHECK: break_value_skip_ok
+// CHECK: block_break_skip_ok
+// CHECK: const_for_arm_skip_ok
+// CHECK: armless_match_skip_ok
 
 import std;
 import os;
@@ -553,4 +557,31 @@ fn main() {
         exit(1);
     }
     print("io_unknown_arg_skip_ok");
+    // A break with a value lost it; one out of a `block` expression broke the loop around it.
+    check_skip(
+        "fn f(c: bool) -> i64 { block { if c { break 1; } 2 } }",
+        "-- hiss: skipped f: unsupported break with a value (",
+        "hiss: unsupported break with a value (in f)",
+        "break_value_skip_ok",
+    );
+    check_skip(
+        "fn f(n: i64) -> i64 { var k: i64 = 0; for i in n { block { if i == 2 { break; } k += 1; } } return k; }",
+        "-- hiss: skipped f: unsupported break out of a block expression (",
+        "hiss: unsupported break out of a block expression (in f)",
+        "block_break_skip_ok",
+    );
+    // A `const for` arm was pasted into Lean as Goose source.
+    check_skip(
+        "fn f(n: i64) -> i64 { match n { 0 => 1, const for <C> in [1, 2] { C => 2, }, _ => 3 } }",
+        "-- hiss: skipped f: unsupported const for arm (",
+        "hiss: unsupported const for arm (in f)",
+        "const_for_arm_skip_ok",
+    );
+    // ...and a match whose arms are all inside one was written as its scrutinee alone.
+    check_skip(
+        "enum Shape { Dot, Box } fn kind(s: Shape) -> i64 { match s { const for <N, V> in variants<Shape> { V => 0, } } }",
+        "-- hiss: skipped kind: unsupported match whose arms hiss does not parse (",
+        "hiss: unsupported match whose arms hiss does not parse (in kind)",
+        "armless_match_skip_ok",
+    );
 }
