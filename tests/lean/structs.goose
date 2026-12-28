@@ -185,7 +185,7 @@ fn main() {
     );
     check_skip(
         "let TABLE: i64[3] = [4, 5, 6]; struct Drop { first: i64 = TABLE[0], n: i64 } let DROPS: Drop[1] = [Drop { n: 1 }]; fn first_n() -> i64 { return DROPS[0].n; }",
-        "-- hiss: skipped first_n: unsupported non-scalar const",
+        "-- hiss: skipped first_n: unsupported constant DROPS: initializer: field default Drop.first",
         "field_default_const_skip_ok",
     );
     // A struct literal in a default leaves out a default the structure cannot declare.

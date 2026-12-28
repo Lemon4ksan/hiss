@@ -7,10 +7,17 @@
 // CHECK: small 44
 // CHECK: swap 2 1
 // CHECK: scaled 7
+// CHECK: origin 7
+// CHECK: mode 2
+// CHECK: small 44
+// CHECK: hex 51
+// CHECK: zero 0
+// CHECK: on true
 
-// Declarations hiss used to drop: type aliases, declared as an `abbrev`
-// and written as the type they name; translated to
-// lean/HissTests/Gen/ReportDrops.lean.
+// Declarations hiss used to drop or declare wrongly: type aliases, declared
+// as an `abbrev` and written as the type they name, and constants of a
+// struct, an enum, a cast's or a string type, declared at that type after
+// the types they name; translated to lean/HissTests/Gen/ReportDrops.lean.
 
 type Meters = i64;
 
@@ -23,6 +30,20 @@ type Point = Pt;
 type Ratio = f64;
 
 struct Scaled { r: Ratio, n: i64 }
+
+enum Mode { Fast, Slow }
+
+const ORIGIN = Pt { x: 3, y: 4 };
+
+const DEFAULT_MODE = Mode.Slow;
+
+const SMALL = 200 as u8;
+
+const HEX: const u8[:] = "0123";
+
+const ZERO_PT = default<Pt>();
+
+const ON = !false;
 
 fn add_m(a: Meters, b: Meters) -> Meters {
     return a + b;
@@ -40,10 +61,42 @@ fn scaled_n(s: Scaled) -> i64 {
     return s.n + (s.r as i64);
 }
 
+fn origin_sum() -> i64 {
+    return ORIGIN.x + ORIGIN.y;
+}
+
+fn mode_code() -> i64 {
+    if DEFAULT_MODE == Mode.Slow { return 2; }
+    return 1;
+}
+
+// A u8 constant, not a named one: the add wraps at u8, then widens.
+fn small_plus() -> u16 {
+    return SMALL + 100;
+}
+
+fn hex_at(i: i64) -> u8 {
+    return HEX[i];
+}
+
+fn zero_x() -> i64 {
+    return ZERO_PT.x;
+}
+
+fn on() -> bool {
+    return ON;
+}
+
 fn main() {
     print("meters ", add_m(40, 2));
     print("small ", small_of(300));
     let q = swap(Pt { x: 1, y: 2 });
     print("swap ", q.x, " ", q.y);
     print("scaled ", scaled_n(Scaled { r: 2.5, n: 5 }));
+    print("origin ", origin_sum());
+    print("mode ", mode_code());
+    print("small ", small_plus());
+    print("hex ", hex_at(3));
+    print("zero ", zero_x());
+    print("on ", on());
 }

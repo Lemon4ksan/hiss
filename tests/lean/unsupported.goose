@@ -10,7 +10,7 @@
 // CHECK: rec_skip_ok
 // CHECK: defer_skip_ok
 // CHECK: caller_skip_ok
-// CHECK: nonscalar_const_skip_ok
+// CHECK: left_out_const_skip_ok
 // CHECK: signed_clz_skip_ok
 // CHECK: mut_byte_slice_ret_skip_ok
 // CHECK: mut_i32_slice_ret_skip_ok
@@ -114,10 +114,10 @@ fn main() {
         "caller_skip_ok",
     );
     check_skip(
-        "const HEX: const u8[:] = \"0123\"; fn f(i: i64) -> u8 { return HEX[i]; }",
-        "-- hiss: skipped f: unsupported non-scalar const",
-        "non-scalar const",
-        "nonscalar_const_skip_ok",
+        "fn mk() -> i64 { return 1; } const N = mk(); fn f() -> i64 { return N; }",
+        "-- hiss: skipped f: unsupported constant N: initializer: call to mk",
+        "constant N: initializer: call to mk",
+        "left_out_const_skip_ok",
     );
     check_skip(
         "fn f(x: i32) -> i64 { return clz(x); }",

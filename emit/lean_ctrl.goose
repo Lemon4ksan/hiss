@@ -176,16 +176,17 @@ fn sym_has_emitted_ns_collision(db: const CompilerDb&, st: const AnalysisState&,
     return false;
 }
 
-// The type a named constant is declared at: an integer constant global
-// without a written type (goose_spec.md §3.1), an Int64, or a UInt64 where a
-// literal above i64.max decides it, as write_const_decl declares it;
-// Unknown for any other symbol.
+// The type a named constant is declared at: a global without a written
+// type whose initializer is an integer constant expression (goose_spec.md
+// §3.1), an Int64, or a UInt64 where a literal above i64.max decides it, as
+// write_const_decl declares it; Unknown for any other symbol, a global
+// whose initializer commits it to a type (`3 as u8`) too.
 fn named_const_decl_ty(db: const CompilerDb&, sym: i32) -> TyKind {
     guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return TyKind.Unknown; }
     guard trim_ascii_ws(text_of(db, db.symbols[sym].type_span)).len == 0 else { return TyKind.Unknown; }
     let decl = db.symbols[sym].decl_node;
     let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
-    guard rhs >= 0 && rhs < db.nodes.len && is_int_or_lit(db.nodes[rhs].ty_kind) else { return TyKind.Unknown; }
+    guard rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].ty_kind == TyKind.IntLit else { return TyKind.Unknown; }
     return if int_const_is_u64(db, rhs) { TyKind.U64 } else { TyKind.I64 };
 }
 
