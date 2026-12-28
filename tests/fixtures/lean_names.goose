@@ -4,6 +4,8 @@
 // RUN: goose build -O2 -o %t.exe %s
 // RUN: %t.exe
 // CHECK: kw_params 21115
+// CHECK: members 2 7 70 86
+// CHECK: tags 1 2 3 0 true false 2
 
 // Names Lean reserves, used as Goose names; translated to
 // lean/HissTests/Gen/LeanNames.lean, which Lean must accept.
@@ -257,6 +259,68 @@ fn kw_params(
         with_weak_namespace + without_expected_type;
 }
 
+// Fields and variants named as what Lean declares in a structure's or an
+// inductive type's namespace (`Members.mk`, `Tags.rec`, ...): every name of
+// LEAN_TYPE_MEMBERS, primed in Lean. HissTests/LeanNamesProps.lean checks
+// that these cover what Lean declares.
+struct Members {
+    _sizeOf_1:       i64 = 0,
+    _sizeOf_inst:    i64 = 0,
+    below:           i64 = 0,
+    binductionOn:    i64 = 0,
+    brecOn:          i64 = 0,
+    casesOn:         i64 = 0,
+    ctorElim:        i64 = 0,
+    ctorElimType:    i64 = 0,
+    ctorIdx:         i64 = 0,
+    ibelow:          i64 = 0,
+    mk:              i64 = 0,
+    noConfusion:     i64 = 0,
+    noConfusionType: i64 = 0,
+    ofNat:           i64 = 0,
+    ofNat_ctorIdx:   i64 = 0,
+    rec:             i64 = 0,
+    recOn:           i64 = 0,
+    toCtorIdx:       i64 = 0,
+}
+
+enum Tags {
+    _sizeOf_1, _sizeOf_inst, below, binductionOn, brecOn, casesOn, ctorElim, ctorElimType, ctorIdx,
+    ibelow, mk, noConfusion, noConfusionType, ofNat, ofNat_ctorIdx, rec, recOn, toCtorIdx,
+}
+
+let SOME_TAGS: Tags[3] = [Tags.rec, Tags.mk, Tags.casesOn];
+
+fn members_sum(m: const Members&) -> i64 {
+    return m._sizeOf_1 + m._sizeOf_inst + m.below + m.binductionOn + m.brecOn + m.casesOn +
+        m.ctorElim + m.ctorElimType + m.ctorIdx + m.ibelow + m.mk + m.noConfusion +
+        m.noConfusionType + m.ofNat + m.ofNat_ctorIdx + m.rec + m.recOn + m.toCtorIdx;
+}
+
+fn bump_rec(w: Members) -> Members {
+    var t = w;
+    t.rec = t.rec + 1;
+    t.mk += 2;
+    return Members { casesOn: t.mk * 10, rec: t.rec, mk: t.mk, .. };
+}
+
+fn set_ctor_idx(m: Members&, v: i64) {
+    m.ctorIdx = v;
+}
+
+fn tag_code(t: Tags) -> i64 {
+    match t {
+        rec => { return 1; },
+        mk, casesOn => { return 2; },
+        ofNat => { return 3; },
+        _ => { return 0; },
+    }
+}
+
+fn is_rec(t: Tags) -> bool { return t == Tags.rec; }
+
+fn third_tag_code() -> i64 { return tag_code(SOME_TAGS[2]); }
+
 fn main() {
     print(
         "kw_params ",
@@ -273,5 +337,14 @@ fn main() {
             177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193,
             194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205,
         ),
+    );
+    let b = bump_rec(Members { rec: 1, mk: 5, .. });
+    var c = b;
+    set_ctor_idx(c, 7);
+    print("members ", b.rec, " ", b.mk, " ", b.casesOn, " ", members_sum(c));
+    print(
+        "tags ",
+        tag_code(Tags.rec), " ", tag_code(Tags.casesOn), " ", tag_code(Tags.ofNat), " ",
+        tag_code(Tags.below), " ", is_rec(Tags.rec), " ", is_rec(Tags.mk), " ", third_tag_code(),
     );
 }

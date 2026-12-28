@@ -119,7 +119,7 @@ fn build_field_expr_str(base: const u8[:], field: const u8[:], val: const u8[:],
     out.append("{ ");
     out.append(base);
     out.append(" with ");
-    write_lean_ident(out, field);
+    write_lean_member_ident(out, field);
     out.append(" := ");
     out.append(val);
     out.append(" }");
@@ -139,7 +139,7 @@ fn write_field_update(
         out.append(" := { ");
         write_lean_ident(out, base);
         out.append(" with ");
-        write_lean_ident(out, field);
+        write_lean_member_ident(out, field);
         out.append(" := ");
         out.append(val);
         out.append(" }\n");
@@ -556,7 +556,7 @@ fn write_field_assign_stmt(
         out.append(" ");
         write_lean_ident(out, base);
         out.append(".");
-        write_lean_ident(out, field);
+        write_lean_member_ident(out, field);
         out.append(" (");
         out.append(rv[..]);
         out.append(")\n");
@@ -568,14 +568,14 @@ fn write_field_assign_stmt(
         expr.append(if bin_op == TOK_SHL { "Hiss.shl " } else { "Hiss.shr " });
         write_lean_ident(expr, base);
         expr.append(".");
-        write_lean_ident(expr, field);
+        write_lean_member_ident(expr, field);
         expr.append(" (");
         expr.append(rv[..]);
         expr.append(")");
     } else {
         write_lean_ident(expr, base);
         expr.append(".");
-        write_lean_ident(expr, field);
+        write_lean_member_ident(expr, field);
         if !write_lean_bin_op_checked(expr, bin_op) {
             ec_set_err(ec, "unsupported compound operator");
         }
@@ -2224,7 +2224,7 @@ fn write_type_decl(
         for step in db.nodes.len {
             guard v >= 0 && v < db.nodes.len else { break; }
             out.append("  | ");
-            write_lean_ident(out, text_of(db, db.nodes[v].span));
+            write_lean_member_ident(out, text_of(db, db.nodes[v].span));
             var pf = db.nodes[v].first;
             if pf >= 0 {
                 for pstep in db.nodes.len {
@@ -2263,7 +2263,7 @@ fn write_type_decl(
             guard f >= 0 && f < db.nodes.len else { break; }
             if db.nodes[f].kind == AstKind.FieldDecl {
                 out.append("  ");
-                write_lean_ident(out, text_of(db, db.nodes[f].span));
+                write_lean_member_ident(out, text_of(db, db.nodes[f].span));
                 out.append(" : ");
                 let fsp = db.nodes[f].aux_span;
                 write_lean_type_sym(db, st, fsp.file_id, text_of(db, fsp), out);
