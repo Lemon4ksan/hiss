@@ -59,6 +59,8 @@
 // CHECK: elementwise_skip_ok
 // CHECK: elementwise_compound_skip_ok
 // CHECK: cast_bool_skip_ok
+// CHECK: coro_skip_ok
+// CHECK: const_if_skip_ok
 // CHECK: abs_skip_ok
 // CHECK: io_unknown_arg_skip_ok
 
@@ -505,6 +507,19 @@ fn main() {
         "-- hiss: skipped k: unsupported cast of a value hiss does not take for a number: b as u8 (",
         "cast of a value hiss does not take for a number: b as u8 (in k)",
         "cast_bool_skip_ok",
+    );
+    // A coroutine's body and a `const if` were dropped without a word.
+    check_skip(
+        "coro fn gen(n: i64) yield i64 { yield n; }",
+        "-- hiss: skipped gen: unsupported coro fn (",
+        "hiss: unsupported coro fn (in gen)",
+        "coro_skip_ok",
+    );
+    check_skip(
+        "const DEBUG = true; fn f() -> i64 { var n: i64 = 1; const if DEBUG { n = 2; } return n; }",
+        "-- hiss: skipped f: unsupported const if (",
+        "hiss: unsupported const if (in f)",
+        "const_if_skip_ok",
     );
     // abs and clamp, which Hiss does not define, were written as unknown functions.
     check_skip(
