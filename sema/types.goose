@@ -408,7 +408,7 @@ fn pick_fn_overload_sym(db: const CompilerDb&, head_sym: i32, argc: i32) -> i32 
         guard cur >= 0 && cur < db.symbols.len else { break; }
         if db.symbols[cur].kind == SymKind.FnSym {
             if first_fn < 0 { first_fn = cur; }
-            if argc < 0 || count_fn_params(db, db.symbols[cur].decl_node) == argc {
+            if argc < 0 || fn_accepts_argc(db, db.symbols[cur].decl_node, argc) {
                 return cur;
             }
         }
@@ -432,7 +432,7 @@ fn find_fn_decl_by_name_argc(db: const CompilerDb&, name: const u8[:], argc: i32
         if db.symbols[i].kind != SymKind.FnSym { continue; }
         if sym_matches_name(db, i as i32, name) {
             if fallback < 0 { fallback = db.symbols[i].decl_node; }
-            if argc < 0 || count_fn_params(db, db.symbols[i].decl_node) == argc {
+            if argc < 0 || fn_accepts_argc(db, db.symbols[i].decl_node, argc) {
                 return db.symbols[i].decl_node;
             }
         }
@@ -1835,6 +1835,15 @@ fn type_check_function(db: CompilerDb&, fn_node: i32) {
             let td = parse_type_desc(db, text_of(db, db.nodes[child].aux_span), db.nodes[child].aux_span.file_id);
             db.nodes[child].ty_kind = td.kind;
             db.nodes[child].ty_sym = td.sym_id;
+            // A default is a value of its parameter's type (goose_spec.md §7.1),
+            // written at each call that leaves the parameter out.
+            let def_n = db.nodes[child].first;
+            if def_n >= 0 {
+                let dt = infer_expr(db, ctx, def_n, td);
+                if (is_int_ty(td.kind) && is_int_or_lit(dt.kind)) || (is_float_ty(td.kind) && (is_int_or_lit(dt.kind) || is_float_ty(dt.kind))) {
+                    mark_coercion(db, def_n, td.kind);
+                }
+            }
             let p_mut = (db.nodes[child].extra_flags & PARAM_FLAG_VAR) != 0;
             push_local(ctx, db.nodes[child].span, td, p_mut);
         } else if db.nodes[child].kind == AstKind.Block {

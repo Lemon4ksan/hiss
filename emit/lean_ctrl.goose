@@ -738,6 +738,40 @@ fn write_plan_ident(db: const CompilerDb&, st: const AnalysisState&, pidx: i32, 
     write_mangled_fn_ident(db, p.fn_node, p.fn_sym, p.mangle_arity, p.mangle_types, ns_col, out);
 }
 
+// The default of the parameter at index `i` of a call to plan `pidx` when
+// the call leaves it out (goose_spec.md §7.1), or -1.
+fn left_out_default_at(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, pidx: i32, i: i32) -> i32 {
+    guard pidx >= 0 && pidx < st.plans.len && i >= count_call_args(db, node_id) else { return -1; }
+    var p = db.nodes[st.plans[pidx].fn_node].first;
+    var pi: i32 = 0;
+    for step in db.nodes.len {
+        guard p >= 0 && p < db.nodes.len else { break; }
+        if db.nodes[p].kind == AstKind.ParamDecl {
+            if pi == i { return db.nodes[p].first; }
+            pi = inc_i32(pi);
+        }
+        p = db.nodes[p].next;
+    }
+    return -1;
+}
+
+// The defaults a call leaves to the callee's parameters, after the written
+// arguments: values walk_left_out_defaults lets through go inline.
+fn write_default_args(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, pidx: i32, out: u8[>..]&) {
+    guard pidx >= 0 && pidx < st.plans.len else { return; }
+    let total = count_fn_params(db, st.plans[pidx].fn_node);
+    var i = count_call_args(db, node_id);
+    for step in db.nodes.len {
+        guard i < total else { break; }
+        let def_n = left_out_default_at(db, st, node_id, pidx, i);
+        if def_n >= 0 {
+            out.append(" ");
+            write_inline_expr(db, st, def_n, out, true);
+        }
+        i = inc_i32(i);
+    }
+}
+
 fn write_call_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -774,6 +808,7 @@ fn write_call_inline(
         write_inline_expr(db, st, child, out, true);
         child = db.nodes[child].next;
     }
+    if !is_assert && bname.len == 0 { write_default_args(db, st, node_id, pidx, out); }
     if monadic || paren { out.append(")"); }
 }
 
@@ -1643,6 +1678,22 @@ recursive fn lower_call_expr(
         bapp(ec, call_buf, av[..]);
         bapp(ec, call_buf, ")");
         child = db.nodes[child].next;
+    }
+    // The defaults the call leaves out (write_default_args).
+    let argc = count_call_args(db, node_id);
+    let total = if pidx >= 0 && pidx < st.plans.len { count_fn_params(db, st.plans[pidx].fn_node) } else { argc };
+    var di = argc;
+    for step in db.nodes.len {
+        guard di < total else { break; }
+        let def_n = left_out_default_at(db, st, node_id, pidx, di);
+        if def_n >= 0 {
+            var dv: u8[..4096] = [];
+            lower_expr_buf(db, st, ec, def_n, depth, out, dv);
+            bapp(ec, call_buf, " (");
+            bapp(ec, call_buf, dv[..]);
+            bapp(ec, call_buf, ")");
+        }
+        di = inc_i32(di);
     }
     if pidx >= 0 && pidx < st.plans.len && st.plans[pidx].mut_ref_count > 0 {
         emit_lower_call_mut_ref(db, st, ec, node_id, pidx, call_buf[..], depth, out, val);

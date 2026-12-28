@@ -260,7 +260,7 @@ fn find_template_fn(db: const CompilerDb&, call_n: i32) -> i32 {
         if db.symbols[cur].kind == SymKind.FnSym {
             let fn_n = db.symbols[cur].decl_node;
             if fn_n >= 0 && fn_n < db.nodes.len && db.nodes[fn_n].gen_count > 0
-                && count_fn_params(db, fn_n) == argc {
+                && fn_accepts_argc(db, fn_n, argc) {
                 return fn_n;
             }
         }
@@ -273,7 +273,7 @@ fn find_template_fn(db: const CompilerDb&, call_n: i32) -> i32 {
         if sym_matches_name(db, i as i32, lookup) {
             let fn_n = db.symbols[i].decl_node;
             if fn_n >= 0 && fn_n < db.nodes.len && db.nodes[fn_n].gen_count > 0
-                && count_fn_params(db, fn_n) == argc {
+                && fn_accepts_argc(db, fn_n, argc) {
                 return fn_n;
             }
         }

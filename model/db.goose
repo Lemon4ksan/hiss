@@ -1285,6 +1285,30 @@ fn count_fn_params(db: const CompilerDb&, fn_node: i32) -> i32 {
     return count;
 }
 
+// The parameters a call must write: those before the first with a default
+// (goose_spec.md §7.1; the parameters after one with a default have
+// defaults too).
+fn count_required_params(db: const CompilerDb&, fn_node: i32) -> i32 {
+    guard fn_node >= 0 && fn_node < db.nodes.len else { return 0; }
+    var count: i32 = 0;
+    var child = db.nodes[fn_node].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.ParamDecl {
+            if (db.nodes[child].extra_flags & PARAM_FLAG_HAS_DEFAULT) != 0 { return count; }
+            count = inc_i32(count);
+        }
+        child = db.nodes[child].next;
+    }
+    return count;
+}
+
+// Whether a call of `argc` arguments may call the function: it writes every
+// parameter without a default and leaves out only trailing defaulted ones.
+fn fn_accepts_argc(db: const CompilerDb&, fn_node: i32, argc: i32) -> bool {
+    return argc >= count_required_params(db, fn_node) && argc <= count_fn_params(db, fn_node);
+}
+
 fn count_call_args(db: const CompilerDb&, call_node: i32) -> i32 {
     guard call_node >= 0 && call_node < db.nodes.len else { return 0; }
     var count: i32 = 0;

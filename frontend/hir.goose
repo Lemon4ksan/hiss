@@ -470,7 +470,7 @@ fn find_fn_sym_by_arity(db: const CompilerDb&, name: const u8[:], argc: i32) -> 
             let idx = i as i32;
             if db.symbols[idx].kind == SymKind.FnSym
                 && trim_ascii_ws(text_of(db, db.symbols[idx].qual_span)) == bare
-                && count_fn_params(db, db.symbols[idx].decl_node) == argc {
+                && fn_accepts_argc(db, db.symbols[idx].decl_node, argc) {
                 return idx;
             }
         }
@@ -485,7 +485,7 @@ fn find_fn_sym_by_arity(db: const CompilerDb&, name: const u8[:], argc: i32) -> 
                 guard cur >= 0 && cur < db.symbols.len else { break; }
                 if db.symbols[cur].kind == SymKind.FnSym
                     && sym_matches_name(db, cur, name)
-                    && count_fn_params(db, db.symbols[cur].decl_node) == argc {
+                    && fn_accepts_argc(db, db.symbols[cur].decl_node, argc) {
                     return cur;
                 }
                 let nxt = db.symbols[cur].next_overload;
@@ -498,7 +498,7 @@ fn find_fn_sym_by_arity(db: const CompilerDb&, name: const u8[:], argc: i32) -> 
     for i in db.symbols.len {
         let idx = i as i32;
         if db.symbols[idx].kind == SymKind.FnSym && sym_matches_name(db, idx, name) {
-            if count_fn_params(db, db.symbols[idx].decl_node) == argc {
+            if fn_accepts_argc(db, db.symbols[idx].decl_node, argc) {
                 return idx;
             }
         }
