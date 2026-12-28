@@ -2541,6 +2541,10 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
     }
     // Without a written type, a variant literal makes a local of its variant type.
     let rhs = db.nodes[node_id].first;
+    if rhs < 0 && ann.len == 0 {
+        mark_skip_callee(plan, "local without a type or a value: ", text_of(db, sp), sp);
+        return false;
+    }
     let variant_local = ann.len == 0 && rhs >= 0 && db.nodes[rhs].kind == AstKind.StructLit && variant_lit_sym(db, rhs) >= 0;
     if variant_local {
         mark_skip_callee(plan, "local of a variant type: ", text_of(db, db.nodes[rhs].span), sp);

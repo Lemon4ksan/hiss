@@ -13,11 +13,17 @@
 // CHECK: hex 51
 // CHECK: zero 0
 // CHECK: on true
+// CHECK: addr 6
+// CHECK: top true
+// CHECK: wrap true
+// CHECK: uninit 7
 
 // Declarations hiss used to drop or declare wrongly: type aliases, declared
 // as an `abbrev` and written as the type they name, and constants of a
 // struct, an enum, a cast's or a string type, declared at that type after
-// the types they name; translated to lean/HissTests/Gen/ReportDrops.lean.
+// the types they name; and expressions hiss wrote at a type it did not have
+// (`&x` as `~~~x`, untyped constants compared as Nat, a local without a
+// value as `0`); translated to lean/HissTests/Gen/ReportDrops.lean.
 
 type Meters = i64;
 
@@ -87,6 +93,25 @@ fn on() -> bool {
     return ON;
 }
 
+fn addr_plus(x: i64) -> i64 {
+    let r = &x;
+    return r + 1;
+}
+
+fn top_negative() -> bool {
+    return (1 << 63) < 0;
+}
+
+fn max_plus_one_negative() -> bool {
+    return 9223372036854775807 + 1 < 0;
+}
+
+fn uninit_n() -> i64 {
+    var p: Pt;
+    p = Pt { x: 7, y: 0 };
+    return p.x;
+}
+
 fn main() {
     print("meters ", add_m(40, 2));
     print("small ", small_of(300));
@@ -99,4 +124,8 @@ fn main() {
     print("hex ", hex_at(3));
     print("zero ", zero_x());
     print("on ", on());
+    print("addr ", addr_plus(5));
+    print("top ", top_negative());
+    print("wrap ", max_plus_one_negative());
+    print("uninit ", uninit_n());
 }

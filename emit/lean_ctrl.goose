@@ -1079,7 +1079,18 @@ fn write_bin_inline(
         return;
     }
     if paren { out.append("("); }
+    // A comparison of untyped integer constants compares them as i64 (or
+    // u64, goose_spec.md §3.1); unascribed, Lean takes them for Nat, which
+    // does not wrap (`(1 << 63) < 0` is true in Goose).
+    let untyped_cmp = is_cmp_tok(op) && is_int_or_lit(db.nodes[lhs].ty_kind)
+        && !int_expr_types_itself(db, lhs) && !int_expr_types_itself(db, rhs);
+    if untyped_cmp { out.append("("); }
     write_inline_expr(db, st, lhs, out, true);
+    if untyped_cmp {
+        out.append(" : ");
+        out.append(if int_const_is_u64(db, lhs) || int_const_is_u64(db, rhs) { "UInt64" } else { "Int64" });
+        out.append(")");
+    }
     if !write_lean_bin_op_checked(out, op) {
         out.append(" «unsupported_op» ");
     }
@@ -1544,6 +1555,12 @@ fn write_unary_inline(
         out.append("(← Hiss.negChecked ");
         write_inline_expr(db, st, sub, out, true);
         out.append(")");
+        return;
+    }
+    // `&x` reads `x`: a Lean value is a copy, and check_reference_binding
+    // refuses writes through one. It was written `~~~x`, the complement.
+    if op == TOK_AMP {
+        write_inline_expr(db, st, sub, out, paren);
         return;
     }
     if paren { out.append("("); }
@@ -2449,6 +2466,10 @@ recursive fn lower_unary_expr(
         bapp(ec, act, sv[..]);
         bapp(ec, act, ")");
         finish_lowered(out, ec, depth, act[..], raw);
+        return;
+    }
+    if op == TOK_AMP {
+        bapp(ec, raw, sv[..]);
         return;
     }
     bapp(ec, raw, if op == TOK_MINUS { "(-(" } else if op == TOK_BANG { "(!(" } else { "(~~~(" });

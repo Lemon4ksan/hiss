@@ -29,4 +29,11 @@ example (a b : Meters) : add_m a b = a + b := rfl
 example : ORIGIN = { x := 3, y := 4 } := rfl
 example : DEFAULT_MODE = Mode.Slow := rfl
 
+-- `&x` reads x, untyped constants compare as i64, a local without a value
+-- takes its type's (goose run: `addr 6`, `top true`, `wrap true`, `uninit 7`).
+#guard addr_plus 5 == 6
+#guard top_negative == true
+#guard max_plus_one_negative == true
+#guard uninit_n == 7
+
 end HissTests.ReportDropsProps
