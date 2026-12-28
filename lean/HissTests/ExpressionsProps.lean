@@ -24,4 +24,9 @@ open HissTests.Gen.Expressions
 -- `copy` (goose run: `copy 34 15`).
 #guard copies #[97, 98, 99] == 34 && moved { x := 1, y := 2 } == 15
 
+-- Array literals no destination types (goose run: `array 8 1 0 true 4`): of Int64s,
+-- which wrap, of UInt64s, of strings and of structs.
+#guard first_even == .ok 8 && count_known #[116, 111] == 1 && count_known #[116] == 0
+#guard wide_sum == 0 && lit_wraps == true && pt_sum == 4
+
 end HissTests.ExpressionsProps

@@ -2305,6 +2305,21 @@ fn infer_const_lean_type(db: const CompilerDb&, rhs: i32) -> const u8[:] {
     return "Int64";
 }
 
+// The type of an array constant without a written one: an array of the
+// element type the sema gave its literal (goose_spec.md §4.2).
+fn write_own_array_lean_type(db: const CompilerDb&, st: const AnalysisState&, rhs: i32, out: u8[>..]&) {
+    let ek = db.nodes[rhs].elem_ty;
+    let es = db.nodes[rhs].ty_sym;
+    out.append("Array ");
+    if ek == TyKind.ByteSlice {
+        out.append("(Array UInt8)");
+    } else if (ek == TyKind.Struct || ek == TyKind.Enum) && es >= 0 && es < db.symbols.len {
+        write_lean_sym_ident(db, es, sym_has_emitted_ns_collision(db, st, es), out);
+    } else {
+        out.append(lean_ty_kind_name(ek));
+    }
+}
+
 fn write_const_decl(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -2342,6 +2357,7 @@ fn write_const_decl(
     write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), out);
     out.append(" : ");
     if raw_ty.len > 0 { write_lean_type_sym(db, st, sym.type_span.file_id, raw_ty, out); }
+    else if (db.nodes[rhs].flags & ARRAY_LIT_FLAG_SELF_TY) != 0 { write_own_array_lean_type(db, st, rhs, out); }
     else { out.append(infer_const_lean_type(db, rhs)); }
     out.append(" := ");
     write_inline_expr(db, st, rhs, out, false);

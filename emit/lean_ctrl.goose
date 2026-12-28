@@ -1292,7 +1292,42 @@ fn write_unary_inline(
     if paren { out.append(")"); }
 }
 
+// An array literal the sema typed by its elements, no destination naming
+// its type (goose_spec.md §4.2): Lean would make its numerals Nat, so the
+// type is written unless an element has one of its own.
+fn array_lit_needs_ascription(db: const CompilerDb&, node_id: i32) -> bool {
+    guard (db.nodes[node_id].flags & ARRAY_LIT_FLAG_SELF_TY) != 0 else { return false; }
+    let ek = db.nodes[node_id].elem_ty;
+    if is_float_ty(ek) { return true; }
+    guard is_int_ty(ek) else { return false; }
+    let repeat = (db.nodes[node_id].flags & ARRAY_LIT_FLAG_REPEAT) != 0;
+    var cur = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if int_expr_types_itself(db, cur) { return false; }
+        if repeat { break; }
+        cur = db.nodes[cur].next;
+    }
+    return true;
+}
+
 fn write_array_lit_inline(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    node_id: i32,
+    out:     u8[>..]&,
+) {
+    let ascribe = array_lit_needs_ascription(db, node_id);
+    if ascribe { out.append("("); }
+    write_array_lit_elems(db, st, node_id, out);
+    if ascribe {
+        out.append(" : Array ");
+        out.append(lean_ty_kind_name(db.nodes[node_id].elem_ty));
+        out.append(")");
+    }
+}
+
+fn write_array_lit_elems(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
     node_id: i32,
