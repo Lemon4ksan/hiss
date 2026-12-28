@@ -1577,6 +1577,318 @@ fn close_and_sort_consts(db: const CompilerDb&, st: AnalysisState&) -> bool {
     return !has_cyc;
 }
 
+// The identifier at the root of a place, the variable a write to it lands
+// on: `x` of `x`, `x.f`, `x[i]` and `x.f[i].g`; -1 for any other expression.
+recursive fn place_root(db: const CompilerDb&, node_id: i32) -> i32 {
+    guard node_id >= 0 && node_id < db.nodes.len else { return -1; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.Ident { return node_id; }
+    if k == AstKind.FieldExpr || k == AstKind.IndexExpr { return place_root(db, db.nodes[node_id].first); }
+    return -1;
+}
+
+// The identifier at the root of a variable or field path, `x` of `x` and
+// `x.f.g`; -1 for anything else (an element, a slice, a call's result).
+recursive fn field_path_root(db: const CompilerDb&, node_id: i32) -> i32 {
+    guard node_id >= 0 && node_id < db.nodes.len else { return -1; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.Ident { return node_id; }
+    if k == AstKind.FieldExpr { return field_path_root(db, db.nodes[node_id].first); }
+    return -1;
+}
+
+fn push_place_root(db: const CompilerDb&, node_id: i32, out: u8[..64][>..]&) {
+    let r = place_root(db, node_id);
+    if r >= 0 { push_unique_name64(out, trim_ascii_ws(text_of(db, db.nodes[r].span))); }
+}
+
+// The target of an assignment that starts at `start`, the targets separated
+// by top-level commas (`x`, `x.f`, `x[i]`, `a, b`): its root variable
+// (`x`), whether it is the whole variable (no `.` or `[`), and where the
+// next target starts.
+fn next_assign_target(lhs: const u8[:], start: i64) -> const u8[:], bool, i64 {
+    var root_end: i64 = -1;
+    var depth:    i32 = 0;
+    for i in sub_i64(inc_i64(lhs.len), start) {
+        let at = add_i64(start, i);
+        let b: u8 = if at < lhs.len { lhs[at] } else { ',' };
+        if depth == 0 && (b == '.' || b == '[') && root_end < 0 { root_end = at; }
+        if b == '(' || b == '[' { depth = inc_i32(depth); }
+        else if (b == ')' || b == ']') && depth > 0 { depth = dec_i32(depth); }
+        else if b == ',' && depth == 0 {
+            let end = if root_end >= 0 { root_end } else { at };
+            return trim_ascii_ws(lhs[start..end]), root_end < 0, inc_i64(at);
+        }
+    }
+    return "", false, inc_i64(lhs.len);
+}
+
+// The callee's first parameter, if the call passes mutable references; -1
+// otherwise. Parameters and arguments then go pairwise from it and from the
+// call's first child.
+fn mut_ref_call_params(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> i32 {
+    let pidx = find_plan_by_node(db, st, node_id);
+    guard pidx >= 0 && pidx < st.plans.len && st.plans[pidx].mut_ref_count > 0 else { return -1; }
+    return db.nodes[st.plans[pidx].fn_node].first;
+}
+
+fn is_mut_ref_param_node(db: const CompilerDb&, p: i32) -> bool {
+    let sp = db.nodes[p].aux_span;
+    return is_mut_ref_param(parse_type_desc(db, text_of(db, sp), sp.file_id));
+}
+
+// Whether a call passes the variable `name` to a mutable reference parameter.
+fn call_writes_through_mut_ref(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, name: const u8[:]) -> bool {
+    var p = mut_ref_call_params(db, st, node_id);
+    var a = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        if is_mut_ref_param_node(db, p) {
+            let r = place_root(db, a);
+            if r >= 0 && trim_ascii_ws(text_of(db, db.nodes[r].span)) == name { return true; }
+        }
+        p = db.nodes[p].next;
+        a = db.nodes[a].next;
+    }
+    return false;
+}
+
+fn push_mut_ref_arg_roots(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, out: u8[..64][>..]&) {
+    var p = mut_ref_call_params(db, st, node_id);
+    var a = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        if is_mut_ref_param_node(db, p) { push_place_root(db, a, out); }
+        p = db.nodes[p].next;
+        a = db.nodes[a].next;
+    }
+}
+
+// The name a `for &x` loop binds, or "" for another loop.
+fn for_ref_binder(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    guard (db.nodes[node_id].flags & FOR_FLAG_REF) != 0 && db.nodes[node_id].extra_count > 0 else { return ""; }
+    let b = db.nodes[node_id].extra_start;
+    guard b >= 0 && b < db.nodes.len else { return ""; }
+    let n = trim_ascii_ws(text_of(db, db.nodes[b].span));
+    return if n == "_" { "" } else { n };
+}
+
+// Which assignments subtree_writes_root counts.
+const WRITES_NO_ASSIGN:  u8 = 0;  // none: only calls and loops write
+const WRITES_INTO:       u8 = 1;  // into the variable: `s[i] = v`, `s.f = v`
+const WRITES_ANY_ASSIGN: u8 = 2;  // and of the whole variable: `s = t`
+
+// Whether a subtree writes the variable `name`: an assignment (as `assigns`
+// says), a buffer method on it, a mutable reference argument, a `for &x`
+// loop over it whose body writes `x`. Assigning a slice variable another
+// slice (`s = s[1..]`) writes nothing through it.
+recursive fn subtree_writes_root(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    node_id: i32,
+    name:    const u8[:],
+    assigns: u8,
+) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len && name.len > 0 else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.AssignStmt && assigns != WRITES_NO_ASSIGN {
+        let lhs = text_of(db, db.nodes[node_id].span);
+        var at: i64 = 0;
+        for step in inc_i64(lhs.len) {
+            guard at <= lhs.len else { break; }
+            let root, whole, next = next_assign_target(lhs, at);
+            if root == name && (assigns == WRITES_ANY_ASSIGN || !whole) { return true; }
+            at = next;
+        }
+    }
+    if k == AstKind.UfcsCallExpr && is_buf_ufcs_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) {
+        let r = place_root(db, db.nodes[node_id].first);
+        if r >= 0 && trim_ascii_ws(text_of(db, db.nodes[r].span)) == name { return true; }
+    }
+    if (k == AstKind.CallExpr || k == AstKind.UfcsCallExpr) && call_writes_through_mut_ref(db, st, node_id, name) {
+        return true;
+    }
+    if k == AstKind.ForStmt {
+        let binder = for_ref_binder(db, node_id);
+        let iter_n = db.nodes[node_id].first;
+        let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
+        if binder.len > 0 {
+            let r = place_root(db, iter_n);
+            if r >= 0 && trim_ascii_ws(text_of(db, db.nodes[r].span)) == name && subtree_writes_root(db, st, body_n, binder, WRITES_ANY_ASSIGN) {
+                return true;
+            }
+            // The body's `name` is the binder, not the variable.
+            if binder == name { return subtree_writes_root(db, st, iter_n, name, assigns); }
+        }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_writes_root(db, st, child, name, assigns) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// The variables a subtree writes, by name (subtree_writes_root, rebinding
+// included). A name written in one scope counts in every scope, so the list
+// may hold more than is written.
+recursive fn collect_written_names(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, out: u8[..64][>..]&) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.AssignStmt {
+        let lhs = text_of(db, db.nodes[node_id].span);
+        var at: i64 = 0;
+        for step in inc_i64(lhs.len) {
+            guard at <= lhs.len else { break; }
+            let root, _, next = next_assign_target(lhs, at);
+            push_unique_name64(out, root);
+            at = next;
+        }
+    }
+    if k == AstKind.UfcsCallExpr && is_buf_ufcs_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) {
+        push_place_root(db, db.nodes[node_id].first, out);
+    }
+    if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr { push_mut_ref_arg_roots(db, st, node_id, out); }
+    if k == AstKind.ForStmt {
+        let binder = for_ref_binder(db, node_id);
+        let iter_n = db.nodes[node_id].first;
+        if binder.len > 0 && iter_n >= 0 && subtree_writes_root(db, st, db.nodes[iter_n].next, binder, WRITES_ANY_ASSIGN) {
+            push_place_root(db, iter_n, out);
+        }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        collect_written_names(db, st, child, out);
+        child = db.nodes[child].next;
+    }
+}
+
+// Whether a `let`, `var`, loop binder or match binder in a subtree declares
+// `name`. Lean refuses to shadow a variable bound `let mut`, which Goose
+// allows, so hiss binds a variable `let mut` only if nothing in its scope
+// declares its name again.
+recursive fn subtree_declares_name(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.LetDecl {
+        var rest = text_of(db, db.nodes[node_id].span);
+        for step in inc_i64(rest.len) {
+            let part, tail, has_comma = split_at_str(rest, ",");
+            if trim_ascii_ws(part) == name { return true; }
+            if !has_comma { break; }
+            rest = tail;
+        }
+    }
+    if k == AstKind.ForStmt {
+        var b = db.nodes[node_id].extra_start;
+        for bi in db.nodes[node_id].extra_count {
+            guard b >= 0 && b < db.nodes.len else { break; }
+            if trim_ascii_ws(text_of(db, db.nodes[b].span)) == name { return true; }
+            b = db.nodes[b].next;
+        }
+    }
+    if k == AstKind.MatchArm && db.nodes[node_id].extra_count > 0 {
+        let pat = db.nodes[node_id].extra_start;
+        if pat >= 0 && pat < db.nodes.len && db.nodes[pat].kind == AstKind.PatVariant {
+            let bn = db.nodes[pat].first;
+            if bn >= 0 && bn < db.nodes.len && trim_ascii_ws(text_of(db, db.nodes[bn].span)) == name { return true; }
+        }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_declares_name(db, child, name) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// Whether a statement after `node_id` in its block declares `name`, or
+// anything within one.
+fn later_declares_name(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
+    var cur = db.nodes[node_id].next;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if subtree_declares_name(db, cur, name) { return true; }
+        cur = db.nodes[cur].next;
+    }
+    return false;
+}
+
+// Whether values of a struct are of variable size (goose_spec.md §3.8,
+// §4.1): a field is a growable or variable-size array, a reference, or
+// such a struct. A slice is a fixed-size view: a struct holding one is
+// copied.
+recursive fn struct_is_nonfixed(db: const CompilerDb&, sym_id: i32, depth: i32) -> bool {
+    guard depth < 16 && sym_id >= 0 && sym_id < db.symbols.len else { return false; }
+    let node_id = db.symbols[sym_id].decl_node;
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    var f = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if db.nodes[f].kind == AstKind.FieldDecl {
+            let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span), db.nodes[f].aux_span.file_id);
+            let ak = ftd.array_kind;
+            if ftd.is_ref || ak == ArrayKind.Grow || ak == ArrayKind.GrowShrink || ak == ArrayKind.Var {
+                return true;
+            }
+            if ftd.kind == TyKind.Struct && struct_is_nonfixed(db, ftd.sym_id, inc_i32(depth)) { return true; }
+        }
+        f = db.nodes[f].next;
+    }
+    return false;
+}
+
+// A variable-size value (goose_spec.md §4.1): a growable or variable-size
+// array, or a struct holding one.
+fn node_is_nonfixed(db: const CompilerDb&, node_id: i32) -> bool {
+    let ak = db.nodes[node_id].array_kind;
+    if ak == ArrayKind.Grow || ak == ArrayKind.GrowShrink || ak == ArrayKind.Var { return true; }
+    let tk = db.nodes[node_id].ty_kind;
+    if tk == TyKind.GrowVec || tk == TyKind.GrowShrinkVec { return true; }
+    return tk == TyKind.Struct && struct_is_nonfixed(db, db.nodes[node_id].ty_sym, 0);
+}
+
+// A `let` or `var` that names another variable's storage (goose_spec.md
+// §4.1), which hiss writes as a copy:
+// - a view: a slice of an array, or a copy of a slice variable or field; a
+//   write into its elements reaches the array (assigning it another slice
+//   does not). An element assigned through a slice expression's binding is
+//   refused already, as a field or index assignment (sema/types.goose).
+// - a reference: taken with `&`, or a variable-size variable, field or
+//   element bound without a written type; every write reaches the original.
+fn check_reference_binding(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
+    let rhs = db.nodes[node_id].first;
+    let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    guard rhs >= 0 && rhs < db.nodes.len && slice_find(name, ",") < 0 else { return true; }
+    let rk = db.nodes[rhs].kind;
+    let is_place = rk == AstKind.Ident || rk == AstKind.FieldExpr || rk == AstKind.IndexExpr;
+    let is_slice_copy = is_place && db.nodes[rhs].array_kind == ArrayKind.Slice;
+    let is_addr = rk == AstKind.UnaryExpr && db.nodes[rhs].op_tok == TOK_AMP;
+    let has_ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span)).len > 0;
+    let is_ref = is_addr || (!has_ann && is_place && node_is_nonfixed(db, rhs));
+    let assigns = if is_ref { WRITES_ANY_ASSIGN } else if is_slice_copy { WRITES_INTO } else { WRITES_NO_ASSIGN };
+    guard is_ref || is_slice_copy || rk == AstKind.SliceExpr else { return true; }
+    guard subtree_writes_root(db, st, plan.body_node, name, assigns) else { return true; }
+    mark_skip_callee(plan, "write through reference binding ", name, db.nodes[node_id].span);
+    return false;
+}
+
+// A `for &x` loop whose body writes `x` writes the element back; that needs
+// a variable or field path to iterate, not an element, a slice or a call's
+// result.
+fn check_for_ref_target(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
+    let binder = for_ref_binder(db, node_id);
+    guard binder.len > 0 && (db.nodes[node_id].flags & FOR_FLAG_ELEM) != 0 else { return true; }
+    let iter_n = db.nodes[node_id].first;
+    let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
+    guard field_path_root(db, iter_n) < 0 && subtree_writes_root(db, st, body_n, binder, WRITES_ANY_ASSIGN) else { return true; }
+    mark_skip_callee(plan, "write through for &x binder over a value that is not a variable: ", binder, db.nodes[node_id].span);
+    return false;
+}
+
 fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let sp = db.nodes[node_id].span;
     if db.nodes[node_id].op_tok == TOK_REBIND {
@@ -1600,7 +1912,7 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
         mark_skip(plan, "unsupported local type", sp);
         return false;
     }
-    return true;
+    return check_reference_binding(db, st, plan, node_id);
 }
 
 fn check_op_constraint(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
@@ -1731,6 +2043,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if k == AstKind.StringLit { return true; }
     if k == AstKind.LetDecl { return check_let_constraint(db, st, plan, node_id); }
     if k == AstKind.AssignStmt { return check_assign_stmt(db, st, plan, node_id); }
+    if k == AstKind.ForStmt && !check_for_ref_target(db, st, plan, node_id) { return false; }
     if k == AstKind.IndexExpr || k == AstKind.SliceExpr {
         let base = db.nodes[node_id].first;
         if base < 0 || !is_slice_or_buf_ty(db.nodes[base].ty_kind) {
