@@ -9,6 +9,7 @@
 // CHECK: array 8 1 0 true 4
 // CHECK: lowered 122 0 99 7 124
 // CHECK: literals 122 0 122 0 false 9 1
+// CHECK: float 1.0 -2 44 -8446744073709551616 0 1.5 1.2 0.5 16777216.0 -1.0 0.0625
 
 // Expressions, literals and casts; translated to lean/HissTests/Gen/Expressions.lean.
 fn second(m: const u8[:]) -> u8 { return m[1]; }
@@ -140,6 +141,42 @@ fn circle(s: const u8[:], ok: bool) -> Shape { return Shape.Circle { r: if ok { 
 
 fn is_circle(sh: Shape) -> i64 { return match sh { Circle c => 1, Dot => 0, }; }
 
+// Integers meeting floats, float-to-integer casts (truncate, then wrap; NaN
+// and the infinities give 0), floats from literals at f32, float `/` and `%`.
+let QUARTER = 0.25;
+
+fn ratio(n: i64) -> f64 { return 0.5 * ((n - 4) / 36.0); }
+
+fn whole(f: f64) -> i64 { return f as! i64; }
+
+fn wrap_u8(f: f64) -> u8 { return f as! u8; }
+
+fn edges(z: f64) -> i64 {
+    let nan = z / z;
+    let inf = 1.0 / z;
+    return (nan as! i64) + (inf as! i64) + ((0.0 - inf) as! i64);
+}
+
+fn half32(n: i64) -> f32 { return n * 0.5; }
+
+fn mix32(x: f32, n: i32) -> f32 { return x * 0.1 + n; }
+
+fn quarter32(x: f32) -> f32 { return x * QUARTER; }
+
+fn near32(n: i64) -> f32 { return n; }
+
+fn fmod_neg(a: f64, b: f64) -> f64 { return a % b; }
+
+fn halve(n: i64) -> f64 {
+    var t: f64 = 0.0;
+    for i in n {
+        t += i;
+        t /= 2.0;
+    }
+    t %= 0.75;
+    return t;
+}
+
 fn main() {
     print("tail ", second_or_zero("ab"), " ", second_or_zero("a"), " ", tail_wraps(true), " ", tail_index("xyz", 1), " ", tail_index("xyz", 7));
     var b: u8[>..] = [1, 2, 3];
@@ -149,4 +186,5 @@ fn main() {
     print("array ", first_even(), " ", count_known("to"), " ", wide_sum(), " ", lit_wraps(), " ", pt_sum());
     print("lowered ", pick("z", true).b, " ", pick("", false).b, " ", pick_two("abc", true).b, " ", pick_two("", false).n, " ", wrapped("z", true));
     print("literals ", pick_pos("z", true).b, " ", pick_pos("", false).b, " ", pick_rest("z", true).a, " ", pick_rest("z", true).b, " ", pick_rest("z", true).c, " ", pick_rest("", false).a, " ", is_circle(circle("", false)));
+    print("float ", ratio(76), " ", whole(-2.9), " ", wrap_u8(300.7), " ", whole(1e19), " ", edges(0.0), " ", half32(3), " ", mix32(2.0, 1), " ", quarter32(2.0), " ", near32(16777217), " ", fmod_neg(-7.0, 3.0), " ", halve(5));
 }

@@ -159,6 +159,92 @@ def castChecked {α β : Type} [GooseInt α] [GooseInt β] (a : α) : Res β :=
   else
     .error .castRange
 
+/-- The two Goose float types, `f32` and `f64`, as Lean's `Float32` and `Float`
+(`docs/goose_spec.md` §3.1). Their arithmetic is Lean's IEEE-754 arithmetic; the
+conversions below follow §6.3 exactly. -/
+class GooseFloat (α : Type) where
+  /-- The float nearest an integer, an infinity beyond the range (§6.3). -/
+  ofInt : Int → α
+  /-- The value as an `f64`, which holds every `f32` exactly. -/
+  toFloat : α → Float
+  /-- The float nearest an `f64`, an infinity beyond the range (§6.3). -/
+  ofFloat : Float → α
+
+instance : GooseFloat Float where
+  ofInt := Float.ofInt
+  toFloat x := x
+  ofFloat x := x
+
+instance : GooseFloat Float32 where
+  ofInt := Float32.ofInt
+  toFloat := Float32.toFloat
+  ofFloat := Float.toFloat32
+
+/-- A finite `f64` as `m * 2^e` with an integer `m`, read off its IEEE-754 bits, so
+exactly; `none` for NaN and the infinities (`docs/goose_spec.md` §3.1). -/
+def floatParts (f : Float) : Option (Int × Int) :=
+  let bits := f.toBits
+  let expo := ((bits >>> 52) &&& 0x7FF).toNat
+  let frac := (bits &&& 0xFFFFFFFFFFFFF).toNat
+  if expo == 0x7FF then none
+  else
+    let m : Int := if expo == 0 then frac else frac + 2 ^ 52
+    some (if bits >>> 63 == 1 then -m else m, (if expo == 0 then 1 else (expo : Int)) - 1075)
+
+/-- A finite `f64` truncated toward zero, and whether that dropped a fraction; `none`
+for NaN and the infinities (`docs/goose_spec.md` §6.3). -/
+def floatTrunc (f : Float) : Option (Int × Bool) :=
+  (floatParts f).map fun (m, e) =>
+    if e ≥ 0 then (m * 2 ^ e.toNat, true)
+    else (m.tdiv (2 ^ (-e).toNat), m.tmod (2 ^ (-e).toNat) == 0)
+
+/-- Float-to-integer conversion, `x as T` in release builds and `x as! T` in every build
+(`docs/goose_spec.md` §6.3): truncate toward zero, then wrap into the target's width;
+NaN and the infinities give 0, as Goose's runtime defines them. -/
+def floatToInt {α β : Type} [GooseFloat α] [GooseInt β] (a : α) : β :=
+  match floatTrunc (GooseFloat.toFloat a) with
+  | some (t, _) => GooseInt.ofIntWrap t
+  | none => GooseInt.ofIntWrap 0
+
+/-- Float-to-integer conversion `x as T` in debug builds (`docs/goose_spec.md` §6.3):
+`.error .castRange` unless the float is an integer that the target holds. -/
+def floatToIntChecked {α β : Type} [GooseFloat α] [GooseInt β] (a : α) : Res β :=
+  match floatTrunc (GooseFloat.toFloat a) with
+  | some (t, true) =>
+    let out : β := GooseInt.ofIntWrap t
+    if GooseInt.toInt out == t then .ok out else .error .castRange
+  | _ => .error .castRange
+
+/-- Integer-to-float conversion, implicit or with `as` or `as!` (`docs/goose_spec.md`
+§6.3): the float nearest the integer, never checked. -/
+def intToFloat {α β : Type} [GooseInt α] [GooseFloat β] (a : α) : β :=
+  GooseFloat.ofInt (GooseInt.toInt a)
+
+/-- Float-to-float conversion (`docs/goose_spec.md` §6.3): `f32` to `f64` exactly, as
+the implicit widening; `f64` to the nearest `f32`, an infinity beyond its range. -/
+def floatCast {α β : Type} [GooseFloat α] [GooseFloat β] (a : α) : β :=
+  GooseFloat.ofFloat (GooseFloat.toFloat a)
+
+/-- C's `fmod` on `f64`, Goose's float `%` (`docs/goose_spec.md` §6.1, §6.2): `a -
+trunc(a / b) * b`, which an `f64` holds exactly, so computed on integers; it has
+`a`'s sign. NaN for a NaN, an infinite `a` or a zero `b`; `a` for an infinite `b`. -/
+def fmod64 (a b : Float) : Float :=
+  match floatParts a, floatParts b with
+  | some (ma, ea), some (mb, eb) =>
+    if mb == 0 then Float.nan
+    else if ma == 0 then a
+    else
+      let e := min ea eb
+      let r := (ma * 2 ^ (ea - e).toNat).tmod (mb * 2 ^ (eb - e).toNat)
+      if r == 0 then (if ma < 0 then -0.0 else 0.0) else Float.scaleB (Float.ofInt r) e
+  | some _, none => if b.isNaN then b else a
+  | none, _ => Float.nan
+
+/-- Goose's float `%` at either float type (`docs/goose_spec.md` §6.1): `fmod`, whose
+exact result the type holds. -/
+def fmod {α : Type} [GooseFloat α] (a b : α) : α :=
+  GooseFloat.ofFloat (fmod64 (GooseFloat.toFloat a) (GooseFloat.toFloat b))
+
 /-- Checked integer addition for debug-build semantics (`docs/goose_spec.md` §6.2).
 Signed overflow aborts with `.overflow`; unsigned arithmetic wraps in every build. -/
 def addChecked {α : Type} [GooseInt α] (a b : α) : Res α :=

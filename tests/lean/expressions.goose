@@ -31,6 +31,14 @@
 // CHECK: positional_lit_if_lowered_ok
 // CHECK: rest_lit_if_lowered_ok
 // CHECK: variant_lit_if_lowered_ok
+// CHECK: int_float_div_ok
+// CHECK: float_to_int_ok
+// CHECK: float_to_int_debug_ok
+// CHECK: int_to_float_debug_ok
+// CHECK: float_cast_ok
+// CHECK: float_literal_f32_ok
+// CHECK: float_global_f32_ok
+// CHECK: float_mod_ok
 
 import std;
 import hiss from "../..";
@@ -84,6 +92,8 @@ fn check_skip(src: const u8[:], out_needle: const u8[:], diag_needle: const u8[:
 
 fn main() {
     let rel = hiss::default_emit_options();
+    var dbg = hiss::default_emit_options();
+    dbg.debug_mode = true;
 
     // The last statement of a body, an `if` whose branches end in the
     // function's value, is typed like any other statement.
@@ -270,6 +280,57 @@ fn main() {
         "enum Shape { Circle { r: i64 }, Dot } fn f(s: const u8[:], ok: bool) -> Shape { return Shape.Circle { r: if ok { s[0] } else { 1 } }; }",
         "  return (Shape.Circle (r := _h0))",
         "variant_lit_if_lowered_ok",
+        rel,
+    );
+    // An integer meeting a float converts to it; a float converts to an
+    // integer by truncating and wrapping, checked by a debug `as`; float `/`
+    // and `%` do not abort.
+    check_emit(
+        "fn ratio(n: i64) -> f64 { return 0.5 * ((n - 4) / 36.0); }",
+        "def ratio (n : Int64) : Float := Id.run do\n  return 0.5 * ((Hiss.intToFloat (n - 4) : Float) / 36.0)",
+        "int_float_div_ok",
+        rel,
+    );
+    check_emit(
+        "fn whole(f: f64) -> i64 { return f as! i64; } fn small(f: f32) -> u8 { return f as u8; }",
+        "  return (Hiss.floatToInt (f : Float) : Int64)",
+        "float_to_int_ok",
+        rel,
+    );
+    check_emit(
+        "fn small(f: f64) -> i32 { return f as i32; }",
+        "def small (f : Float) : Res Int32 := do\n  return (← (Hiss.floatToIntChecked (f : Float) : Res Int32))",
+        "float_to_int_debug_ok",
+        dbg,
+    );
+    check_emit(
+        "fn tof(n: i64) -> f32 { return n as f32; }",
+        "def tof (n : Int64) : Float32 := Id.run do\n  return (Hiss.intToFloat n : Float32)",
+        "int_to_float_debug_ok",
+        dbg,
+    );
+    check_emit(
+        "fn narrow(x: f64) -> f32 { return x as f32; } fn widen(x: f32) -> f64 { return x; } fn lit() -> f32 { return 0.1 as f32; }",
+        "  return (Hiss.floatCast (x : Float) : Float32)\n\ndef widen (x : Float32) : Float := Id.run do\n  return (Hiss.floatCast x : Float)\n\ndef lit : Float32 := Id.run do\n  return (0.1 : Float32)",
+        "float_cast_ok",
+        rel,
+    );
+    check_emit(
+        "fn half(n: i64) -> f32 { return n * 0.5; } fn mix(x: f32, n: i32) -> f32 { return x * 0.1 + n; }",
+        "  return (Hiss.intToFloat n : Float32) * 0.5\n\ndef mix (x : Float32) (n : Int32) : Float32 := Id.run do\n  return (x * 0.1) + (Hiss.intToFloat n : Float32)",
+        "float_literal_f32_ok",
+        rel,
+    );
+    check_emit(
+        "let K = 0.25; let H = 1.0 / 3.0; fn k(x: f32) -> f32 { return x * K; } fn h() -> f64 { return H * 3.0; }",
+        "def K : Float := 0.25\n\ndef H : Float := 1.0 / 3.0\n\ndef k (x : Float32) : Float32 := Id.run do\n  return x * (Hiss.floatCast K : Float32)",
+        "float_global_f32_ok",
+        rel,
+    );
+    check_emit(
+        "fn m(a: f64, b: f64) -> f64 { var t = a % b; t /= 2.0; t %= 0.75; return t; }",
+        "def m (a : Float) (b : Float) : Float := Id.run do\n  let mut t := (Hiss.fmod a b)\n  t := t / (2.0)\n  t := Hiss.fmod t (0.75)",
+        "float_mod_ok",
         rel,
     );
 }

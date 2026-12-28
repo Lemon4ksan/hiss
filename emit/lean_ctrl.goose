@@ -737,6 +737,23 @@ fn write_field_inline(
     write_lean_member_ident(out, fname);
 }
 
+// The Hiss conversion of a cast or an implicit conversion (goose_spec.md
+// §6.3) from `src` to `dst`: Hiss.cast between integers, castChecked for a
+// debug `as`; to a float never checked, from one checked as an integer is.
+fn conv_fn_name(src: TyKind, dst: TyKind, checked: bool) -> const u8[:] {
+    if is_float_ty(dst) { return if is_float_ty(src) { "Hiss.floatCast" } else { "Hiss.intToFloat" }; }
+    if is_float_ty(src) { return if checked { "Hiss.floatToIntChecked" } else { "Hiss.floatToInt" }; }
+    return if checked { "Hiss.castChecked" } else { "Hiss.cast" };
+}
+
+// Whether a cast's operand gets its own type written: an integer one Lean
+// cannot infer (`255 % (1 << k) as! u8`: Hiss.cast, emod and shl are
+// polymorphic, so the literals' type would be open), and any float one, so
+// a float literal's type is never open either.
+fn cast_operand_ascribed(db: const CompilerDb&, lhs: i32, src_ty: TyKind) -> bool {
+    return is_float_ty(src_ty) || (is_int_ty(src_ty) && !int_expr_types_itself(db, lhs));
+}
+
 fn write_cast_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -745,8 +762,11 @@ fn write_cast_inline(
 ) {
     let lhs = db.nodes[node_id].first;
     let target_name = lean_scalar_type(text_of(db, db.nodes[node_id].aux_span));
+    let dst = db.nodes[node_id].ty_kind;
     let lk = if lhs >= 0 { db.nodes[lhs].kind } else { AstKind.Ident };
-    if lk == AstKind.IntLit || lk == AstKind.CharLit {
+    // A literal is written at the target type: a number nearest its value
+    // (`16777217 as f32`, `0.1 as f32` rounded once).
+    if lk == AstKind.IntLit || lk == AstKind.CharLit || (lk == AstKind.FloatLit && is_float_ty(dst)) {
         out.append("(");
         write_expr_atom(db, lhs, out);
         out.append(" : ");
@@ -754,25 +774,17 @@ fn write_cast_inline(
         out.append(")");
         return;
     }
-    // The operand's own type where Lean cannot infer it (`255 % (1 << k)`
-    // as! u8: Hiss.cast, emod and shl are polymorphic, so the literals'
-    // type would be open).
     // An untyped literal expression is an i64 in Goose.
     let src_ty = if db.nodes[lhs].ty_kind == TyKind.IntLit { TyKind.I64 } else { db.nodes[lhs].ty_kind };
-    let ascribe = is_int_ty(src_ty) && !int_expr_types_itself(db, lhs);
-    if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
-        out.append("(← (Hiss.castChecked ");
-        write_cast_operand_inline(db, st, lhs, ascribe, src_ty, out);
-        out.append(" : Res ");
-        out.append(target_name);
-        out.append("))");
-        return;
-    }
-    out.append("(Hiss.cast ");
+    let ascribe = cast_operand_ascribed(db, lhs, src_ty);
+    let checked = st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs && !is_float_ty(dst);
+    out.append(if checked { "(← (" } else { "(" });
+    out.append(conv_fn_name(src_ty, dst, checked));
+    out.append(" ");
     write_cast_operand_inline(db, st, lhs, ascribe, src_ty, out);
-    out.append(" : ");
+    out.append(if checked { " : Res " } else { " : " });
     out.append(target_name);
-    out.append(")");
+    out.append(if checked { "))" } else { ")" });
 }
 
 fn write_cast_operand_inline(
@@ -848,9 +860,19 @@ fn write_bin_inline(
         out.append(")");
         return;
     }
+    // Float `/` is IEEE division and `%` C's fmod; neither aborts
+    // (goose_spec.md §6.1).
+    let is_flt = is_float_ty(db.nodes[node_id].ty_kind);
+    if is_flt && op == TOK_DIV {
+        if paren { out.append("("); }
+        write_inline_expr(db, st, lhs, out, true);
+        out.append(" / ");
+        write_inline_expr(db, st, rhs, out, true);
+        if paren { out.append(")"); }
+        return;
+    }
     if op == TOK_DIV || op == TOK_MOD {
-        out.append("(← ");
-        out.append(if op == TOK_DIV { "Hiss.div " } else { "Hiss.emod " });
+        out.append(if is_flt { "(Hiss.fmod " } else if op == TOK_DIV { "(← Hiss.div " } else { "(← Hiss.emod " });
         write_inline_expr(db, st, lhs, out, true);
         out.append(" ");
         write_inline_expr(db, st, rhs, out, true);
@@ -1507,7 +1529,38 @@ recursive fn write_inline_expr(
         out.append(")");
         return;
     }
+    if is_float_ty(cty) && cty != db.nodes[node_id].ty_kind {
+        write_float_conv_inline(db, st, node_id, cty, out);
+        return;
+    }
     write_inline_raw(db, st, node_id, out, paren);
+}
+
+// An integer or f32 operand converted to a float type where it meets one
+// (goose_spec.md §6.3): `(n - 4) / 36.0` divides `n - 4` as an f64.
+recursive fn write_float_conv_inline(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    node_id: i32,
+    cty:     TyKind,
+    out:     u8[>..]&,
+) {
+    let src = db.nodes[node_id].ty_kind;
+    out.append("(");
+    out.append(conv_fn_name(src, cty, false));
+    out.append(" ");
+    if is_int_ty(src) && !int_expr_types_itself(db, node_id) {
+        out.append("(");
+        write_inline_raw(db, st, node_id, out, true);
+        out.append(" : ");
+        out.append(lean_ty_kind_name(src));
+        out.append(")");
+    } else {
+        write_inline_raw(db, st, node_id, out, true);
+    }
+    out.append(" : ");
+    out.append(lean_ty_kind_name(cty));
+    out.append(")");
 }
 
 fn bapp<B>(ec: EmitCtx&, dst: B&, src: const u8[:]) {
@@ -1688,6 +1741,16 @@ recursive fn lower_bin_expr(
     } else {
         ""
     };
+    let is_flt = is_float_ty(db.nodes[node_id].ty_kind);
+    if is_flt && (op == TOK_DIV || op == TOK_MOD) {
+        val.clear();
+        bapp(ec, val, if op == TOK_DIV { "((" } else { "(Hiss.fmod (" });
+        bapp(ec, val, lv[..]);
+        bapp(ec, val, if op == TOK_DIV { ") / (" } else { ") (" });
+        bapp(ec, val, rv[..]);
+        bapp(ec, val, "))");
+        return;
+    }
     var act: u8[..4096] = [];
     if dbg_fn.len > 0 || op == TOK_DIV || op == TOK_MOD {
         if dbg_fn.len > 0 { bapp(ec, act, dbg_fn); }
@@ -2158,14 +2221,18 @@ recursive fn lower_cast_expr(
     lower_expr_buf(db, st, ec, lhs, depth, out, lv);
     // An untyped literal expression is an i64 in Goose.
     let src_ty = if db.nodes[lhs].ty_kind == TyKind.IntLit { TyKind.I64 } else { db.nodes[lhs].ty_kind };
-    let ascribe = is_int_ty(src_ty) && !int_expr_types_itself(db, lhs);
-    if ascribe {
+    if cast_operand_ascribed(db, lhs, src_ty) {
         bapp(ec, lv, " : ");
         bapp(ec, lv, lean_ty_kind_name(src_ty));
     }
-    if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs {
+    let dst = db.nodes[node_id].ty_kind;
+    let checked = st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs && !is_float_ty(dst);
+    let conv = conv_fn_name(src_ty, dst, checked);
+    if checked {
         var act: u8[..4096] = [];
-        bapp(ec, act, "(Hiss.castChecked (");
+        bapp(ec, act, "(");
+        bapp(ec, act, conv);
+        bapp(ec, act, " (");
         bapp(ec, act, lv[..]);
         bapp(ec, act, ") : Res ");
         bapp(ec, act, tname);
@@ -2173,7 +2240,9 @@ recursive fn lower_cast_expr(
         finish_lowered(out, ec, depth, act[..], raw);
         return;
     }
-    bapp(ec, raw, "(Hiss.cast (");
+    bapp(ec, raw, "(");
+    bapp(ec, raw, conv);
+    bapp(ec, raw, " (");
     bapp(ec, raw, lv[..]);
     bapp(ec, raw, ") : ");
     bapp(ec, raw, tname);
@@ -2359,8 +2428,11 @@ recursive fn lower_expr_buf(
     }
     val.clear();
     let cty = db.nodes[node_id].coerce_ty;
-    if cty != TyKind.Unknown && is_int_ty(cty) {
-        bapp(ec, val, "(Hiss.cast ");
+    let src = db.nodes[node_id].ty_kind;
+    if (cty != TyKind.Unknown && is_int_ty(cty)) || (is_float_ty(cty) && cty != src) {
+        bapp(ec, val, "(");
+        bapp(ec, val, if is_int_ty(cty) { "Hiss.cast" } else { conv_fn_name(src, cty, false) });
+        bapp(ec, val, " ");
         bapp(ec, val, raw[..]);
         bapp(ec, val, " : ");
         bapp(ec, val, lean_ty_kind_name(cty));
