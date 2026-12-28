@@ -22,6 +22,8 @@
 // CHECK: field_default_rest_skip_ok
 // CHECK: field_default_const_skip_ok
 // CHECK: field_default_follow_ok
+// CHECK: rename_unused_ok
+// CHECK: rename_collision_ok
 
 import std;
 import os;
@@ -212,4 +214,33 @@ fn main() {
         exit(1);
     }
     print("field_default_follow_ok");
+
+    // A struct of another file of the namespace names its field type as the
+    // declaration does; following imports, a type nothing uses is not
+    // declared, and one of the same name elsewhere renames both alike.
+    var p_h:  u8[>..] = [];
+    var p_hc: u8[>..] = [];
+    var p_m:  u8[>..] = [];
+    join_dir(dir[..], "rnh.goose", p_h);
+    join_dir(dir[..], "rnhc.goose", p_hc);
+    join_dir(dir[..], "rnm.goose", p_m);
+    assert(write_file(p_h[..], "namespace h;\nstruct Span { pos: i64, end: i64 }\n"));
+    assert(write_file(p_hc[..], "namespace h;\nimport rnh;\nstruct Resp { body: Span, code: i64 }\nfn body_len(r: const Resp&) -> i64 { return r.body.end - r.body.pos; }\n"));
+    assert(write_file(p_m[..], "namespace m;\nstruct Span { x: i64 }\n"));
+    join_dir(dir[..], "rnmain.goose", p_main);
+    assert(write_file(p_main[..], "import rnm;\nimport rnhc;\nfn size(r: const h::Resp&) -> i64 { return h::body_len(r); }\n"));
+    let io2, clean2 = hiss::lean_of_file_opts(p_main[..], opts, out, diags);
+    if !io2 || !clean2 || !has_sub(out[..], "structure Span where") || !has_sub(out[..], "structure Resp where\n  body : Span\n") || has_sub(out[..], "m__Span") {
+        print("rename_unused_ok failed\n", diags[..], "\n", out[..]);
+        exit(1);
+    }
+    print("rename_unused_ok");
+    join_dir(dir[..], "rnmain2.goose", p_main);
+    assert(write_file(p_main[..], "import rnm;\nimport rnhc;\nfn size(r: const h::Resp&) -> i64 { return h::body_len(r); }\nfn mx(s: m::Span) -> i64 { let d = default<m::Span>(); return s.x + d.x; }\n"));
+    let io3, clean3 = hiss::lean_of_file_opts(p_main[..], opts, out, diags);
+    if !io3 || !clean3 || !has_sub(out[..], "structure Resp where\n  body : h__Span\n") || !has_sub(out[..], "def mx (s : m__Span) : Int64") || !has_sub(out[..], "let d := (default : m__Span)") {
+        print("rename_collision_ok failed\n", diags[..], "\n", out[..]);
+        exit(1);
+    }
+    print("rename_collision_ok");
 }

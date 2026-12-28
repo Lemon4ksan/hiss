@@ -2324,7 +2324,7 @@ fn write_const_decl(
             var chunk_base: u8[>..] = [];
             write_lean_sym_ident(db, sym_id, col, name);
             write_sym_unquoted_base(db, sym_id, col, chunk_base);
-            write_chunked_array_nodes(db, st, name[..], chunk_base[..], raw_ty, rhs, out);
+            write_chunked_array_nodes(db, st, name[..], chunk_base[..], raw_ty, sym.type_span.file_id, rhs, out);
             return true;
         }
     }
@@ -2360,6 +2360,7 @@ fn write_chunked_array_nodes(
     name:       const u8[:],
     chunk_base: const u8[:],
     raw_ty:     const u8[:],
+    ty_file:    i32,
     rhs:        i32,
     out:        u8[>..]&,
 ) {
@@ -2379,7 +2380,7 @@ fn write_chunked_array_nodes(
             out.append("_c");
             format_int(out, chunk_idx);
             out.append(" : ");
-            write_lean_type(raw_ty, out);
+            write_lean_type_sym(db, st, ty_file, raw_ty, out);
             out.append(" := #[");
             opened = true;
             in_chunk = 0;
@@ -2395,7 +2396,7 @@ fn write_chunked_array_nodes(
     out.append("def ");
     out.append(name);
     out.append(" : ");
-    write_lean_type(raw_ty, out);
+    write_lean_type_sym(db, st, ty_file, raw_ty, out);
     out.append(" := (#[");
     for ci in inc_i32(chunk_idx) {
         if ci > 0 { out.append(", "); }
@@ -2404,7 +2405,7 @@ fn write_chunked_array_nodes(
         format_int(out, ci);
     }
     out.append("] : Array (");
-    write_lean_type(raw_ty, out);
+    write_lean_type_sym(db, st, ty_file, raw_ty, out);
     out.append(")).flatten\n\n");
 }
 
@@ -2421,9 +2422,12 @@ fn emit_push_unique_i32(xs: i32[>..]&, v: i32) {
     }
 }
 
+// The types a type names, resolved where it is written: a bare name may
+// be a type of several namespaces (goose_spec.md §11.1).
 recursive fn collect_type_deps_from_str(
     db:       const CompilerDb&,
     raw_ty:   const u8[:],
+    file_id:  i32,
     extra_ty: i32[>..]&,
     depth:    i32,
 ) {
@@ -2432,15 +2436,20 @@ recursive fn collect_type_deps_from_str(
     if slice_ends_with(t, "]") {
         let lb = find_outer_bracket(t);
         if lb > 0 {
-            collect_type_deps_from_str(db, t[..lb], extra_ty, depth);
+            collect_type_deps_from_str(db, t[..lb], file_id, extra_ty, depth);
             return;
         }
     }
-    let td = parse_type_desc(db, t);
+    let td = parse_type_desc(db, t, file_id);
     guard (td.kind == TyKind.Struct || td.kind == TyKind.Enum) && td.sym_id >= 0 && td.sym_id < db.symbols.len else {
         return;
     }
-    let sid = td.sym_id;
+    collect_type_deps_from_sym(db, td.sym_id, extra_ty, depth);
+}
+
+// A struct or enum after the types of its fields.
+recursive fn collect_type_deps_from_sym(db: const CompilerDb&, sid: i32, extra_ty: i32[>..]&, depth: i32) {
+    guard depth < 8 && sid >= 0 && sid < db.symbols.len else { return; }
     if list_has_i32(extra_ty[..], sid) { return; }
     let dnode = db.symbols[sid].decl_node;
     if dnode >= 0 && dnode < db.nodes.len {
@@ -2448,7 +2457,8 @@ recursive fn collect_type_deps_from_str(
         for step in db.nodes.len {
             guard f >= 0 && f < db.nodes.len else { break; }
             if db.nodes[f].kind == AstKind.FieldDecl {
-                collect_type_deps_from_str(db, text_of(db, db.nodes[f].aux_span), extra_ty, add_i32(depth, 1));
+                let fsp = db.nodes[f].aux_span;
+                collect_type_deps_from_str(db, text_of(db, fsp), fsp.file_id, extra_ty, add_i32(depth, 1));
             }
             f = db.nodes[f].next;
         }
@@ -2467,7 +2477,7 @@ recursive fn collect_node_deps(
     if n.ty_sym >= 0 && n.ty_sym < db.symbols.len {
         let sk = db.symbols[n.ty_sym].kind;
         if sk == SymKind.StructSym || sk == SymKind.EnumSym {
-            collect_type_deps_from_str(db, text_of(db, db.symbols[n.ty_sym].name_span), extra_ty, 0);
+            collect_type_deps_from_sym(db, n.ty_sym, extra_ty, 0);
         }
     }
     if n.ref_sym >= 0 && n.ref_sym < db.symbols.len {
@@ -2477,10 +2487,10 @@ recursive fn collect_node_deps(
         }
     }
     if n.kind == AstKind.ParamDecl || n.kind == AstKind.FieldDecl || n.kind == AstKind.LetDecl {
-        collect_type_deps_from_str(db, text_of(db, n.aux_span), extra_ty, 0);
+        collect_type_deps_from_str(db, text_of(db, n.aux_span), n.aux_span.file_id, extra_ty, 0);
     }
     if n.kind == AstKind.StructLit {
-        collect_type_deps_from_str(db, text_of(db, n.span), extra_ty, 0);
+        collect_type_deps_from_str(db, text_of(db, n.span), n.span.file_id, extra_ty, 0);
     }
     var child = n.first;
     for step in db.nodes.len {
@@ -2501,7 +2511,8 @@ fn gather_all_deps(
     for ti in st.topo.len {
         let p = st.plans[st.topo[ti]];
         collect_node_deps(db, p.fn_node, all_ty, all_cst);
-        collect_type_deps_from_str(db, text_of(db, db.nodes[p.fn_node].aux_span), all_ty, 0);
+        let rsp = db.nodes[p.fn_node].aux_span;
+        collect_type_deps_from_str(db, text_of(db, rsp), rsp.file_id, all_ty, 0);
     }
     var idx: i64 = 0;
     for step in db.symbols.len {
@@ -2509,7 +2520,8 @@ fn gather_all_deps(
         let cid = all_cst[idx];
         let cnode = db.symbols[cid].decl_node;
         if cnode >= 0 && cnode < db.nodes.len {
-            collect_type_deps_from_str(db, text_of(db, db.symbols[cid].type_span), all_ty, 0);
+            let tsp = db.symbols[cid].type_span;
+            collect_type_deps_from_str(db, text_of(db, tsp), tsp.file_id, all_ty, 0);
             collect_node_deps(db, db.nodes[cnode].first, all_ty, all_cst);
         }
         idx = inc_i64(idx);
@@ -2555,7 +2567,7 @@ fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: co
 
 fn emit_lean_module(
     db:          const CompilerDb&,
-    st:          const AnalysisState&,
+    st:          AnalysisState&,
     version_str: const u8[:],
     path:        const u8[:],
     ns_override: const u8[:],
@@ -2599,6 +2611,13 @@ fn emit_lean_module(
     var all_ty:  i32[>..] = [];
     var all_cst: i32[>..] = [];
     gather_all_deps(db, st, all_ty, all_cst);
+    // What the module declares is what every use consults, so that a name
+    // mangled for a namespace collision (sym_has_emitted_ns_collision) is
+    // mangled alike in its declaration and its uses.
+    st.used_types.clear();
+    for ti in all_ty.len { st.used_types.push(all_ty[ti]); }
+    st.used_consts.clear();
+    for ci in all_cst.len { st.used_consts.push(all_cst[ci]); }
     for ci in all_cst.len {
         if !is_const_array_sym(db, all_cst[ci]) {
             let _ = write_const_decl(db, st, all_cst[..], all_cst[ci], out);
