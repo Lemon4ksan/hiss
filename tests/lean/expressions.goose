@@ -9,6 +9,9 @@
 // CHECK: if_return_operand_skip_ok
 // CHECK: if_return_literal_skip_ok
 // CHECK: if_return_value_ok
+// CHECK: move_from_slice_skip_ok
+// CHECK: block_value_skip_ok
+// CHECK: block_value_single_ok
 // CHECK: unsigned_index_ok
 // CHECK: unsigned_set_ok
 // CHECK: unsigned_slice_ok
@@ -115,6 +118,27 @@ fn main() {
         "fn r(s: const u8[:], ok: bool) -> u8 { return if ok { return 9; } else { s[0] }; }",
         "  let _h0 ← if ok then do\n    pure (9)\n  else do",
         "if_return_value_ok",
+        rel,
+    );
+    // Two constructs hiss cannot write, which a typed array literal reaches:
+    // `move_from` into a slice (the copy would have to reach the array it
+    // views) and a block with statements used as a value.
+    check_skip(
+        "fn f() -> i64 { var a = [1, 2]; a[..].move_from(a[..1]); return a[1]; }",
+        "-- hiss: skipped f: unsupported move_from into a slice",
+        "move_from into a slice",
+        "move_from_slice_skip_ok",
+    );
+    check_skip(
+        "fn d(s: const u8[:]) -> u8 { var n: i64 = 0; return s[{ n++; 1 }]; }",
+        "-- hiss: skipped d: unsupported block with statements as a value",
+        "block with statements as a value",
+        "block_value_skip_ok",
+    );
+    check_emit(
+        "fn e(k: i64) -> i64 { return { k + 1 }; }",
+        "  return k + 1",
+        "block_value_single_ok",
         rel,
     );
     // An index, a slice bound or a count of any integer type is an Int64

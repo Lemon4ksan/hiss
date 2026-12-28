@@ -1140,6 +1140,13 @@ fn check_buf_ufcs_node(db: const CompilerDb&, plan: FnPlan&, node_id: i32, name:
     let is_move = name == "move_from" && recv >= 0 && is_slice_or_buf_ty(db.nodes[recv].ty_kind);
     guard is_buf_recv || is_move else { return false; }
     let sp = db.nodes[node_id].span;
+    // Into a slice (`a[..].move_from(b)`, a `u8[:]` parameter) the copy
+    // would have to reach the array the slice views, which hiss does not
+    // model; the emitter writes `move_from` into a buffer variable only.
+    if is_move && !is_buf_recv {
+        mark_skip(plan, "move_from into a slice", sp);
+        return true;
+    }
     if recv_is_const_buf(db, plan.fn_node, recv) {
         mark_skip(plan, "mutating method on const buffer", sp);
         return true;
@@ -1260,9 +1267,26 @@ fn is_supported_defer(db: const CompilerDb&, node_id: i32) -> bool {
     return !block_has_defer_hazard(db, inner);
 }
 
+// A `{ ... }` block the emitter writes: one that is a statement of a block,
+// or a value with nothing in it but its value, written as that value. A
+// block used as a value with statements before it (`a[{ n++; 1 }]`, `let y
+// = { let t = k; t * 3 };`) is not translated.
+fn block_expr_is_written(db: const CompilerDb&, node_id: i32) -> bool {
+    let p = db.nodes[node_id].parent;
+    if p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.Block { return true; }
+    let blk = db.nodes[node_id].first;
+    guard blk >= 0 && blk < db.nodes.len && db.nodes[blk].kind == AstKind.Block else { return false; }
+    let inner = db.nodes[blk].first;
+    return inner >= 0 && inner < db.nodes.len && db.nodes[inner].next < 0 && !is_stmt_only_kind(db.nodes[inner].kind);
+}
+
 fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
+    if k == AstKind.BlockExpr && !block_expr_is_written(db, node_id) {
+        mark_skip(plan, "block with statements as a value", sp);
+        return true;
+    }
     if k == AstKind.SliceExpr {
         let base = db.nodes[node_id].first;
         if base < 0 || !is_slice_or_buf_ty(db.nodes[base].ty_kind) {
