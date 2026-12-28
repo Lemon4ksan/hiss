@@ -46,6 +46,11 @@
 // CHECK: named_const_neg_pattern_ok
 // CHECK: named_const_float_ok
 // CHECK: named_const_default_ok
+// CHECK: overload_float_args_ok
+// CHECK: overload_int_args_ok
+// CHECK: overload_result_widened_ok
+// CHECK: overload_literal_arg_ok
+// CHECK: overload_float_literal_ok
 
 import std;
 import hiss from "../..";
@@ -382,6 +387,39 @@ fn main() {
         "let SZ = 15; struct D { len: u8 = SZ, n: i64 = 0 } fn get(d: D) -> u8 { return d.len; }",
         "  len : UInt8 := (Hiss.cast SZ : UInt8)",
         "named_const_default_ok",
+        rel,
+    );
+    // A call to one of same-arity overloads is typed against the overload
+    // its arguments' types pick, as the plan is: an f32 argument of an
+    // f64/f32 pair stays f32, an i32 one of an i64/i32 pair stays i32.
+    check_emit(
+        "fn half(x: f64) -> f64 { return x * 0.5; } fn half(x: f32) -> f32 { return x * 0.5; } fn h32(a: f32) -> f32 { return half(a); } fn h64(b: f64) -> f64 { return half(b); }",
+        "def h32 (a : Float32) : Float32 := Id.run do\n  return half__f32 a\n\ndef h64 (b : Float) : Float := Id.run do\n  return half__f64 b",
+        "overload_float_args_ok",
+        rel,
+    );
+    check_emit(
+        "fn twice(x: i64) -> i64 { return x * 2; } fn twice(x: i32) -> i32 { return x * 2; } fn t32(a: i32) -> i32 { return twice(a); } fn t64(b: i64) -> i64 { return twice(b); }",
+        "def t32 (a : Int32) : Int32 := Id.run do\n  return twice__i32 a\n\ndef t64 (b : Int64) : Int64 := Id.run do\n  return twice__i64 b",
+        "overload_int_args_ok",
+        rel,
+    );
+    check_emit(
+        "fn twice(x: i64) -> i64 { return x * 2; } fn twice(x: i32) -> i32 { return x * 2; } fn both(a: i32, b: i64) -> i64 { return twice(a) + twice(b); }",
+        "  return (Hiss.cast (twice__i32 a) : Int64) + (twice__i64 b)",
+        "overload_result_widened_ok",
+        rel,
+    );
+    check_emit(
+        "fn half(x: f64) -> f64 { return x * 0.5; } fn half(x: f32) -> f32 { return x * 0.5; } fn q(a: f32) -> f32 { return half(a * 0.5); }",
+        "  return half__f32 (a * 0.5)",
+        "overload_literal_arg_ok",
+        rel,
+    );
+    check_emit(
+        "fn tag(x: f32) -> i64 { return 32; } fn tag(x: f64) -> i64 { return 64; } fn lit_tag() -> i64 { return tag(0.5); }",
+        "def lit_tag : Int64 := Id.run do\n  return tag__f64 0.5",
+        "overload_float_literal_ok",
         rel,
     );
 }

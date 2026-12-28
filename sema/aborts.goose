@@ -718,51 +718,6 @@ fn find_plan_by_name(db: const CompilerDb&, st: const AnalysisState&, name: cons
     return if has_ns { -1 } else { first_leaf };
 }
 
-// Scores how well a call's arguments match a function plan's parameter types:
-// 0 = incompatible, 1 = compatible via widening/decay/literal, 2 = exact.
-fn plan_param_sig_score(db: const CompilerDb&, fn_node: i32, call_node: i32) -> i32 {
-    var p = db.nodes[fn_node].first;
-    var a = db.nodes[call_node].first;
-    var score: i32 = 2;
-    for step in db.nodes.len {
-        let has_p = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl;
-        let has_a = a >= 0 && a < db.nodes.len;
-        if !has_p && !has_a { return score; }
-        // A parameter the call leaves to its default (goose_spec.md §7.1).
-        if has_p && !has_a { return if (db.nodes[p].extra_flags & PARAM_FLAG_HAS_DEFAULT) != 0 { score } else { 0 }; }
-        if has_p != has_a { return 0; }
-        let ptd = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
-        let aty = db.nodes[a].ty_kind;
-        // Which struct or enum, where both sides know it: overloads on
-        // `const Tea&` and `const Xtea&` differ only there.
-        let asym = db.nodes[a].ty_sym;
-        if (aty == TyKind.Struct || is_enum_or_variant_ty(aty)) && ptd.kind == aty && asym >= 0 && ptd.sym_id >= 0 && asym != ptd.sym_id {
-            return 0;
-        }
-        let aak = db.nodes[a].array_kind;
-        if aak != ArrayKind.None && ptd.array_kind != ArrayKind.None {
-            if ptd.array_kind != aak {
-                if ptd.array_kind == ArrayKind.Slice { score = 1; }
-                else { return 0; }
-            } else if ptd.array_kind == ArrayKind.Fixed && ptd.static_len >= 0 && db.nodes[a].arr_len >= 0 && ptd.static_len != db.nodes[a].arr_len {
-                return 0;
-            }
-        }
-        if db.nodes[a].kind == AstKind.IntLit || aty == TyKind.Unknown || aty == TyKind.IntLit {
-            score = 1;
-        } else if ptd.kind != aty {
-            if (is_int_ty(ptd.kind) && can_implicitly_widen(aty, ptd.kind)) || (is_float_ty(ptd.kind) && (is_int_ty(aty) || aty == TyKind.F32)) {
-                score = 1;
-            } else {
-                return 0;
-            }
-        }
-        p = db.nodes[p].next;
-        a = db.nodes[a].next;
-    }
-    return score;
-}
-
 fn plan_param_sig_matches_call(db: const CompilerDb&, fn_node: i32, call_node: i32) -> bool {
     return plan_param_sig_score(db, fn_node, call_node) > 0;
 }
