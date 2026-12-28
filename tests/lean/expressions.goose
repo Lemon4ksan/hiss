@@ -6,6 +6,9 @@
 // CHECK: tail_if_len_ok
 // CHECK: tail_if_let_ok
 // CHECK: tail_if_index_ok
+// CHECK: if_return_operand_skip_ok
+// CHECK: if_return_literal_skip_ok
+// CHECK: if_return_value_ok
 // CHECK: unsigned_index_ok
 // CHECK: unsigned_set_ok
 // CHECK: unsigned_slice_ok
@@ -55,6 +58,21 @@ fn check_emit(
     print(label);
 }
 
+fn check_skip(src: const u8[:], out_needle: const u8[:], diag_needle: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    let clean = hiss::lean_of_source("bad.goose", src, "", out, diags);
+    if clean {
+        print(label, " unexpectedly clean\n", out[..]);
+        exit(1);
+    }
+    if !has_sub(out[..], out_needle) || !has_sub(diags[..], diag_needle) {
+        print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
+}
+
 fn main() {
     let rel = hiss::default_emit_options();
 
@@ -76,6 +94,27 @@ fn main() {
         "fn at(s: const u8[:], i: u32) -> u8 { if i < 3 { s[i] } else if s.len > 0 { s[0] } else { 0 } }",
         "    return (← Hiss.get s (Hiss.cast i : Int64))\n  else\n    if (Hiss.len s) > 0 then",
         "tail_if_index_ok",
+        rel,
+    );
+    // An `if` with a branch that returns, used as an operand or in a literal,
+    // is skipped: lowered, the return would be taken for the `if`'s value.
+    // As a `let` initializer or a whole returned value it is translated.
+    check_skip(
+        "fn g(s: const u8[:], ok: bool) -> u8 { return 1 + (if ok { return 9; } else { s[0] }); }",
+        "-- hiss: skipped g: unsupported return inside an if expression",
+        "return inside an if expression",
+        "if_return_operand_skip_ok",
+    );
+    check_skip(
+        "struct Out { n: i64, b: u8 } fn f(s: const u8[:], ok: bool) -> u8 { let o = Out { n: 1, b: if ok { return 9; } else { s[0] } }; return o.b; }",
+        "-- hiss: skipped f: unsupported return inside an if expression",
+        "return inside an if expression",
+        "if_return_literal_skip_ok",
+    );
+    check_emit(
+        "fn r(s: const u8[:], ok: bool) -> u8 { return if ok { return 9; } else { s[0] }; }",
+        "  let _h0 ← if ok then do\n    pure (9)\n  else do",
+        "if_return_value_ok",
         rel,
     );
     // An index, a slice bound or a count of any integer type is an Int64

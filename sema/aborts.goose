@@ -1697,9 +1697,53 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     return true;
 }
 
+recursive fn subtree_has_return(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    if db.nodes[node_id].kind == AstKind.ReturnStmt { return true; }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_has_return(db, child) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// Where an `if` expression may have a branch that returns: a `let` or `var`
+// initializer (write_let_stmt writes the `if` as a statement) or the whole
+// value of a `return`, through `else if` chains. Elsewhere it is lowered as
+// an operand, and the branch's return would be taken for the `if`'s value:
+// `1 + (if ok { return 9; } else { s[0] })` gave 10, where Goose returns 9.
+fn if_return_is_handled(db: const CompilerDb&, node_id: i32) -> bool {
+    var cur = node_id;
+    for step in db.nodes.len {
+        let p = db.nodes[cur].parent;
+        guard p >= 0 && p < db.nodes.len else { return false; }
+        let pk = db.nodes[p].kind;
+        if pk == AstKind.LetDecl { return db.nodes[p].first == cur; }
+        if pk == AstKind.ReturnStmt { return db.nodes[p].first == cur && db.nodes[cur].next < 0; }
+        guard pk == AstKind.IfExpr && db.nodes[p].first != cur else { return false; }
+        cur = p;
+    }
+    return false;
+}
+
+fn check_if_expr_return(plan: FnPlan&, db: const CompilerDb&, node_id: i32) -> bool {
+    let cond_n = db.nodes[node_id].first;
+    let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+    let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
+    guard subtree_has_return(db, then_n) || subtree_has_return(db, else_n) else { return true; }
+    guard if_return_is_handled(db, node_id) else {
+        mark_skip(plan, "return inside an if expression", db.nodes[node_id].span);
+        return false;
+    }
+    return true;
+}
+
 fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
+    if k == AstKind.IfExpr && !check_if_expr_return(plan, db, node_id) { return false; }
     if k == AstKind.ReturnStmt && (db.nodes[node_id].flags & RET_FLAG_FROM) != 0 {
         plan.uses_long_return = true;
         return true;
