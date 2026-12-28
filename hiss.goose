@@ -572,6 +572,7 @@ fn prepare_and_analyze_db(
     var mono_nodes:     i32[>..] = [];
     monomorphize_generics(cdb, mono_templates, mono_nodes);
     type_check_all_functions(cdb);
+    classify_consts(cdb, opts.debug_mode);
     analyze_functions_mono(cdb, st, opts.fn_filter[..], mono_templates[..], mono_nodes[..]);
     settle_emit_skips(cdb, st);
     return !config_has_overflow(cfg);

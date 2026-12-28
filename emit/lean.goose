@@ -2489,14 +2489,28 @@ fn write_type_decl(
     }
 }
 
-fn infer_const_lean_type(db: const CompilerDb&, rhs: i32) -> const u8[:] {
-    let rk = db.nodes[rhs].kind;
-    if rk == AstKind.StringLit { return "Array UInt8"; }
-    if rk == AstKind.BoolLit { return "Bool"; }
-    if rk == AstKind.FloatLit || is_float_ty(db.nodes[rhs].ty_kind) { return "Float"; }
-    // Not by its value's bits: -3 and 1 << 63 are i64 constants.
-    if int_const_is_u64(db, rhs) { return "UInt64"; }
-    return "Int64";
+// The type of a constant without a written one: its initializer's
+// (const_value_desc). A named constant (an integer constant expression) is
+// an Int64, or a UInt64 where a literal above i64.max decides it, not by its
+// value's bits: -3 and 1 << 63 are i64 constants (goose_spec.md §3.1). False
+// for a type hiss does not write, which classify_consts leaves out.
+fn write_untyped_const_type(db: const CompilerDb&, st: const AnalysisState&, sym: i32, rhs: i32, out: u8[>..]&) -> bool {
+    let td = const_value_desc(db, sym);
+    if td.kind == TyKind.IntLit {
+        out.append(if int_const_is_u64(db, rhs) { "UInt64" } else { "Int64" });
+        return true;
+    }
+    if is_scalar_ty_kind(td.kind) {
+        out.append(lean_ty_kind_name(td.kind));
+        return true;
+    }
+    if td.kind == TyKind.ByteSlice && td.array_kind == ArrayKind.Slice {
+        out.append("Array UInt8");
+        return true;
+    }
+    guard (td.kind == TyKind.Struct || td.kind == TyKind.Enum) && td.sym_id >= 0 && td.sym_id < db.symbols.len else { return false; }
+    write_lean_sym_ident(db, td.sym_id, sym_has_emitted_ns_collision(db, st, td.sym_id), out);
+    return true;
 }
 
 // The type of an array constant without a written one: an array of the
@@ -2547,12 +2561,14 @@ fn write_const_decl(
             return true;
         }
     }
-    out.append("def ");
-    write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), out);
-    out.append(" : ");
-    if raw_ty.len > 0 { write_lean_type_sym(db, st, sym.type_span.file_id, raw_ty, out); }
-    else if (db.nodes[rhs].flags & ARRAY_LIT_FLAG_SELF_TY) != 0 { write_own_array_lean_type(db, st, rhs, out); }
-    else { out.append(infer_const_lean_type(db, rhs)); }
+    var head: u8[>..] = [];
+    head.append("def ");
+    write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), head);
+    head.append(" : ");
+    if raw_ty.len > 0 { write_lean_type_sym(db, st, sym.type_span.file_id, raw_ty, head); }
+    else if (db.nodes[rhs].flags & ARRAY_LIT_FLAG_SELF_TY) != 0 { write_own_array_lean_type(db, st, rhs, head); }
+    else if !write_untyped_const_type(db, st, sym_id, rhs, head) { return false; }
+    out.append(head[..]);
     out.append(" := ");
     write_inline_expr(db, st, rhs, out, false);
     out.append("\n\n");
@@ -2700,11 +2716,8 @@ recursive fn collect_node_deps(
             collect_type_deps_from_sym(db, n.ty_sym, extra_ty, 0);
         }
     }
-    if n.ref_sym >= 0 && n.ref_sym < db.symbols.len {
-        let sym = db.symbols[n.ref_sym];
-        if sym.kind == SymKind.ConstSym && !sym.is_var {
-            emit_push_unique_i32(extra_cst, n.ref_sym);
-        }
+    if const_is_declared(db, n.ref_sym) {
+        emit_push_unique_i32(extra_cst, n.ref_sym);
     }
     if n.kind == AstKind.ParamDecl || n.kind == AstKind.FieldDecl || n.kind == AstKind.LetDecl {
         collect_type_deps_from_str(db, text_of(db, n.aux_span), n.aux_span.file_id, extra_ty, 0);
@@ -2885,20 +2898,17 @@ fn emit_lean_module(
     for ti in all_ty.len { st.used_types.push(all_ty[ti]); }
     st.used_consts.clear();
     for ci in all_cst.len { st.used_consts.push(all_cst[ci]); }
+    // Scalar and string constants first, which struct field defaults may
+    // name, then the types, then the constants of a struct, an enum or an
+    // array type, or naming one (const_is_late), each after what it names.
     for ci in all_cst.len {
-        if !is_const_array_sym(db, all_cst[ci]) {
-            let _ = write_const_decl(db, st, all_cst[..], all_cst[ci], out);
-        }
+        if !const_is_late(db, all_cst[ci]) && !write_const_decl(db, st, all_cst[..], all_cst[ci], out) { any_skipped = true; }
     }
     for ti in all_ty.len {
         write_type_decl(db, st, all_ty[..], all_ty[ti], out);
     }
     for ci in all_cst.len {
-        if is_const_array_sym(db, all_cst[ci]) {
-            if !write_const_decl(db, st, all_cst[..], all_cst[ci], out) {
-                any_skipped = true;
-            }
-        }
+        if const_is_late(db, all_cst[ci]) && !write_const_decl(db, st, all_cst[..], all_cst[ci], out) { any_skipped = true; }
     }
     var fn_buf:  u8[>..] = [];
     var err_buf: u8[>..] = [];

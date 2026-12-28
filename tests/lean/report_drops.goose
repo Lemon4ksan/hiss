@@ -11,6 +11,20 @@
 // CHECK: alias_array_use_skip_ok
 // CHECK: alias_target_skip_ok
 // CHECK: alias_fn_filter_ok
+// CHECK: const_struct_ok
+// CHECK: const_enum_ok
+// CHECK: const_cast_ok
+// CHECK: const_bool_ok
+// CHECK: const_string_typed_ok
+// CHECK: const_default_ok
+// CHECK: const_field_default_order_ok
+// CHECK: const_call_skip_ok
+// CHECK: const_div_skip_ok
+// CHECK: const_chain_skip_ok
+// CHECK: const_debug_skip_ok
+// CHECK: const_type_skip_ok
+// CHECK: const_variant_skip_ok
+// CHECK: global_read_skip_ok
 
 import std;
 import os;
@@ -32,6 +46,19 @@ fn translate(src: const u8[:], filter: const u8[:], out: u8[>..]&, diags: u8[>..
     var opts = hiss::default_emit_options();
     for b in filter { opts.fn_filter.push(b); }
     return hiss::lean_of_source_opts("inline.goose", src, opts, out, diags);
+}
+
+// Translated with --mode debug, something left out, as check_skip.
+fn check_skip_debug(src: const u8[:], diag_needle: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    var opts = hiss::default_emit_options();
+    opts.debug_mode = true;
+    if hiss::lean_of_source_opts("inline.goose", src, opts, out, diags) || !has_sub(diags[..], diag_needle) {
+        print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
 }
 
 // Translated with nothing left out, the module holding `needle`.
@@ -120,4 +147,80 @@ fn main() {
     );
     // --fn: only what the selected functions use, which an alias never is.
     check_lacks("type Meters = i64; fn m(x: Meters) -> Meters { return x + 1; }", "m", "abbrev", "alias_fn_filter_ok");
+    // A constant is declared at its initializer's type, after the types it names, not as an Int64.
+    check_emit(
+        "struct Point { x: i64, y: i64 } const ORIGIN = Point { x: 0, y: 0 }; fn ox() -> i64 { return ORIGIN.x; }",
+        "  deriving DecidableEq, Repr, Inhabited\n\ndef ORIGIN : Point := ({ x := 0, y := 0 } : Point)\n\ndef ox : Int64 := Id.run do\n  return ORIGIN.x",
+        "const_struct_ok",
+    );
+    check_emit(
+        "enum Mode { Fast, Slow } const DEFAULT_MODE = Mode.Slow; fn m() -> Mode { return DEFAULT_MODE; }",
+        "  deriving DecidableEq, Repr, Inhabited\n\ndef DEFAULT_MODE : Mode := Mode.Slow\n",
+        "const_enum_ok",
+    );
+    // A cast commits a constant to its type: it is no named constant, which adapts to each use.
+    check_emit(
+        "const SMALL = 200 as u8; fn f() -> u16 { return SMALL + 100; }",
+        "def SMALL : UInt8 := (200 : UInt8)\n\ndef f : UInt16 := Id.run do\n  return (Hiss.cast (SMALL + 100) : UInt16)",
+        "const_cast_ok",
+    );
+    check_emit("const ON = !false; fn on() -> bool { return ON; }", "def ON : Bool := !false\n", "const_bool_ok");
+    check_emit(
+        "const HEX: const u8[:] = \"0123\"; fn f(i: i64) -> u8 { return HEX[i]; }",
+        "def HEX : Array UInt8 := (#[48, 49, 50, 51] : Array UInt8)\n",
+        "const_string_typed_ok",
+    );
+    check_emit(
+        "struct P { x: i64 = 4 } const PD = default<P>(); fn f() -> i64 { return PD.x; }",
+        "def PD : P := (default : P)\n",
+        "const_default_ok",
+    );
+    // A scalar constant a field default names comes before the structure, a struct constant after it.
+    check_emit(
+        "const BASE = 10; struct Def { a: i64 = BASE, b: i64 = 2 } const D = Def { b: 3 }; fn f() -> i64 { return D.a + D.b; }",
+        "def BASE : Int64 := 10\n\nstructure Def where\n  a : Int64 := BASE\n  b : Int64 := 2\n  deriving DecidableEq, Repr, Inhabited\n\ndef D : Def := ({ b := 3 } : Def)\n",
+        "const_field_default_order_ok",
+    );
+    // What a `def` cannot evaluate leaves the constant out, and a use of it names why.
+    check_skip(
+        "fn h(x: i64) -> i64 { return x * 2; } const CALLED = h(4); fn u() -> i64 { return CALLED; }",
+        "-- hiss: skipped u: unsupported constant CALLED: initializer: call to h (inline.goose:1:83)",
+        "hiss: unsupported constant CALLED: initializer: call to h (in u)",
+        "const_call_skip_ok",
+    );
+    check_skip(
+        "const D = 10 / 3; fn u() -> i64 { return D; }",
+        "-- hiss: skipped u: unsupported constant D: initializer: 10 / 3, which may abort (",
+        "constant D: initializer: 10 / 3, which may abort (in u)",
+        "const_div_skip_ok",
+    );
+    check_skip(
+        "fn h(x: i64) -> i64 { return x; } const C = h(1); const D = C + 1; fn u() -> i64 { return D; }",
+        "-- hiss: skipped u: unsupported constant D: initializer: constant C: initializer: call to h (",
+        "constant D: initializer: constant C: initializer: call to h (in u)",
+        "const_chain_skip_ok",
+    );
+    check_skip_debug(
+        "const S: i64 = 5 - 7; fn u() -> i64 { return S; }",
+        "constant S: initializer: 5 - 7, which may abort (--mode debug) (in u)",
+        "const_debug_skip_ok",
+    );
+    check_skip(
+        "struct Opt { a: i64? } const O: Opt[1] = [Opt { a: 1 }]; fn u() -> i64 { return O.len; }",
+        "-- hiss: skipped u: unsupported constant O: type Opt[1]: field Opt.a: i64? (",
+        "constant O: type Opt[1]: field Opt.a: i64? (in u)",
+        "const_type_skip_ok",
+    );
+    check_skip(
+        "enum Tagged { Num { v: i64 }, Flag { f: bool } } const U = Tagged.Flag { f: true }; fn u() -> bool { return U == U; }",
+        "-- hiss: skipped u: unsupported constant U: initializer: value of a type hiss does not translate: Tagged.Flag (",
+        "constant U: initializer: value of a type hiss does not translate: Tagged.Flag (in u)",
+        "const_variant_skip_ok",
+    );
+    check_skip(
+        "var counter = 0; fn r() -> i64 { return counter; }",
+        "-- hiss: skipped r: unsupported global mutable variable counter (",
+        "hiss: unsupported global mutable variable counter (in r)",
+        "global_read_skip_ok",
+    );
 }

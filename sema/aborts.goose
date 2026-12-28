@@ -227,8 +227,8 @@ fn rest_field_is_filled(db: const CompilerDb&, lit: i32, f: i32) -> bool {
 
 // A name in a field default that hiss writes in the structure declaration:
 // a string, `default<T>()` of a type whose default value Lean gets right, or
-// a scalar or string constant, which the module declares before its types
-// (array constants and functions come after them).
+// a constant the module declares before its types (const_is_early; other
+// constants and functions come after them).
 fn ident_default_in_structure(db: const CompilerDb&, node_id: i32, depth: i32) -> bool {
     let sp = db.nodes[node_id].span;
     let txt = trim_ascii_ws(text_of(db, sp));
@@ -240,14 +240,7 @@ fn ident_default_in_structure(db: const CompilerDb&, node_id: i32, depth: i32) -
         return td.kind != TyKind.Unknown && td.kind != TyKind.Unsupported && default_value_is_exact(db, td, inc_i32(depth));
     }
     let sym = find_symbol_in_file(db, sp.file_id, txt);
-    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return false; }
-    let decl = db.symbols[sym].decl_node;
-    guard decl >= 0 && decl < db.nodes.len && !(db.nodes[decl].kind == AstKind.LetDecl && db.nodes[decl].op_tok == TOK_VAR) else { return false; }
-    let rhs = db.nodes[decl].first;
-    guard rhs < 0 || db.nodes[rhs].kind != AstKind.ArrayLit else { return false; }
-    let tsp = db.symbols[sym].type_span;
-    let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
-    return is_scalar_ty_kind(td.kind) || td.kind == TyKind.Void || td.kind == TyKind.ByteSlice;
+    return const_is_declared(db, sym) && !const_is_late(db, sym);
 }
 
 // A literal: an integer, character, bool, float or string.
@@ -538,6 +531,13 @@ fn type_reason(db: const CompilerDb&, what: const u8[:], raw_ty: const u8[:], fi
     }
     let sym = if td.kind == TyKind.Struct || td.elem_kind == TyKind.Struct { td.sym_id } else { -1 };
     guard sym >= 0 && !struct_is_supported(db, sym, 0) else { return; }
+    push_struct_drop(db, sym, buf);
+}
+
+// Why hiss does not declare a struct: ": field Outer.next: Inner?", the
+// field whose type it does not translate, inside a nested struct if that is
+// why (unsupported_struct_field).
+fn push_struct_drop(db: const CompilerDb&, sym: i32, buf: u8[..256]&) {
     let s, f = unsupported_struct_field(db, sym, 0);
     guard f >= 0 else { return; }
     reason_push(buf, ": field ");
@@ -1511,78 +1511,271 @@ fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, n
     return true;
 }
 
-// A constant's initializer leaves Lean no field to fill wrongly: no struct
-// literal with a lit_left_out_field, no `default<T>()` of a type whose
-// default value Lean gets wrong.
-recursive fn init_fills_exactly(db: const CompilerDb&, node_id: i32, depth: i32) -> bool {
-    guard depth < 64 && node_id >= 0 && node_id < db.nodes.len else { return depth < 64; }
-    let k = db.nodes[node_id].kind;
-    if k == AstKind.StructLit && lit_left_out_field(db, node_id) >= 0 { return false; }
-    if k == AstKind.Ident && slice_starts_with(trim_ascii_ws(text_of(db, db.nodes[node_id].span)), "default<") {
-        let tsp = db.nodes[node_id].aux_span;
-        if !default_value_is_exact(db, parse_type_desc(db, text_of(db, tsp), tsp.file_id), 0) { return false; }
+// Appends `s` with each run of whitespace one space, cut to 48 bytes with
+// "...": an expression a reason quotes, which may be long (an array).
+fn push_quote(buf: u8[..256]&, s: const u8[:]) {
+    var short: u8[..256] = [];
+    let _ = push_one_line(short, trim_ascii_ws(s));
+    if short.len <= 48 {
+        reason_push(buf, short[..]);
+        return;
     }
-    var child = db.nodes[node_id].first;
+    reason_push(buf, short[..45]);
+    reason_push(buf, "...");
+}
+
+// "initializer: " `what` and a quote of the node: why a constant's
+// initializer cannot be written in a `def`; returns the node.
+fn init_reason(db: const CompilerDb&, why: u8[..256]&, what: const u8[:], node: i32, tail: const u8[:]) -> i32 {
+    why.clear();
+    reason_push(why, "initializer: ");
+    reason_push(why, what);
+    push_quote(why, text_of(db, db.nodes[node].span));
+    reason_push(why, tail);
+    return node;
+}
+
+// A name in a constant's initializer: a string, `default<T>()` of a type
+// whose default value Lean gets right, or a constant hiss declares; -1, or
+// the node, with why not.
+recursive fn const_ident_problem(db: const CompilerDb&, node: i32, debug: bool, stack: i32[..32]&, why: u8[..256]&) -> i32 {
+    let sp = db.nodes[node].span;
+    let txt = trim_ascii_ws(text_of(db, sp));
+    guard txt.len > 0 && txt[0] != '"' else { return -1; }
+    if slice_starts_with(txt, "default<") {
+        let tsp = db.nodes[node].aux_span;
+        let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
+        if td.kind == TyKind.Unknown || td.kind == TyKind.Unsupported {
+            return init_reason(db, why, "default<T>() type ", node, "");
+        }
+        return if default_value_is_exact(db, td, 0) { -1 } else { init_reason(db, why, "default value of ", node, "") };
+    }
+    let sym = find_symbol_in_file(db, sp.file_id, txt);
+    guard sym >= 0 && sym < db.symbols.len else {
+        return init_reason(db, why, if slice_find(txt, "::") >= 0 { "unresolved qualified symbol " } else { "unknown identifier " }, node, "");
+    }
+    let sk = db.symbols[sym].kind;
+    guard sk == SymKind.ConstSym else {
+        return init_reason(db, why, if sk == SymKind.FnSym { "function value " } else { "name of no value " }, node, "");
+    }
+    if db.symbols[sym].is_var { return init_reason(db, why, "global mutable variable ", node, ""); }
+    for s in stack {
+        if s == sym { return init_reason(db, why, "cyclic dependency on constant ", node, ""); }
+    }
+    let fl = db.symbols[sym].sym_flags;
+    if (fl & SYM_FLAG_CONST_DONE) != 0 && (fl & SYM_FLAG_CONST_LEFT) == 0 { return -1; }
+    var inner: u8[..256] = [];
+    let bad, _ = const_problem(db, sym, debug, stack, inner);
+    guard bad else { return -1; }
+    let _ = init_reason(db, why, "constant ", node, ": ");
+    reason_push(why, inner[..]);
+    return node;
+}
+
+// Why a literal leaves Lean a field to fill wrongly (lit_left_out_field):
+// "field default Drop.first", a default the structure does not declare, or
+// "default value of Shape", one Lean's `default` gets wrong.
+fn push_left_out_field(db: const CompilerDb&, lit: i32, lf: i32, buf: u8[..256]&) {
+    if db.nodes[lf].first >= 0 {
+        reason_push(buf, "field default ");
+        reason_push(buf, strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[lit].span))));
+        reason_push(buf, ".");
+        reason_push(buf, trim_ascii_ws(text_of(db, db.nodes[lf].span)));
+        return;
+    }
+    reason_push(buf, "default value of ");
+    let _ = push_one_line(buf, trim_ascii_ws(text_of(db, db.nodes[lf].aux_span)));
+}
+
+// A struct or variant literal in a constant's initializer: of a struct or
+// enum hiss declares, leaving Lean no field to fill wrongly
+// (lit_left_out_field); -1, or the node, with why not.
+fn const_lit_problem(db: const CompilerDb&, node: i32, why: u8[..256]&) -> i32 {
+    let sp = db.nodes[node].span;
+    let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
+    let vsym = variant_lit_sym(db, node);
+    let enum_ok = vsym < 0 || enum_is_supported(db, db.symbols[vsym].ty_sym, 0);
+    if sym < 0 || !struct_is_supported(db, sym, 0) || !enum_ok {
+        let _ = init_reason(db, why, "struct literal ", node, "");
+        if sym >= 0 && db.symbols[sym].kind == SymKind.StructSym { push_struct_drop(db, sym, why); }
+        return node;
+    }
+    let lf = lit_left_out_field(db, node);
+    guard lf >= 0 else { return -1; }
+    why.clear();
+    reason_push(why, "initializer: ");
+    push_left_out_field(db, node, lf, why);
+    return node;
+}
+
+// What hiss cannot write of a constant's initializer in a `def`, which Lean
+// evaluates outside `do`: a call, an operation that may abort (an integer
+// `/` or `%`, an index, a debug-checked operation), a name hiss does not
+// declare, a construct that needs a function's body. -1 if nothing, else
+// the node, with why in `why`.
+recursive fn const_init_problem(db: const CompilerDb&, node: i32, debug: bool, stack: i32[..32]&, why: u8[..256]&, depth: i32) -> i32 {
+    guard node >= 0 && node < db.nodes.len else { return -1; }
+    guard depth < 64 else { return init_reason(db, why, "expression nested too deep: ", node, ""); }
+    let k = db.nodes[node].kind;
+    let tk = db.nodes[node].ty_kind;
+    let op = db.nodes[node].op_tok;
+    if is_literal_kind(k) || k == AstKind.NullLit { return -1; }
+    if k == AstKind.Ident { return const_ident_problem(db, node, debug, stack, why); }
+    if k == AstKind.StructLit {
+        let bad = const_lit_problem(db, node, why);
+        if bad >= 0 { return bad; }
+    } else if k == AstKind.FieldExpr {
+        if is_enum_variant_expr(db, node) { return -1; }
+        if tk == TyKind.Unknown || tk == TyKind.Unsupported { return init_reason(db, why, "field of a value of a type hiss does not infer: ", node, ""); }
+    } else if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
+        return init_reason(db, why, "call to ", node, "");
+    } else if k == AstKind.IndexExpr {
+        return init_reason(db, why, "", node, ", which may abort");
+    } else if k == AstKind.BinaryExpr {
+        if !is_supported_bin_op(op) || tk == TyKind.Unsupported { return init_reason(db, why, "operator hiss does not translate: ", node, ""); }
+        if (op == TOK_DIV || op == TOK_MOD) && !is_float_ty(tk) { return init_reason(db, why, "", node, ", which may abort"); }
+        if debug && is_debug_checked_bin(op, tk) { return init_reason(db, why, "", node, ", which may abort (--mode debug)"); }
+    } else if k == AstKind.UnaryExpr {
+        let a = db.nodes[node].first;
+        let lit = a >= 0 && db.nodes[a].kind == AstKind.IntLit;
+        if op == TOK_AMP || tk == TyKind.Unsupported { return init_reason(db, why, "operator hiss does not translate: ", node, ""); }
+        if debug && op == TOK_MINUS && is_signed_ty(tk) && !lit { return init_reason(db, why, "", node, ", which may abort (--mode debug)"); }
+    } else if k == AstKind.CastExpr {
+        if !is_scalar_ty_kind(tk) { return init_reason(db, why, "cast target: ", node, ""); }
+        let checked = debug && db.nodes[node].cast_mode == CastMode.CheckedAs && !is_float_ty(tk);
+        if checked { return init_reason(db, why, "", node, ", which may abort (--mode debug)"); }
+    } else if k != AstKind.ArrayLit && k != AstKind.FieldDecl {
+        return init_reason(db, why, "construct hiss writes only in a function: ", node, "");
+    }
+    var child = db.nodes[node].first;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
-        if !init_fills_exactly(db, child, inc_i32(depth)) { return false; }
+        let bad = const_init_problem(db, child, debug, stack, why, inc_i32(depth));
+        if bad >= 0 { return bad; }
+        child = db.nodes[child].next;
+    }
+    return -1;
+}
+
+// Why hiss does not declare a `let` or `const` global, in `why`, and the
+// node that is about: a global variable, a type it does not translate, an
+// initializer it cannot write in a `def` (const_init_problem). False if it
+// declares it.
+recursive fn const_problem(db: const CompilerDb&, sym: i32, debug: bool, stack: i32[..32]&, why: u8[..256]&) -> bool, i32 {
+    why.clear();
+    let decl = db.symbols[sym].decl_node;
+    guard decl >= 0 && decl < db.nodes.len else { reason_push(why, "declaration hiss does not parse"); return true, -1; }
+    if db.symbols[sym].is_var { reason_push(why, "global mutable variable"); return true, decl; }
+    if db.nodes[decl].op_tok == TOK_REBIND { reason_push(why, "reference binding .="); return true, decl; }
+    let rhs = db.nodes[decl].first;
+    guard rhs >= 0 && rhs < db.nodes.len else { reason_push(why, "declaration without a value"); return true, decl; }
+    let tsp = db.symbols[sym].type_span;
+    let raw = trim_ascii_ws(text_of(db, tsp));
+    let td = const_value_desc(db, sym);
+    if raw.len > 0 && (td.is_ref || !is_supported_value_ty(db, td, 0)) {
+        type_reason(db, "type", raw, tsp.file_id, td, why);
+        return true, decl;
+    }
+    if raw.len == 0 && td.kind != TyKind.IntLit && !is_supported_value_ty(db, td, 0) {
+        return true, init_reason(db, why, "value of a type hiss does not translate: ", rhs, "");
+    }
+    guard stack.len < stack.cap else { reason_push(why, "constants nested too deep"); return true, decl; }
+    stack.push(sym);
+    let bad = const_init_problem(db, rhs, debug, stack, why, 0);
+    stack.pop();
+    return bad >= 0, bad;
+}
+
+// Whether a constant's initializer names no type and only constants
+// declared before the module's types: literals, strings, operators and
+// casts over them, `.len` of a string, `default<T>()` of a scalar.
+recursive fn init_is_early(db: const CompilerDb&, node: i32, depth: i32) -> bool {
+    guard node >= 0 && node < db.nodes.len else { return true; }
+    guard depth < 64 else { return false; }
+    let k = db.nodes[node].kind;
+    if is_literal_kind(k) { return true; }
+    if k == AstKind.Ident {
+        let sp = db.nodes[node].span;
+        let txt = trim_ascii_ws(text_of(db, sp));
+        if txt.len > 0 && txt[0] == '"' { return true; }
+        if slice_starts_with(txt, "default<") { return is_scalar_ty_kind(db.nodes[node].ty_kind); }
+        let sym = find_symbol_in_file(db, sp.file_id, txt);
+        return sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym && const_is_early(db, sym, inc_i32(depth));
+    }
+    if k == AstKind.FieldExpr {
+        guard trim_ascii_ws(text_of(db, db.nodes[node].aux_span)) == "len" else { return false; }
+    } else if k != AstKind.UnaryExpr && k != AstKind.BinaryExpr && k != AstKind.CastExpr {
+        return false;
+    }
+    var child = db.nodes[node].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if !init_is_early(db, child, inc_i32(depth)) { return false; }
         child = db.nodes[child].next;
     }
     return true;
 }
 
-// A constant's type: the written one, or for an array literal without one
-// the type the sema gave it from its elements. Any other global without a
-// written type is Void here: an untyped constant or a string.
-fn const_sym_desc(db: const CompilerDb&, sym: i32) -> TypeDesc {
-    let tsp = db.symbols[sym].type_span;
-    let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
-    guard td.kind == TyKind.Void else { return td; }
+// Whether a constant may come before the module's types, as a struct
+// field default naming it needs (ident_default_in_structure): a scalar or a
+// string, whose initializer is init_is_early. Any other is declared after
+// them: a struct, an enum, an array.
+recursive fn const_is_early(db: const CompilerDb&, sym: i32, depth: i32) -> bool {
+    guard depth < 32 else { return false; }
+    let td = const_value_desc(db, sym);
+    let string = td.kind == TyKind.ByteSlice && td.array_kind == ArrayKind.Slice;
+    guard td.kind == TyKind.IntLit || is_scalar_ty_kind(td.kind) || string else { return false; }
     let decl = db.symbols[sym].decl_node;
     let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
-    guard rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].kind == AstKind.ArrayLit else { return td; }
-    return recorded_const_ty(db, rhs);
+    return init_is_early(db, rhs, depth);
 }
 
-fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
-    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return false; }
-    let decl_n = db.symbols[sym].decl_node;
-    guard decl_n >= 0 && decl_n < db.nodes.len else { return false; }
-    let dk = db.nodes[decl_n].kind;
-    if dk == AstKind.LetDecl && db.nodes[decl_n].op_tok == TOK_VAR { return false; }
-    guard dk == AstKind.ConstDecl || dk == AstKind.LetDecl else { return false; }
-    let rhs = db.nodes[decl_n].first;
-    guard rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].kind == AstKind.ArrayLit else { return false; }
-    let td = const_sym_desc(db, sym);
-    if td.elem_kind == TyKind.Struct && !struct_is_supported(db, td.sym_id, 0) {
-        return false;
+// Classifies every `let` and `const` global once, before any function is
+// analyzed (SYM_FLAG_CONST_*): whether hiss declares it, and whether before
+// or after the module's types.
+fn classify_consts(db: CompilerDb&, debug: bool) {
+    var stack: i32[..32] = [];
+    var why:   u8[..256] = [];
+    for i in db.symbols.len {
+        guard db.symbols[i].kind == SymKind.ConstSym else { continue; }
+        stack.clear();
+        let bad, _ = const_problem(db, i as i32, debug, stack, why);
+        var fl = db.symbols[i].sym_flags | SYM_FLAG_CONST_DONE;
+        if bad {
+            fl = fl | SYM_FLAG_CONST_LEFT;
+        } else if !const_is_early(db, i as i32, 0) {
+            fl = fl | SYM_FLAG_CONST_LATE;
+        }
+        db.symbols[i].sym_flags = fl;
     }
-    if !init_fills_exactly(db, rhs, 0) { return false; }
-    if td.elem_kind == TyKind.Variant || (td.elem_kind == TyKind.Enum && !enum_is_supported(db, td.sym_id, 0)) {
-        return false;
-    }
-    return td.array_kind == ArrayKind.Fixed;
+}
+
+// Whether hiss declares a constant: classify_consts said so, or, where it
+// has not run yet, const_problem does.
+recursive fn const_is_declared(db: const CompilerDb&, sym: i32) -> bool {
+    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym && !db.symbols[sym].is_var else { return false; }
+    let fl = db.symbols[sym].sym_flags;
+    if (fl & SYM_FLAG_CONST_DONE) != 0 { return (fl & SYM_FLAG_CONST_LEFT) == 0; }
+    var stack: i32[..32] = [];
+    var why:   u8[..256] = [];
+    let bad, _ = const_problem(db, sym, false, stack, why);
+    return !bad;
+}
+
+// Whether a constant comes after the module's types (const_is_early).
+fn const_is_late(db: const CompilerDb&, sym: i32) -> bool {
+    let fl = db.symbols[sym].sym_flags;
+    if (fl & SYM_FLAG_CONST_DONE) != 0 { return (fl & SYM_FLAG_CONST_LATE) != 0; }
+    return !const_is_early(db, sym, 0);
 }
 
 fn record_ident_const(db: const CompilerDb&, st: AnalysisState&, file_id: i32, txt: const u8[:]) {
     let p = trim_ascii_ws(txt);
     guard p.len > 0 && p != "_" && p[0] != '\'' && p[0] != '"' && p[0] != '-' else { return; }
     let sym = find_symbol_in_file(db, file_id, p);
-    if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym {
-        let decl_n = db.symbols[sym].decl_node;
-        if decl_n >= 0 && decl_n < db.nodes.len && db.nodes[decl_n].kind == AstKind.LetDecl && db.nodes[decl_n].op_tok == TOK_VAR {
-            return;
-        }
-        let td = const_sym_desc(db, sym);
-        if is_scalar_ty_kind(td.kind) || td.kind == TyKind.Void {
-            push_unique_i32(st.used_consts, sym);
-        } else if is_const_array_sym(db, sym) {
-            if td.sym_id >= 0 && (is_enum_or_variant_ty(td.elem_kind) || td.elem_kind == TyKind.Struct) {
-                record_used_type(db, st, TypeDesc { kind: td.elem_kind, sym_id: td.sym_id, .. }, 0);
-            }
-            push_unique_i32(st.used_consts, sym);
-        }
-    }
+    guard const_is_declared(db, sym) else { return; }
+    record_used_type(db, st, const_value_desc(db, sym), 0);
+    push_unique_i32(st.used_consts, sym);
 }
 
 // The names in a match pattern that may be constants (goose_spec.md §8.1):
@@ -2165,19 +2358,31 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
         return false;
     }
     if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym {
-        let decl_n = db.symbols[sym].decl_node;
-        if decl_n >= 0 && decl_n < db.nodes.len && db.nodes[decl_n].kind == AstKind.LetDecl && db.nodes[decl_n].op_tok == TOK_VAR {
-            mark_skip(plan, "global mutable variable", sp);
+        if db.symbols[sym].is_var {
+            mark_skip_callee(plan, "global mutable variable ", txt, sp);
             return false;
         }
-        let td = const_sym_desc(db, sym);
-        if !is_scalar_ty_kind(td.kind) && td.kind != TyKind.Void && !is_const_array_sym(db, sym) {
-            mark_skip(plan, "non-scalar const", sp);
+        if !const_is_declared(db, sym) {
+            mark_skip_const(db, st, plan, sym, txt, sp);
             return false;
         }
     }
     record_ident_const(db, st, sp.file_id, txt);
     return true;
+}
+
+// A use of a constant hiss does not declare: "constant ORIGIN: <why not>"
+// (const_problem), as a use of a struct it does not declare names the field.
+fn mark_skip_const(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, sym: i32, name: const u8[:], sp: Span) {
+    var stack: i32[..32] = [];
+    var inner: u8[..256] = [];
+    let _, _ = const_problem(db, sym, st.debug_mode, stack, inner);
+    var why: u8[..256] = [];
+    reason_push(why, "constant ");
+    let _ = push_one_line(why, name);
+    reason_push(why, ": ");
+    reason_push(why, inner[..]);
+    mark_skip(plan, why[..], sp);
 }
 
 recursive fn subtree_has_return(db: const CompilerDb&, node_id: i32) -> bool {
@@ -2264,16 +2469,10 @@ fn check_struct_lit_constraint(db: const CompilerDb&, st: AnalysisState&, plan: 
         return false;
     }
     let lf = lit_left_out_field(db, node_id);
-    if lf >= 0 && db.nodes[lf].first >= 0 {
-        var qn: u8[>..] = [];
-        qn.append(strip_ns_prefix(trim_ascii_ws(text_of(db, sp))));
-        qn.append(".");
-        qn.append(trim_ascii_ws(text_of(db, db.nodes[lf].span)));
-        mark_skip_callee(plan, "field default ", qn[..], sp);
-        return false;
-    }
     if lf >= 0 {
-        mark_skip_callee(plan, "default value of ", trim_ascii_ws(text_of(db, db.nodes[lf].aux_span)), sp);
+        var why: u8[..256] = [];
+        push_left_out_field(db, node_id, lf, why);
+        mark_skip(plan, why[..], sp);
         return false;
     }
     let vsym = variant_lit_sym(db, node_id);
