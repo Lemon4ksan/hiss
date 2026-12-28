@@ -2845,6 +2845,31 @@ fn declare_target_decls(db: const CompilerDb&, all_ty: i32[>..]&, all_cst: i32[>
     }
 }
 
+// The constants the field defaults of the module's structures name, which
+// the structure declares (default_in_structure), whatever brought the
+// structure in: another file's (--follow-imports) that a declaration of
+// the file holds, too.
+fn declare_default_consts(db: const CompilerDb&, all_ty: i32[>..]&, all_cst: i32[>..]&) {
+    var ti: i64 = 0;
+    for step in db.symbols.len {
+        guard ti < all_ty.len else { break; }
+        let sym = all_ty[ti];
+        let snode = db.symbols[sym].decl_node;
+        if db.symbols[sym].kind == SymKind.StructSym && snode >= 0 && snode < db.nodes.len {
+            var f = db.nodes[snode].first;
+            for fstep in db.nodes.len {
+                guard f >= 0 && f < db.nodes.len else { break; }
+                let def_n = db.nodes[f].first;
+                if db.nodes[f].kind == AstKind.FieldDecl && def_n >= 0 && default_in_structure(db, def_n, 0) {
+                    declare_named_consts(db, def_n, all_ty, all_cst, 0);
+                }
+                f = db.nodes[f].next;
+            }
+        }
+        ti = inc_i64(ti);
+    }
+}
+
 // The constant a name in an initializer refers to, among `all_cst`, or -1.
 fn const_ref_index(db: const CompilerDb&, node_id: i32, all_cst: const i32[:]) -> i64 {
     guard db.nodes[node_id].kind == AstKind.Ident else { return -1; }
@@ -3038,6 +3063,7 @@ fn emit_lean_module(
     var all_cst: i32[>..] = [];
     gather_all_deps(db, st, all_ty, all_cst);
     if !st.fn_filtered { declare_target_decls(db, all_ty, all_cst); }
+    declare_default_consts(db, all_ty, all_cst);
     sort_consts_by_deps(db, all_cst);
     // What the module declares is what every use consults, so that a name
     // mangled for a namespace collision (sym_has_emitted_ns_collision) is

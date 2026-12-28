@@ -41,6 +41,7 @@
 // CHECK: mirror_unused_decls_ok
 // CHECK: mirror_fn_filter_ok
 // CHECK: mirror_follow_deps_ok
+// CHECK: mirror_follow_defaults_ok
 // CHECK: global_assign_reason_ok
 // CHECK: global_field_assign_reason_ok
 // CHECK: struct_lit_reason_ok
@@ -408,6 +409,19 @@ fn main() {
         exit(1);
     }
     print("mirror_follow_deps_ok");
+    // ...and a struct of another file a declaration of the file holds has the constants its defaults name.
+    var cfg_path:   u8[>..] = [];
+    var main2_path: u8[>..] = [];
+    scratch_file("rdcfg.goose", "namespace cfg;\nlet V12: u16 = 3;\nstruct Config { min: u16 = V12, n: i64 }\n", cfg_path);
+    scratch_file("rdmain2.goose", "import rdcfg;\nstruct Holder { c: cfg::Config, k: i64 }\nfn f() -> i64 { return 1; }\n", main2_path);
+    var out2:   u8[>..] = [];
+    var diags2: u8[>..] = [];
+    let io2, clean2 = hiss::lean_of_file_opts(main2_path[..], opts, out2, diags2);
+    if !io2 || !clean2 || !has_sub(out2[..], "def V12 : UInt16 := 3\n\nstructure Config where\n  min : UInt16 := V12\n") {
+        print("mirror_follow_defaults_ok failed\n", diags2[..], "\n", out2[..]);
+        exit(1);
+    }
+    print("mirror_follow_defaults_ok");
     // Reasons name the cause: a write to a global variable is no write to an immutable binding.
     check_skip(
         "var counter = 0; fn bump() -> i64 { counter += 1; return counter; }",
