@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// RUN: goose build -O2 -o %t.exe %s
+// RUN: %t.exe
+// CHECK: abort_tail_no_msg_ok
+// CHECK: abort_lowered_no_msg_ok
+
+import std;
+import hiss from "../..";
+
+fn has_sub(s: const u8[:], sub: const u8[:]) -> bool {
+    guard sub.len <= s.len else { return false; }
+    for i in s.len {
+        let tail = s[i..];
+        guard sub.len <= tail.len else { return false; }
+        if tail[..sub.len] == sub {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn translate(src: const u8[:], allow_io: bool, out: u8[>..]&, diags: u8[>..]&) -> bool {
+    var opts = hiss::default_emit_options();
+    opts.allow_io = allow_io;
+    return hiss::lean_of_source_opts("inline.goose", src, opts, out, diags);
+}
+
+fn check_emit_opts(src: const u8[:], needle: const u8[:], label: const u8[:], allow_io: bool) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    if !translate(src, allow_io, out, diags) {
+        print(label, " skipped unexpectedly\n", diags[..], "\n", out[..]);
+        exit(1);
+    }
+    if !has_sub(out[..], needle) {
+        print(label, " missing: ", needle, "\nOUT:\n", out[..]);
+        exit(1);
+    }
+    print(label);
+}
+
+fn check_skip_opts(src: const u8[:], out_needle: const u8[:], diag_needle: const u8[:], label: const u8[:], allow_io: bool) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    if translate(src, allow_io, out, diags) {
+        print(label, " unexpectedly clean\n", out[..]);
+        exit(1);
+    }
+    if !has_sub(out[..], out_needle) || !has_sub(diags[..], diag_needle) {
+        print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
+}
+
+fn main() {
+    // `abort(msg)` gives a value: Hiss.abort takes no message.
+    check_emit_opts(
+        "fn checked(n: i64) -> i64 { if n >= 0 { return n * 2; } abort(\"negative\"); }",
+        "  return (← Hiss.abort)\n",
+        "abort_tail_no_msg_ok",
+        false,
+    );
+    check_emit_opts(
+        "fn pick(n: i64) -> i64 { let v = if n > 0 { n } else { abort(\"no\") }; return v + 1; }",
+        "    let _h1 ← Hiss.abort\n",
+        "abort_lowered_no_msg_ok",
+        false,
+    );
+}
