@@ -25,6 +25,12 @@
 // CHECK: array_const_structs_ok
 // CHECK: array_const_u64_ok
 // CHECK: append_array_literal_ok
+// CHECK: struct_lit_if_lowered_ok
+// CHECK: nested_lit_if_lowered_ok
+// CHECK: array_lit_if_lowered_ok
+// CHECK: positional_lit_if_lowered_ok
+// CHECK: rest_lit_if_lowered_ok
+// CHECK: variant_lit_if_lowered_ok
 
 import std;
 import hiss from "../..";
@@ -223,6 +229,47 @@ fn main() {
         "fn app(b: u8[>..]&) { b.append([7, 8]); }",
         "  b := b ++ (#[7, 8])",
         "append_array_literal_ok",
+        rel,
+    );
+    // An aborting operand of an `if` inside a literal is lowered before the
+    // literal, in field order, as it is elsewhere.
+    check_emit(
+        "struct Out { n: i64, b: u8 } fn pick(s: const u8[:], ok: bool) -> Out { return Out { n: 1, b: if ok { s[0] } else { 0 } }; }",
+        "  let _h0 ← if ok then do\n    let _h1 ← Hiss.get (s) (0)\n    pure (_h1)\n  else do\n    pure (0)\n  return ({ n := 1, b := _h0 } : Out)",
+        "struct_lit_if_lowered_ok",
+        rel,
+    );
+    check_emit(
+        "struct Out { n: i64, b: u8 } struct Wrap { o: Out, k: i64 } fn f(s: const u8[:], ok: bool) -> Wrap { return Wrap { o: Out { n: 1, b: if ok { s[0] } else { 0 } }, k: 2 }; }",
+        "  return ({ o := ({ n := 1, b := _h0 } : Out), k := 2 } : Wrap)",
+        "nested_lit_if_lowered_ok",
+        rel,
+    );
+    check_emit(
+        "fn f(s: const u8[:], ok: bool) -> u8 { let xs = [if ok { s[0] } else { 1 }, 2]; return xs[1]; }",
+        "    pure (1)\n  let xs := #[_h0, 2]",
+        "array_lit_if_lowered_ok",
+        rel,
+    );
+    // The same in a positional literal (its values named after the fields),
+    // a `..` literal (the fields left out at their defaults) and a variant
+    // literal (its constructor): one field loop writes them, lowered or not.
+    check_emit(
+        "struct Out { n: i64, b: u8 } fn pick(s: const u8[:], ok: bool) -> Out { return Out { 1, if ok { s[0] } else { 0 } }; }",
+        "    pure (0)\n  return ({ n := 1, b := _h0 } : Out)",
+        "positional_lit_if_lowered_ok",
+        rel,
+    );
+    check_emit(
+        "struct R { a: u8, b: i64, c: bool } fn f(s: const u8[:], ok: bool) -> R { return R { a: if ok { s[0] } else { 9 }, .. }; }",
+        "  return ({ a := _h0, b := 0, c := false } : R)",
+        "rest_lit_if_lowered_ok",
+        rel,
+    );
+    check_emit(
+        "enum Shape { Circle { r: i64 }, Dot } fn f(s: const u8[:], ok: bool) -> Shape { return Shape.Circle { r: if ok { s[0] } else { 1 } }; }",
+        "  return (Shape.Circle (r := _h0))",
+        "variant_lit_if_lowered_ok",
         rel,
     );
 }
