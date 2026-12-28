@@ -457,8 +457,7 @@ recursive fn lower_io_builtin_call(
 // so the call is written without its argument.
 fn is_abort_builtin_call(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, pidx: i32) -> bool {
     guard db.nodes[node_id].kind == AstKind.CallExpr else { return false; }
-    let is_ext = pidx >= 0 && pidx < st.plans.len
-        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    let is_ext = is_builtin_extern_callee(db, st, node_id, pidx);
     guard pidx < 0 || is_ext else { return false; }
     return lean_scalar_builtin_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == "Hiss.abort";
 }
@@ -1180,8 +1179,7 @@ fn write_call_inline(
         out.append(")");
         return;
     }
-    let is_ext = pidx >= 0 && pidx < st.plans.len
-        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    let is_ext = is_builtin_extern_callee(db, st, node_id, pidx);
     let bname = if db.nodes[node_id].kind == AstKind.CallExpr && (pidx < 0 || is_ext) {
         lean_scalar_builtin_name(name)
     } else {
@@ -2212,8 +2210,7 @@ fn write_call_target_buf(
     call_buf: u8[..4096]&,
 ) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
-    let is_ext = pidx >= 0 && pidx < st.plans.len
-        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    let is_ext = is_builtin_extern_callee(db, st, node_id, pidx);
     let bname = if (pidx < 0 || is_ext) && db.nodes[node_id].kind == AstKind.CallExpr {
         lean_scalar_builtin_name(name)
     } else {
@@ -2417,8 +2414,7 @@ recursive fn lower_call_expr(
         emit_lower_call_mut_ref(db, st, ec, node_id, pidx, call_buf[..], depth, out, val);
         return;
     }
-    let is_ext = pidx >= 0 && pidx < st.plans.len
-        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    let is_ext = is_builtin_extern_callee(db, st, node_id, pidx);
     let bname = if (pidx < 0 || is_ext) && db.nodes[node_id].kind == AstKind.CallExpr {
         lean_scalar_builtin_name(name)
     } else {

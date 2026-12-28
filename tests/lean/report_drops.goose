@@ -347,8 +347,8 @@ fn main() {
     // A function of an extern block is an extern fn as one declared alone, and its callers say so.
     check_skip(
         "extern \"c\" { fn ext_b(x: i64) -> i64; } fn call_ext() -> i64 { return ext_b(2); }",
-        "-- hiss: skipped ext_b: unsupported extern fn (inline.goose:1:17)\n-- hiss: skipped call_ext: unsupported calls skipped fn ext_b (",
-        "hiss: unsupported extern fn (in ext_b)",
+        "-- hiss: skipped ext_b: unsupported extern fn with effects (use --io) (inline.goose:1:17)\n-- hiss: skipped call_ext: unsupported calls extern fn ext_b, which has effects (use --io) (",
+        "hiss: unsupported extern fn with effects (use --io) (in ext_b)",
         "extern_block_reported_ok",
     );
     // --fn: only the selected functions, and what they use, are reported.

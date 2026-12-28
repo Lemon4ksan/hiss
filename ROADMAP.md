@@ -35,8 +35,11 @@
   types) and opt-in `--io` flag for `print`.
 - [x] Full `hex.goose` translation (10/10 functions under `--strict`, including
   5 monomorphized block specializations).
-- [ ] Recursion termination/fuel modes (`termination_by` / explicit `fuel`),
-  `extern fn` bodies, and `coro fn` lowering.
+- [x] `extern fn` as `opaque` declarations without axioms: `extern pure fn`
+  noncomputable, others `IO` actions under `--io`, `extern "lib" { ... }`
+  members alike.
+- [ ] Recursion termination/fuel modes (`termination_by` / explicit `fuel`)
+  and `coro fn` lowering.
 
 ## Phase 2: Arrays, slices, and proof obligations
 
@@ -104,5 +107,6 @@
 
 - Thread interleaving proofs for `thread_fn` and typed queues.
 - Bit-exact IEEE-754 floating-point proofs.
-- Semantics of arbitrary C `extern fn` declarations (modeled as axioms only).
+- Semantics of arbitrary C `extern fn` declarations (declared `opaque`: their
+  type, no value and no axiom).
 - Binary layout guarantees for `to_bytes` / `from_bytes`.

@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// extern fns as opaque declarations, translated with --io
+// (tools/lean_gen.py): an `extern pure fn` is a noncomputable function, any
+// other extern an IO action that throws when evaluated
+// (lean/HissTests/ExternsProps.lean). A `.goose-next` file, which goose
+// format and goose-lit do not read: goose v2026.6, which CI formats, checks
+// and runs fixtures with, does not parse `extern pure fn` (goose master
+// checks this file). No C is behind the externs, so no RUN line either.
+
+struct Span2 {
+    lo: i64,
+    hi: i64,
+}
+
+enum Dir { Up, Down }
+
+struct tree {
+    root: i64,
+}
+
+extern pure fn rotl64(x: u64, n: i64) -> u64 = "gs_rotl64";
+extern pure fn sqrt(x: f64) -> f64 = "gs_sqrt";
+extern pure fn sqrt(x: f32) -> f32 = "gs_sqrtf";
+extern pure fn widen(x: i64) -> Span2 = "gs_widen";
+extern pure fn dir_of(s: const Span2&) -> Dir;
+extern pure fn popcount(x: u64) -> i64 = "gs_popcount";
+extern fn clock_ns() -> i64 = "gs_os_clock_ns";
+extern fn mul_wide(a: u64, b: u64, lo: u64&) -> u64 = "gslc_mul_wide";
+extern fn fill(out: u8[:], seed: u8 = 7) -> i64 = "gs_fill";
+extern fn grow(tree: tree&, by: i64) -> i64 = "gs_grow";
+
+extern "m" {
+    pure fn cbrt(x: f64) -> f64;
+    fn tick() -> u64 = "m_tick";
+}
+
+// Callers of pure externs: functions of the opaque ones.
+fn mix(x: u64) -> u64 {
+    return rotl64(x, 13) ^ x;
+}
+
+fn hyp(a: f64, b: f64) -> f64 {
+    return sqrt(a * a + b * b);
+}
+
+fn span_len(x: i64) -> i64 {
+    let s = widen(x);
+    return s.hi - s.lo;
+}
+
+fn goes_up(x: i64) -> bool {
+    let s = widen(x);
+    return dir_of(s) == Dir.Up;
+}
+
+fn root3(x: f64) -> f64 {
+    return cbrt(x);
+}
+
+recursive fn spin(n: i64, x: u64) -> u64 {
+    if n <= 0 {
+        return rotl64(x, 1);
+    }
+    return spin(n - 1, x);
+}
+
+// popcount is a builtin hiss models (Hiss.popcount), so it is not opaque.
+fn bits(x: u64) -> i64 {
+    return popcount(x);
+}
+
+fn twice(x: i64) -> i64 {
+    return x * 2;
+}
+
+// Callers of externs with effects: IO actions too.
+fn elapsed(t0: i64) -> i64 {
+    return clock_ns() - t0;
+}
+
+fn mul128(a: u64, b: u64) -> u64, u64 {
+    var lo: u64 = 0;
+    let hi = mul_wide(a, b, lo);
+    return hi, lo;
+}
+
+fn filled() -> i64 {
+    var buf: u8[4] = [0, 0, 0, 0];
+    return fill(buf);
+}
+
+fn ticks() -> u64 {
+    return tick();
+}
+
+// A parameter named as its struct type.
+fn grown(by: i64) -> i64 {
+    var t = tree { root: 1 };
+    let r = grow(t, by);
+    return r + t.root;
+}

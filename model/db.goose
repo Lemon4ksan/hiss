@@ -310,6 +310,7 @@ const FN_MOD_CORO:            u16 = 512;
 const FN_MOD_THREAD_FN:       u16 = 1024;
 const FN_MOD_NESTED:          u16 = 2048;
 const FN_MOD_ROOT:            u16 = 4096;
+const FN_MOD_PURE:            u16 = 8192; // `extern pure fn` (goose_spec.md §7.10)
 const RET_FLAG_FROM:          u8  = 1;
 const RET_FLAG_FROM_GLOBAL:   u8  = 2;
 const FOR_FLAG_RANGE:         u8  = 1;
