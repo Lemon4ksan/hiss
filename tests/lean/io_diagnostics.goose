@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RUN: goose build -O2 -o %t.exe %s
-// RUN: %t.exe
+// RUN: %t.exe %t
 // CHECK: abort_tail_no_msg_ok
 // CHECK: abort_lowered_no_msg_ok
 // CHECK: io_caller_io_ok
@@ -14,8 +14,11 @@
 // CHECK: exit_needs_io_skip_ok
 // CHECK: io_float_arg_skip_ok
 // CHECK: io_format_bounded_skip_ok
+// CHECK: emit_skip_reaches_caller_ok
+// CHECK: emit_skip_in_check_ok
 
 import std;
+import os;
 import hiss from "../..";
 
 fn has_sub(s: const u8[:], sub: const u8[:]) -> bool {
@@ -28,6 +31,45 @@ fn has_sub(s: const u8[:], sub: const u8[:]) -> bool {
         }
     }
     return false;
+}
+
+// A file of the test's own beside its %t (the RUN line passes it), for
+// hiss's file entry points.
+fn scratch_file(name: const u8[:], src: const u8[:], path: u8[>..]&) {
+    var pfx: u8[>..] = [];
+    if arg_count() > 1 { arg(1, pfx); }
+    if pfx.len == 0 {
+        print("io_diagnostics: run with a scratch path (goose-lit passes %t)");
+        exit(1);
+    }
+    var last: i64 = -1;
+    for i in pfx.len {
+        if pfx[i] == '/' || pfx[i] == '\\' { last = i; }
+    }
+    path.clear();
+    path.append(if last >= 0 { pfx[..last] } else { "." });
+    path.append("/");
+    path.append(name);
+    assert(write_file(path[..], src));
+}
+
+fn check_report(src: const u8[:], needles: const u8[:][:], label: const u8[:]) {
+    var path:   u8[>..] = [];
+    var report: u8[>..] = [];
+    scratch_file("io_diagnostics_check.goose", src, path);
+    var opts = hiss::default_emit_options();
+    let io_ok, _ = hiss::check_file_opts(path[..], opts, report);
+    if !io_ok {
+        print(label, " could not read ", path[..], "\n", report[..]);
+        exit(1);
+    }
+    for n in needles {
+        if !has_sub(report[..], n) {
+            print(label, " missing: ", n, "\nREPORT:\n", report[..]);
+            exit(1);
+        }
+    }
+    print(label);
 }
 
 fn translate(src: const u8[:], allow_io: bool, out: u8[>..]&, diags: u8[>..]&) -> bool {
@@ -138,4 +180,19 @@ fn main() {
         "io_format_bounded_skip_ok",
         true,
     );
+    // A function skipped while being written (`return ... from`, an assignment target) is
+    // skipped before anything is written: its callers with it, and `hiss check` says so.
+    let leave_src = "fn leave(n: i64) { return n * 10 from build; } fn build(n: i64) -> i64 { if n > 0 { leave(n); } return 0; } fn other(n: i64) -> i64 { return n + 1; }";
+    check_skip_opts(
+        leave_src,
+        "-- hiss: skipped leave: unsupported return ... from target (inline.goose:1:4)\n-- hiss: skipped build: unsupported calls skipped fn leave (inline.goose:1:51)\nimport Hiss",
+        "hiss: unsupported calls skipped fn leave (in build)",
+        "emit_skip_reaches_caller_ok",
+        false,
+    );
+    let needles: const u8[:][2] = [
+        "skip leave: unsupported return ... from target (",
+        "skip build: unsupported calls skipped fn leave (",
+    ];
+    check_report(leave_src, needles[..], "emit_skip_in_check_ok");
 }
