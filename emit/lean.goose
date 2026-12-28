@@ -2761,10 +2761,64 @@ fn gather_all_deps(
     }
 }
 
-// The type aliases of the files translated (not --fn's selection), each
-// after the types it names: hiss writes a use of an alias as that type, so
-// only proofs name one.
-fn declare_target_aliases(db: const CompilerDb&, all_ty: i32[>..]&) {
+// One declaration of a file translated, if hiss declares it, after what it
+// names: a struct or enum it translates, a type alias of a type it does, a
+// constant it declares (collect_decl_skips reports the others).
+fn declare_target_decl(db: const CompilerDb&, decl: i32, all_ty: i32[>..]&, all_cst: i32[>..]&) {
+    let k = db.nodes[decl].kind;
+    let sym = db.nodes[decl].ref_sym;
+    guard sym >= 0 && sym < db.symbols.len else { return; }
+    var why: u8[..256] = [];
+    if k == AstKind.StructDecl || k == AstKind.EnumDecl || k == AstKind.TypeAlias {
+        let bad, _ = type_decl_problem(db, decl, why);
+        guard !bad else { return; }
+        if k == AstKind.TypeAlias {
+            let tsp = db.symbols[sym].type_span;
+            collect_type_deps_from_str(db, text_of(db, tsp), tsp.file_id, all_ty, 0);
+            emit_push_unique_i32(all_ty, sym);
+        } else {
+            collect_type_deps_from_sym(db, sym, all_ty, 0);
+        }
+        return;
+    }
+    guard (k == AstKind.ConstDecl || k == AstKind.LetDecl) && const_is_declared(db, sym) else { return; }
+    declare_const_with_deps(db, sym, all_ty, all_cst, 0);
+}
+
+// A constant hiss declares, after the types and constants it names, which
+// may be another file's (--follow-imports): a name in an initializer is
+// resolved where it is written, as const_problem resolves it.
+recursive fn declare_const_with_deps(db: const CompilerDb&, sym: i32, all_ty: i32[>..]&, all_cst: i32[>..]&, depth: i32) {
+    guard depth < 32 && !list_has_i32(all_cst[..], sym) else { return; }
+    let tsp = db.symbols[sym].type_span;
+    collect_type_deps_from_str(db, text_of(db, tsp), tsp.file_id, all_ty, 0);
+    let decl = db.symbols[sym].decl_node;
+    let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
+    collect_node_deps(db, rhs, all_ty, all_cst);
+    declare_named_consts(db, rhs, all_ty, all_cst, depth);
+    emit_push_unique_i32(all_cst, sym);
+}
+
+recursive fn declare_named_consts(db: const CompilerDb&, node_id: i32, all_ty: i32[>..]&, all_cst: i32[>..]&, depth: i32) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    if db.nodes[node_id].kind == AstKind.Ident {
+        let sp = db.nodes[node_id].span;
+        let named = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
+        if const_is_declared(db, named) { declare_const_with_deps(db, named, all_ty, all_cst, inc_i32(depth)); }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        declare_named_consts(db, child, all_ty, all_cst, depth);
+        child = db.nodes[child].next;
+    }
+}
+
+// Every declaration of the files translated that hiss declares, whether or
+// not a function it translates uses it, so that the module mirrors the
+// file and proofs can name its types and constants. Not under --fn, whose
+// module holds what the selected functions use.
+fn declare_target_decls(db: const CompilerDb&, all_ty: i32[>..]&, all_cst: i32[>..]&) {
     for fi in db.files.len {
         guard db.files[fi].is_target else { continue; }
         let mod_id = db.files[fi].root_node;
@@ -2772,15 +2826,55 @@ fn declare_target_aliases(db: const CompilerDb&, all_ty: i32[>..]&) {
         var cur = db.nodes[mod_id].first;
         for step in db.nodes.len {
             guard cur >= 0 && cur < db.nodes.len else { break; }
-            let sym = db.nodes[cur].ref_sym;
-            if db.nodes[cur].kind == AstKind.TypeAlias && alias_is_declared(db, sym) {
-                let tsp = db.symbols[sym].type_span;
-                collect_type_deps_from_str(db, text_of(db, tsp), tsp.file_id, all_ty, 0);
-                emit_push_unique_i32(all_ty, sym);
-            }
+            declare_target_decl(db, cur, all_ty, all_cst);
             cur = db.nodes[cur].next;
         }
     }
+}
+
+// The constant a name in an initializer refers to, among `all_cst`, or -1.
+fn const_ref_index(db: const CompilerDb&, node_id: i32, all_cst: const i32[:]) -> i64 {
+    guard db.nodes[node_id].kind == AstKind.Ident else { return -1; }
+    let sp = db.nodes[node_id].span;
+    let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
+    for i in all_cst.len {
+        if all_cst[i] == sym { return i; }
+    }
+    return -1;
+}
+
+recursive fn visit_const_deps(db: const CompilerDb&, node_id: i32, all_cst: const i32[:], seen: u8[>..]&, sorted: i32[>..]&, depth: i32) {
+    guard node_id >= 0 && node_id < db.nodes.len && depth < 64 else { return; }
+    let ci = const_ref_index(db, node_id, all_cst);
+    if ci >= 0 && seen[ci] == 0 {
+        seen[ci] = 1;
+        let decl = db.symbols[all_cst[ci]].decl_node;
+        if decl >= 0 && decl < db.nodes.len { visit_const_deps(db, db.nodes[decl].first, all_cst, seen, sorted, inc_i32(depth)); }
+        sorted.push(all_cst[ci]);
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        visit_const_deps(db, child, all_cst, seen, sorted, inc_i32(depth));
+        child = db.nodes[child].next;
+    }
+}
+
+// The module's constants, each after those its initializer names, in their
+// order otherwise (it is that already for the constants functions use).
+fn sort_consts_by_deps(db: const CompilerDb&, all_cst: i32[>..]&) {
+    var seen:   u8[>..]  = [];
+    var sorted: i32[>..] = [];
+    for i in all_cst.len { seen.push(0); }
+    for i in all_cst.len {
+        guard seen[i] == 0 else { continue; }
+        seen[i] = 1;
+        let decl = db.symbols[all_cst[i]].decl_node;
+        if decl >= 0 && decl < db.nodes.len { visit_const_deps(db, db.nodes[decl].first, all_cst[..], seen, sorted, 0); }
+        sorted.push(all_cst[i]);
+    }
+    all_cst.clear();
+    for c in sorted { all_cst.push(c); }
 }
 
 fn write_skip_entry(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&, diags: u8[>..]&) {
@@ -2930,7 +3024,8 @@ fn emit_lean_module(
     var all_ty:  i32[>..] = [];
     var all_cst: i32[>..] = [];
     gather_all_deps(db, st, all_ty, all_cst);
-    if !st.fn_filtered { declare_target_aliases(db, all_ty); }
+    if !st.fn_filtered { declare_target_decls(db, all_ty, all_cst); }
+    sort_consts_by_deps(db, all_cst);
     // What the module declares is what every use consults, so that a name
     // mangled for a namespace collision (sym_has_emitted_ns_collision) is
     // mangled alike in its declaration and its uses.

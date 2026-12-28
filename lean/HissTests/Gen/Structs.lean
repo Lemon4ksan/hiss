@@ -7,6 +7,8 @@ namespace HissTests.Gen.Structs
 
 def BASE : Int64 := 10
 
+def DIV : Int64 := 2
+
 structure Pair where
   a : Int64
   b : Bool
@@ -79,6 +81,8 @@ inductive Shape where
   deriving DecidableEq, Repr, Inhabited
 
 def LAYOUT : Array Pair := #[({ a := 1, b := false } : Pair), ({ a := 2, b := true } : Pair)]
+
+def TABLE : Array Int64 := #[4, 5, 6]
 
 def make_pair (x : Int64) : Pair := Id.run do
   return ({ a := x, b := true } : Pair)

@@ -158,7 +158,7 @@ fn main() {
     // is left out of the declaration; what does not leave its field out still translates.
     check_emit(
         "let BASE: i64 = 10; let D: i64 = 2; let TABLE: i64[3] = [4, 5, 6]; struct Point { x: i64 } let ORIGIN: Point = Point { x: 1 }; struct Drop { half: i64 = BASE / D, first: i64 = TABLE[0], o: Point = ORIGIN, n: i64 } fn sum(d: Drop) -> i64 { return d.half + d.first + d.o.x + d.n; }",
-        "structure Drop where\n  half : Int64\n  first : Int64\n  o : Point\n  n : Int64\n  deriving DecidableEq, Repr, Inhabited\n\ndef sum (d : Drop) : Int64",
+        "structure Drop where\n  half : Int64\n  first : Int64\n  o : Point\n  n : Int64\n  deriving DecidableEq, Repr, Inhabited\n\ndef TABLE : Array Int64 := #[4, 5, 6]\n\ndef ORIGIN : Point := ({ x := 1 } : Point)\n\ndef sum (d : Drop) : Int64",
         "field_default_dropped_ok",
     );
     check_emit(

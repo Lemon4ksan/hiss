@@ -153,6 +153,9 @@ or reports it:
 
 - Every emitted declaration (`def`, `structure`, `inductive`, `abbrev`) is
   complete and well-typed.
+- The module declares every struct, enum, type alias (an `abbrev`) and
+  constant hiss translates, whether a translated function uses it or not, so
+  that it mirrors the file and proofs can name them.
 - Unsupported functions, and callers of skipped functions, are omitted from the
   generated module body and recorded as header comments:
   `-- hiss: skipped <name>: unsupported <reason> (<file>:<line>:<col>)`.
