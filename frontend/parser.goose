@@ -940,8 +940,12 @@ fn parse_match_pat_item(db: CompilerDb&, s: i32, e: i32) -> i32 {
         db.nodes[vid].aux_span = span_of_range(db, inc_i32(amp), e);
         return vid;
     }
-    if sub_i32(e, s) >= 2 && is_ident_like(tok_kind(db, s)) && is_ident_like(tok_kind(db, dec_i32(e))) {
-        let vid = new_node(db, AstKind.PatVariant, span_of_range(db, s, dec_i32(e)));
+    // A variant and its binder (`Circle c`, `Shape.Circle c`): two names in a
+    // row. `world::GATE` is a constant (goose_spec.md §8.1).
+    let last = dec_i32(e);
+    if sub_i32(e, s) >= 2 && is_ident_like(tok_kind(db, s)) && is_ident_like(tok_kind(db, last))
+        && is_ident_like(tok_kind(db, dec_i32(last))) {
+        let vid = new_node(db, AstKind.PatVariant, span_of_range(db, s, last));
         db.nodes[vid].aux_span = tok_at(db, dec_i32(e)).span;
         return vid;
     }
