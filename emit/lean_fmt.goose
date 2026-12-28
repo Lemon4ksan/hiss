@@ -338,24 +338,6 @@ fn ns_of_qual(qual: const u8[:]) -> const u8[:] {
     return trim_ascii_ws(t[..last_sep]);
 }
 
-fn sym_list_has_ns_collision(db: const CompilerDb&, ids: const i32[:], sym_id: i32) -> bool {
-    guard sym_id >= 0 && sym_id < db.symbols.len else { return false; }
-    let grp = sym_kind_group(db.symbols[sym_id].kind);
-    guard grp != 0 else { return false; }
-    let my_name = strip_ns_prefix(text_of(db, db.symbols[sym_id].name_span));
-    let my_ns = ns_of_qual(text_of(db, db.symbols[sym_id].qual_span));
-    for i in ids.len {
-        let si = ids[i];
-        if si < 0 || si >= db.symbols.len || si == sym_id { continue; }
-        if sym_kind_group(db.symbols[si].kind) != grp { continue; }
-        let other_name = strip_ns_prefix(text_of(db, db.symbols[si].name_span));
-        if other_name != my_name { continue; }
-        let other_ns = ns_of_qual(text_of(db, db.symbols[si].qual_span));
-        if other_ns != my_ns { return true; }
-    }
-    return false;
-}
-
 fn write_ns_mangled_prefix(out: u8[>..]&, ns: const u8[:]) {
     for b in ns {
         if b == ':' || b == '.' { out.push('_'); }

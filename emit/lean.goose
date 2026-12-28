@@ -2415,7 +2415,7 @@ fn write_type_decl(
     // output writes the type it names instead.
     if sym.kind == SymKind.TypeAliasSym {
         out.append("abbrev ");
-        write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_ty, sym_id), out);
+        write_lean_sym_ident(db, sym_id, sym_has_emitted_ns_collision(db, st, sym_id), out);
         out.append(" := ");
         write_lean_type_sym(db, st, sym.type_span.file_id, text_of(db, sym.type_span), out);
         out.append("\n\n");
@@ -2424,7 +2424,7 @@ fn write_type_decl(
     let has_flt = decl_has_float(db, node_id);
     if sym.kind == SymKind.EnumSym {
         out.append("inductive ");
-        write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_ty, sym_id), out);
+        write_lean_sym_ident(db, sym_id, sym_has_emitted_ns_collision(db, st, sym_id), out);
         out.append(" where\n");
         var v = db.nodes[node_id].first;
         for step in db.nodes.len {
@@ -2462,7 +2462,7 @@ fn write_type_decl(
     }
     if sym.kind == SymKind.StructSym {
         out.append("structure ");
-        write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_ty, sym_id), out);
+        write_lean_sym_ident(db, sym_id, sym_has_emitted_ns_collision(db, st, sym_id), out);
         out.append(" where\n");
         var f = db.nodes[node_id].first;
         for step in db.nodes.len {
@@ -2544,7 +2544,7 @@ fn write_const_decl(
     let raw_ty = trim_ascii_ws(text_of(db, sym.type_span));
     if db.nodes[rhs].kind == AstKind.ArrayLit && raw_ty.len > 0 && (db.nodes[rhs].flags & ARRAY_LIT_FLAG_REPEAT) == 0 {
         let arr_raw = trim_ascii_ws(text_of(db, db.nodes[rhs].span));
-        let col = sym_list_has_ns_collision(db, all_cst, sym_id);
+        let col = sym_has_emitted_ns_collision(db, st, sym_id);
         if db.nodes[rhs].first < 0 && count_array_elems(arr_raw) > 256 {
             var name:       u8[>..] = [];
             var chunk_base: u8[>..] = [];
@@ -2563,7 +2563,7 @@ fn write_const_decl(
     }
     var head: u8[>..] = [];
     head.append("def ");
-    write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_cst, sym_id), head);
+    write_lean_sym_ident(db, sym_id, sym_has_emitted_ns_collision(db, st, sym_id), head);
     head.append(" : ");
     if raw_ty.len > 0 { write_lean_type_sym(db, st, sym.type_span.file_id, raw_ty, head); }
     else if (db.nodes[rhs].flags & ARRAY_LIT_FLAG_SELF_TY) != 0 { write_own_array_lean_type(db, st, rhs, head); }

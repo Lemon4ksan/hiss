@@ -88,10 +88,13 @@ fn enum_is_plain(db: const CompilerDb&, sym_id: i32) -> bool {
     return true;
 }
 
+// An enum hiss declares as an inductive type: one with variants (Lean
+// derives no Inhabited for one without), each payload field of a type hiss
+// translates.
 recursive fn enum_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32) -> bool {
     guard depth < 16 && sym_id >= 0 && sym_id < db.symbols.len else { return false; }
     let node_id = db.symbols[sym_id].decl_node;
-    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    guard node_id >= 0 && node_id < db.nodes.len && db.nodes[node_id].first >= 0 else { return false; }
     var f = db.nodes[node_id].first;
     for step in db.nodes.len {
         guard f >= 0 && f < db.nodes.len else { break; }
@@ -555,9 +558,12 @@ fn type_reason(db: const CompilerDb&, what: const u8[:], raw_ty: const u8[:], fi
     let esym = if td.kind == TyKind.Enum || td.elem_kind == TyKind.Enum { td.sym_id } else { -1 };
     if esym >= 0 && !enum_is_supported(db, esym, 0) {
         let v, f = unsupported_enum_payload(db, esym);
+        let en = db.symbols[esym].decl_node;
         if v >= 0 {
             reason_push(buf, ": ");
             push_variant_reason(db, esym, v, f, buf);
+        } else if en >= 0 && en < db.nodes.len && db.nodes[en].first < 0 {
+            reason_push(buf, ": enum without variants");
         }
         return;
     }
@@ -680,7 +686,7 @@ fn type_decl_problem(db: const CompilerDb&, decl: i32, why: u8[..256]&) -> bool,
     if k == AstKind.EnumDecl {
         guard !enum_is_supported(db, sym, 0) else { return false, -1; }
         let v, f = unsupported_enum_payload(db, sym);
-        guard v >= 0 else { reason_push(why, "enum hiss does not translate"); return true, -1; }
+        guard v >= 0 else { reason_push(why, if db.nodes[decl].first < 0 { "enum without variants" } else { "enum hiss does not translate" }); return true, -1; }
         push_variant_reason(db, sym, v, f, why);
         return true, f;
     }
