@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.1](https://github.com/Lemon4ksan/hiss/compare/v0.7.0...v0.7.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **emit,sema:** keep a skip reason on one comment line ([31bae4f](https://github.com/Lemon4ksan/hiss/commit/31bae4f2bef433205fef94fd1851d8e9c56eeff6))
+* **emit,sema:** type untyped integer constants as Goose does ([81936d9](https://github.com/Lemon4ksan/hiss/commit/81936d99d74f7479fc6a4afd37667b969005f327))
+* **emit:** prime fields and variants named as Lean's own declarations ([e4de8f2](https://github.com/Lemon4ksan/hiss/commit/e4de8f295eb74f7c517c498f7da47d320b1f6b8f))
+* **emit:** quote every Lean keyword, from Lean's token table ([8160e77](https://github.com/Lemon4ksan/hiss/commit/8160e773d0c4b51db97ad74c6269712e101b6a0a))
+* **parser,emit,sema:** compare qualified constants in match patterns ([f8564e2](https://github.com/Lemon4ksan/hiss/commit/f8564e29833f8ae146bf350b254c115b61d012d8))
+
 ## [0.7.0](https://github.com/Lemon4ksan/hiss/compare/v0.6.0...v0.7.0) (2026-12-26)
 
 
