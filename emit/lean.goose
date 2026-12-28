@@ -1356,6 +1356,16 @@ fn write_call_stmt(
         out.append("Hiss.abort\n");
         return;
     }
+    let copied = copy_builtin_arg(db, st, node_id);
+    if copied >= 0 {
+        var cv: u8[>..] = [];
+        emit_cond_val(db, st, ec, copied, depth, out, cv);
+        write_indent(out, depth);
+        out.append("let _ := ");
+        out.append(cv[..]);
+        out.append("\n");
+        return;
+    }
     if k == AstKind.UfcsCallExpr
         && (name == "push" || name == "append" || name == "pop" || name == "pop_n"
             || name == "clear" || name == "resize" || name == "move_from") {

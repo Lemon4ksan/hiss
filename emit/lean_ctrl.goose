@@ -870,6 +870,16 @@ fn write_default_args(db: const CompilerDb&, st: const AnalysisState&, node_id: 
     }
 }
 
+// Goose's `copy(x)` (goose_spec.md §4.1, §12), a fresh copy of a value: in
+// Lean, where no value is shared, the value itself. Its argument, or -1.
+fn copy_builtin_arg(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> i32 {
+    guard db.nodes[node_id].kind == AstKind.CallExpr else { return -1; }
+    guard strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == "copy" else { return -1; }
+    let arg = db.nodes[node_id].first;
+    guard arg >= 0 && db.nodes[arg].next < 0 && find_plan_by_node(db, st, node_id) < 0 else { return -1; }
+    return arg;
+}
+
 fn write_call_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -877,6 +887,11 @@ fn write_call_inline(
     out:     u8[>..]&,
     paren:   bool,
 ) {
+    let copied = copy_builtin_arg(db, st, node_id);
+    if copied >= 0 {
+        write_inline_expr(db, st, copied, out, paren);
+        return;
+    }
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let is_assert = name == "assert" && db.nodes[node_id].kind == AstKind.CallExpr;
     let pidx = find_plan_by_node(db, st, node_id);
@@ -1781,6 +1796,11 @@ recursive fn lower_call_expr(
         out.append(" := (← Hiss.pop ");
         out.append(rv[..]);
         out.append(")\n");
+        return;
+    }
+    let copied = copy_builtin_arg(db, st, node_id);
+    if copied >= 0 {
+        lower_expr_buf(db, st, ec, copied, depth, out, val);
         return;
     }
     let pidx = find_plan_by_node(db, st, node_id);

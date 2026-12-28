@@ -21,4 +21,7 @@ open HissTests.Gen.Expressions
 #guard mid_len #[97, 98, 99, 100, 101, 102] 1 4 == .ok 3
 #guard far #[97, 98, 99] == .error .outOfBounds
 
+-- `copy` (goose run: `copy 34 15`).
+#guard copies #[97, 98, 99] == 34 && moved { x := 1, y := 2 } == 15
+
 end HissTests.ExpressionsProps
