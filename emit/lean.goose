@@ -324,6 +324,7 @@ fn write_mut_ref_rebind_call(
         }
         acur = db.nodes[acur].next;
     }
+    write_default_args(db, st, node_id, pidx, call_args);
     var rt_buf:  u8[>..]  = [];
     var rt_offs: i32[>..] = [];
     var rt_lens: i32[>..] = [];
@@ -1381,6 +1382,7 @@ fn write_call_stmt(
         }
         child = db.nodes[child].next;
     }
+    if bname.len == 0 { write_default_args(db, st, node_id, pidx, call_args); }
     write_indent(out, depth);
     out.append(if monadic { "let _ ← " } else { "let _ := " });
     if bname.len > 0 { out.append(bname); }

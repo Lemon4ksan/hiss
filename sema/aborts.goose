@@ -644,6 +644,8 @@ fn plan_param_sig_score(db: const CompilerDb&, fn_node: i32, call_node: i32) -> 
         let has_p = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl;
         let has_a = a >= 0 && a < db.nodes.len;
         if !has_p && !has_a { return score; }
+        // A parameter the call leaves to its default (goose_spec.md §7.1).
+        if has_p && !has_a { return if (db.nodes[p].extra_flags & PARAM_FLAG_HAS_DEFAULT) != 0 { score } else { 0 }; }
         if has_p != has_a { return 0; }
         let ptd = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
         let aty = db.nodes[a].ty_kind;
@@ -705,7 +707,7 @@ fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i
         let pidx = st.sym_to_plan[sym];
         if pidx >= 0 && pidx < st.plans.len {
             let p_node = st.plans[pidx].fn_node;
-            if count_fn_params(db, p_node) == count_call_args(db, node_id) && !st.plans[pidx].mangle_types {
+            if fn_accepts_argc(db, p_node, count_call_args(db, node_id)) && !st.plans[pidx].mangle_types {
                 return pidx;
             }
         }
@@ -741,7 +743,7 @@ fn find_plan_by_node(db: const CompilerDb&, st: const AnalysisState&, node_id: i
     for i in st.plans.len {
         let p_node = st.plans[i].fn_node;
         let pname = trim_ascii_ws(text_of(db, db.nodes[p_node].span));
-        guard pname == bare && count_fn_params(db, p_node) == argc else { continue; }
+        guard pname == bare && fn_accepts_argc(db, p_node, argc) else { continue; }
         let pns = effective_fn_ns(db, p_node, st.plans[i].file_id);
         let same_ns = if has_ns { pns == want_ns } else { pns == want_ns || pns.len == 0 };
         if same_ns {
@@ -1576,6 +1578,132 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     return true;
 }
 
+// Whether a comma-separated binder list (`a, b`, `&x, i`) names `name`.
+fn list_names(raw: const u8[:], name: const u8[:]) -> bool {
+    var rest = raw;
+    for step in inc_i64(raw.len) {
+        let part, tail, has_comma = split_at_str(rest, ",");
+        var b = trim_ascii_ws(part);
+        if b.len > 0 && b[0] == '&' { b = trim_ascii_ws(b[1..]); }
+        if b == name { return true; }
+        if !has_comma { return false; }
+        rest = tail;
+    }
+    return false;
+}
+
+fn chain_names(db: const CompilerDb&, start: i32, count: i32, name: const u8[:]) -> bool {
+    var b = start;
+    for step in count {
+        guard b >= 0 && b < db.nodes.len else { break; }
+        if trim_ascii_ws(text_of(db, db.nodes[b].span)) == name { return true; }
+        b = db.nodes[b].next;
+    }
+    return false;
+}
+
+// Whether a function binds `name` anywhere: a parameter, a `let` or `var`, a
+// `for` binder or a match binder, in nested blocks and functions too.
+recursive fn subtree_binds_name(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let n = db.nodes[node_id];
+    let k = n.kind;
+    if k == AstKind.ParamDecl && trim_ascii_ws(text_of(db, n.span)) == name { return true; }
+    if k == AstKind.LetDecl || k == AstKind.ForStmt || k == AstKind.TrailingBlock {
+        if list_names(text_of(db, n.span), name) || chain_names(db, n.extra_start, n.extra_count, name) { return true; }
+    }
+    if k == AstKind.MatchArm && n.extra_count > 0 && subtree_binds_name(db, n.extra_start, name) { return true; }
+    if (k == AstKind.PatVariant || k == AstKind.PatOr) && n.aux_span.len > 0 && trim_ascii_ws(text_of(db, n.aux_span)) == name {
+        return true;
+    }
+    var child = n.first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_binds_name(db, child, name) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// A name in a default, looked up where the function is declared: none may
+// be one that a local of the caller binds, which would capture it.
+fn default_name_is_free(db: const CompilerDb&, caller: i32, node_id: i32) -> bool {
+    let k = db.nodes[node_id].kind;
+    let a = db.nodes[node_id].first;
+    if k == AstKind.FieldExpr {
+        guard a >= 0 && db.nodes[a].kind == AstKind.Ident && is_enum_or_variant_ty(db.nodes[node_id].ty_kind) else { return false; }
+        return !subtree_binds_name(db, caller, strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[a].span))));
+    }
+    let txt = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    guard txt.len > 0 && !slice_starts_with(txt, "default<") else { return false; }
+    return txt[0] == '"' || !subtree_binds_name(db, caller, strip_ns_prefix(txt));
+}
+
+// An operator or cast that cannot abort, in the mode translated.
+fn default_op_is_pure(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    let k = db.nodes[node_id].kind;
+    let op = db.nodes[node_id].op_tok;
+    let tk = db.nodes[node_id].ty_kind;
+    if k == AstKind.UnaryExpr { return !(st.debug_mode && is_signed_ty(tk) && op == TOK_MINUS); }
+    if k == AstKind.CastExpr { return !(st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs); }
+    guard k == AstKind.BinaryExpr && op != TOK_DIV && op != TOK_MOD else { return false; }
+    return !(st.debug_mode && is_debug_checked_bin(op, tk));
+}
+
+// A default hiss writes at the call (goose_spec.md §7.1): a literal, a named
+// constant, an enum variant, and operators and casts over them that cannot
+// abort, so that it goes inline into any argument position.
+recursive fn left_out_default_is_simple(db: const CompilerDb&, st: const AnalysisState&, caller: i32, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.IntLit || k == AstKind.CharLit || k == AstKind.BoolLit || k == AstKind.FloatLit || k == AstKind.StringLit {
+        return true;
+    }
+    if k == AstKind.Ident || k == AstKind.FieldExpr { return default_name_is_free(db, caller, node_id); }
+    guard default_op_is_pure(db, st, node_id) else { return false; }
+    let a = db.nodes[node_id].first;
+    guard left_out_default_is_simple(db, st, caller, a) else { return false; }
+    return k != AstKind.BinaryExpr || left_out_default_is_simple(db, st, caller, db.nodes[a].next);
+}
+
+// The parameters a call leaves to their defaults (goose_spec.md §7.1) are
+// written at the call: each default must be one hiss writes inline, and
+// passes the caller's checks, which also record the constants it names (in
+// the declaring file's namespace, as the default's own spans have it).
+recursive fn walk_left_out_defaults(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32) {
+    guard !st.plans[plan_idx].skipped else { return; }
+    let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    guard name != "assert" && !(db.nodes[node_id].kind == AstKind.UfcsCallExpr && is_buf_ufcs_name(name)) else { return; }
+    let pidx = find_plan_by_node(db, st, node_id);
+    guard pidx >= 0 && pidx < st.plans.len && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) == 0 else { return; }
+    let fn_node = st.plans[pidx].fn_node;
+    let argc = count_call_args(db, node_id);
+    let sp = db.nodes[node_id].span;
+    if argc < count_required_params(db, fn_node) {
+        mark_skip_callee(st.plans[plan_idx], "too few arguments in a call to ", name, sp);
+        return;
+    }
+    let caller = st.plans[plan_idx].fn_node;
+    var p = db.nodes[fn_node].first;
+    var i: i32 = 0;
+    for step in db.nodes.len {
+        guard p >= 0 && p < db.nodes.len else { break; }
+        if db.nodes[p].kind == AstKind.ParamDecl {
+            let def_n = db.nodes[p].first;
+            if i >= argc {
+                let ptd = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
+                if is_mut_ref_param(ptd) || !left_out_default_is_simple(db, st, caller, def_n) {
+                    mark_skip_callee(st.plans[plan_idx], "default argument ", trim_ascii_ws(text_of(db, db.nodes[p].span)), sp);
+                    return;
+                }
+                walk_body_node(db, st, plan_idx, def_n);
+            }
+            i = inc_i32(i);
+        }
+        p = db.nodes[p].next;
+    }
+}
+
 recursive fn walk_body_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32) {
     guard node_id >= 0 && node_id < db.nodes.len else { return; }
     guard !st.plans[plan_idx].skipped else { return; }
@@ -1584,6 +1712,7 @@ recursive fn walk_body_node(db: const CompilerDb&, st: AnalysisState&, plan_idx:
     let k = db.nodes[node_id].kind;
     if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
         check_call_node(db, st, plan_idx, node_id);
+        walk_left_out_defaults(db, st, plan_idx, node_id);
     }
     if k == AstKind.FieldExpr && is_enum_or_variant_ty(db.nodes[node_id].ty_kind) {
         record_used_type(db, st, TypeDesc { kind: db.nodes[node_id].ty_kind, sym_id: db.nodes[node_id].ty_sym, .. }, 0);
@@ -1851,7 +1980,7 @@ fn calls_type_overload(db: const CompilerDb&, st: const AnalysisState&, node_id:
     for i in st.plans.len {
         if !st.plans[i].mangle_types { continue; }
         let p_node = st.plans[i].fn_node;
-        guard trim_ascii_ws(text_of(db, db.nodes[p_node].span)) == bare && count_fn_params(db, p_node) == argc else {
+        guard trim_ascii_ws(text_of(db, db.nodes[p_node].span)) == bare && fn_accepts_argc(db, p_node, argc) else {
             continue;
         }
         let pns = effective_fn_ns(db, p_node, st.plans[i].file_id);
