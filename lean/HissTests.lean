@@ -15,5 +15,7 @@ import HissTests.Gen.Structs
 import HissTests.StructsProps
 import HissTests.Gen.DefaultArgs
 import HissTests.DefaultArgsProps
+import HissTests.Gen.StructNames
+import HissTests.StructNamesProps
 import HissTests.Gen.LeanNames
 import HissTests.LeanNamesProps

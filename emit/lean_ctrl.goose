@@ -458,6 +458,56 @@ fn write_struct_lit_type(db: const CompilerDb&, st: const AnalysisState&, node_i
     write_lean_ident(out, sname);
 }
 
+// `default<T>()` (goose_spec.md §4.2) as write_lean_default_ty writes it,
+// with the type's names resolved where it is written, as uses of a type
+// renamed for a namespace collision need.
+recursive fn write_lean_default_ty_sym(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    file_id: i32,
+    raw_ty:  const u8[:],
+    out:     u8[>..]&,
+) {
+    let ty_s, is_opt = strip_ty_quals(raw_ty);
+    if is_opt {
+        out.append("(none : ");
+        write_lean_type_sym(db, st, file_id, raw_ty, out);
+        out.append(")");
+        return;
+    }
+    let elem_s, dim, is_farr = split_fixed_array_ty_v2(ty_s);
+    if is_farr {
+        out.append("(Array.replicate ");
+        if is_all_ascii_digits(dim) {
+            out.append(dim);
+        } else {
+            out.append("(");
+            write_lean_ident(out, dim);
+            out.append(").toNatClampNeg");
+        }
+        out.append(" ");
+        write_lean_default_ty_sym(db, st, file_id, elem_s, out);
+        out.append(")");
+        return;
+    }
+    if ty_s == "u8[:]" || ty_s == "u8[>..]" || ty_s == "u8[>..<]" || is_bounded_byte_vec_ty(ty_s) {
+        out.append("(#[] : Array UInt8)");
+        return;
+    }
+    out.append("(default : ");
+    write_lean_type_sym(db, st, file_id, ty_s, out);
+    out.append(")");
+}
+
+// `default<T>()` with the type the parser recorded for it, or false.
+fn write_default_call_sym(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, out: u8[>..]&) -> bool {
+    let asp = db.nodes[node_id].aux_span;
+    let ty = trim_ascii_ws(text_of(db, asp));
+    guard ty.len > 0 && slice_starts_with(trim_ascii_ws(text_of(db, db.nodes[node_id].span)), "default<") else { return false; }
+    write_lean_default_ty_sym(db, st, asp.file_id, ty, out);
+    return true;
+}
+
 // The default value of a type (goose_spec.md §4.2): 0, false, an empty
 // array, a fixed array of default values, none, and for a struct or an enum
 // Lean's `default`, which the derived Inhabited builds from the declared
@@ -1258,6 +1308,7 @@ recursive fn write_inline_raw(
         return;
     }
     if k == AstKind.Ident {
+        if write_default_call_sym(db, st, node_id, out) { return; }
         let rsym = db.nodes[node_id].ref_sym;
         if rsym >= 0 && rsym < db.symbols.len && db.symbols[rsym].kind == SymKind.ConstSym && !db.symbols[rsym].is_var {
             write_lean_sym_ident(db, rsym, sym_has_emitted_ns_collision(db, st, rsym), out);
