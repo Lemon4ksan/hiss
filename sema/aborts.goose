@@ -1358,7 +1358,7 @@ fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, n
             return false;
         }
     }
-    if op == TOK_DIVEQ || op == TOK_MODEQ { plan.may_abort = true; }
+    if (op == TOK_DIVEQ || op == TOK_MODEQ) && !is_float_ty(db.nodes[node_id].ty_kind) { plan.may_abort = true; }
     if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
         if op == TOK_PLUSEQ || op == TOK_MINUSEQ || op == TOK_MULEQ || op == TOK_INC || op == TOK_DEC {
             plan.may_abort = true;
@@ -1664,7 +1664,7 @@ fn check_op_constraint(db: const CompilerDb&, st: const AnalysisState&, plan: Fn
         let op = db.nodes[node_id].op_tok;
         if !is_supported_bin_op(op) { mark_skip(plan, "unsupported binary operator", sp); return false; }
         if db.nodes[node_id].ty_kind == TyKind.Unsupported { mark_skip(plan, "incompatible binary operand types", sp); return false; }
-        if op == TOK_DIV || op == TOK_MOD { plan.may_abort = true; }
+        if (op == TOK_DIV || op == TOK_MOD) && !is_float_ty(db.nodes[node_id].ty_kind) { plan.may_abort = true; }
         if st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind) { plan.may_abort = true; }
     } else if k == AstKind.UnaryExpr {
         if db.nodes[node_id].ty_kind == TyKind.Unsupported { mark_skip(plan, "unsupported unary operand type", sp); return false; }
@@ -2357,7 +2357,7 @@ recursive fn dfs_topo(st: AnalysisState&, idx: i32) {
 fn assign_may_abort(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
     if (db.nodes[node_id].flags & ASSIGN_FLAG_INDEX) != 0 { return true; }
     let op = db.nodes[node_id].op_tok;
-    if op == TOK_DIVEQ || op == TOK_MODEQ { return true; }
+    if (op == TOK_DIVEQ || op == TOK_MODEQ) && !is_float_ty(db.nodes[node_id].ty_kind) { return true; }
     if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
         return op == TOK_PLUSEQ || op == TOK_MINUSEQ || op == TOK_MULEQ || op == TOK_INC || op == TOK_DEC;
     }
@@ -2390,7 +2390,9 @@ fn node_self_may_abort(db: const CompilerDb&, st: const AnalysisState&, plan_fn:
     if k == AstKind.AssignStmt { return assign_may_abort(db, st, node_id); }
     if k == AstKind.BinaryExpr {
         let op = db.nodes[node_id].op_tok;
-        return op == TOK_DIV || op == TOK_MOD || (st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind));
+        // Float `/` and `%` never abort (goose_spec.md §6.1).
+        let int_div = (op == TOK_DIV || op == TOK_MOD) && !is_float_ty(db.nodes[node_id].ty_kind);
+        return int_div || (st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind));
     }
     if k == AstKind.UnaryExpr {
         return db.nodes[node_id].op_tok == TOK_MINUS && st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind);

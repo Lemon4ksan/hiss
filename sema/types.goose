@@ -505,6 +505,10 @@ fn mark_coercion(db: CompilerDb&, node_id: i32, target: TyKind) {
     guard node_id >= 0 && node_id < db.nodes.len else { return; }
     let cur = db.nodes[node_id].ty_kind;
     if cur == target { return; }
+    if target == TyKind.F32 && cur == TyKind.F64 && float_from_literals(db, node_id) {
+        retype_float_literals(db, node_id, TyKind.F32);
+        return;
+    }
     if is_float_ty(target) && (cur == TyKind.F32 || cur == TyKind.IntLit || is_int_ty(cur)) {
         if cur == TyKind.IntLit { db.nodes[node_id].ty_kind = target; }
         else { db.nodes[node_id].coerce_ty = target; }
@@ -517,6 +521,88 @@ fn mark_coercion(db: CompilerDb&, node_id: i32, target: TyKind) {
     }
     if is_int_ty(cur) && can_implicitly_widen(cur, target) {
         db.nodes[node_id].coerce_ty = target;
+    }
+}
+
+fn is_untyped_float_global(db: const CompilerDb&, node_id: i32) -> bool {
+    var sid = db.nodes[node_id].ref_sym;
+    if sid < 0 {
+        sid = find_symbol_in_file(db, db.nodes[node_id].span.file_id, trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+    }
+    guard sid >= 0 && sid < db.symbols.len && db.symbols[sid].kind == SymKind.ConstSym && db.symbols[sid].is_const_global else { return false; }
+    guard trim_ascii_ws(text_of(db, db.symbols[sid].type_span)).len == 0 else { return false; }
+    let decl = db.symbols[sid].decl_node;
+    let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
+    return rhs >= 0 && rhs < db.nodes.len && (db.nodes[rhs].kind == AstKind.FloatLit || is_float_ty(db.nodes[rhs].ty_kind));
+}
+
+fn float_operand_from_literals(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    return is_int_or_lit(db.nodes[node_id].ty_kind) || float_from_literals(db, node_id);
+}
+
+// A float whose float-ness comes only from float literals (goose_spec.md
+// §6.3): a float literal, an arithmetic operator, unary minus or `if` over
+// such floats and integers (`n * 0.5`), or a global without a written type
+// holding one. It is an f64 where nothing gives it a type, and adapts to an
+// f32 destination or operand, computed in 32 bits throughout.
+recursive fn float_from_literals(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.FloatLit { return true; }
+    guard db.nodes[node_id].ty_kind == TyKind.F64 else { return false; }
+    let a = db.nodes[node_id].first;
+    if k == AstKind.IntLit || k == AstKind.CharLit { return true; }
+    if k == AstKind.Ident { return is_untyped_float_global(db, node_id); }
+    if k == AstKind.UnaryExpr { return db.nodes[node_id].op_tok == TOK_MINUS && float_operand_from_literals(db, a); }
+    if k == AstKind.IfExpr {
+        let t = next_of(db, a);
+        return float_operand_from_literals(db, t) && float_operand_from_literals(db, next_of(db, t));
+    }
+    guard k == AstKind.BinaryExpr else { return false; }
+    let op = db.nodes[node_id].op_tok;
+    let arith = op == TOK_PLUS || op == TOK_MINUS || op == TOK_MUL || op == TOK_DIV || op == TOK_MOD;
+    return arith && float_operand_from_literals(db, a) && float_operand_from_literals(db, next_of(db, a));
+}
+
+// Gives a float from literals (float_from_literals) the f32 type it adapts
+// to: its operators compute at f32, and an integer operand converts to f32,
+// as a float global does, its f64 rounded once (goose_spec.md §6.3).
+recursive fn retype_float_literals(db: CompilerDb&, node_id: i32, target: TyKind) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    let k = db.nodes[node_id].kind;
+    if is_int_ty(db.nodes[node_id].ty_kind) || k == AstKind.Ident {
+        db.nodes[node_id].coerce_ty = target;
+        return;
+    }
+    db.nodes[node_id].ty_kind = target;
+    let a = db.nodes[node_id].first;
+    if k == AstKind.UnaryExpr {
+        retype_float_literals(db, a, target);
+    } else if k == AstKind.BinaryExpr {
+        retype_float_literals(db, a, target);
+        retype_float_literals(db, next_of(db, a), target);
+    } else if k == AstKind.IfExpr {
+        retype_float_literals(db, next_of(db, a), target);
+        retype_float_literals(db, next_of(db, next_of(db, a)), target);
+    }
+}
+
+// An operand that is a float from literals beside an f32 one adapts to it
+// (goose_spec.md §6.1): `x * 0.5` with `x: f32` is an f32 multiply.
+fn adapt_to_f32(db: CompilerDb&, node_id: i32, own: TyKind, other: TyKind) -> bool {
+    guard own == TyKind.F64 && other == TyKind.F32 && float_from_literals(db, node_id) else { return false; }
+    retype_float_literals(db, node_id, TyKind.F32);
+    return true;
+}
+
+// A value of type `src` at a destination of type `dest`: an integer constant
+// takes the destination's integer type, an integer widens to it, and an
+// integer or an f32 converts to a float destination (goose_spec.md §3.1,
+// §6.3).
+fn mark_dest_coercion(db: CompilerDb&, node_id: i32, dest: TyKind, src: TyKind) {
+    if (is_int_ty(dest) && is_int_or_lit(src)) || (is_float_ty(dest) && (is_int_or_lit(src) || is_float_ty(src))) {
+        mark_coercion(db, node_id, dest);
     }
 }
 
@@ -619,8 +705,9 @@ fn recorded_const_ty(db: const CompilerDb&, node_id: i32) -> TypeDesc {
 
 // A global without a written type is what its initializer is: an untyped
 // integer constant (IntLit), which each use adapts (goose_spec.md §3.1),
-// unless the initializer is a string, a bool or an array literal (§4.2),
-// whose type type_check_all_functions recorded before any function's.
+// unless the initializer is a string, a bool, a float (an f64 that adapts
+// as a float literal does, §6.3) or an array literal (§4.2), whose type
+// type_check_all_functions recorded before any function's.
 fn untyped_global_ty(db: CompilerDb&, sym: i32) -> TypeDesc {
     let decl = db.symbols[sym].decl_node;
     let rhs = if decl >= 0 && decl < db.nodes.len { db.nodes[decl].first } else { -1 };
@@ -628,6 +715,7 @@ fn untyped_global_ty(db: CompilerDb&, sym: i32) -> TypeDesc {
     let rk = db.nodes[rhs].kind;
     if rk == AstKind.StringLit { return infer_string_lit_ty(db, rhs); }
     if rk == AstKind.BoolLit { return prim_ty(TyKind.Bool); }
+    if rk == AstKind.FloatLit || is_float_ty(db.nodes[rhs].ty_kind) { return prim_ty(TyKind.F64); }
     guard rk == AstKind.ArrayLit else { return prim_ty(TyKind.IntLit); }
     return recorded_const_ty(db, rhs);
 }
@@ -700,6 +788,9 @@ fn infer_bin_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeDe
     }
     let lt = infer_expr(db, ctx, lhs, unknown_ty());
     let rt = infer_expr(db, ctx, rhs, unknown_ty());
+    if adapt_to_f32(db, lhs, lt.kind, rt.kind) || adapt_to_f32(db, rhs, rt.kind, lt.kind) {
+        return record_node_ty(db, node_id, prim_ty(if is_cmp_tok(op) { TyKind.Bool } else { TyKind.F32 }));
+    }
     if is_cmp_tok(op) {
         if (lt.kind == TyKind.U64 && is_signed_ty(rt.kind) && is_known_nonneg_node(db, rhs))
             || (rt.kind == TyKind.U64 && is_signed_ty(lt.kind) && is_known_nonneg_node(db, lhs)) {
@@ -812,7 +903,7 @@ fn infer_buf_ufcs_call(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, name: const
     let elem_td = TypeDesc { kind: rt.elem_kind, sym_id: rt.sym_id, .. };
     if name == "push" {
         let at = infer_expr(db, ctx, arg0, elem_td);
-        if is_int_ty(rt.elem_kind) && is_int_or_lit(at.kind) { mark_coercion(db, arg0, rt.elem_kind); }
+        mark_dest_coercion(db, arg0, rt.elem_kind, at.kind);
         let p = db.nodes[node_id].parent;
         let is_stmt = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.Block;
         let ret = if is_stmt { prim_ty(TyKind.Void) } else { TypeDesc { kind: rt.elem_kind, sym_id: rt.sym_id, is_ref: true, .. } };
@@ -837,7 +928,7 @@ fn infer_buf_ufcs_call(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, name: const
         mark_index_coercion(db, arg0);
         if arg1 >= 0 {
             let vt = infer_expr(db, ctx, arg1, elem_td);
-            if is_int_ty(rt.elem_kind) && is_int_or_lit(vt.kind) { mark_coercion(db, arg1, rt.elem_kind); }
+            mark_dest_coercion(db, arg1, rt.elem_kind, vt.kind);
         }
         return record_node_ty(db, node_id, prim_ty(TyKind.Void)), true;
     }
@@ -1245,14 +1336,14 @@ fn infer_array_lit(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeD
             let val_n = db.nodes[node_id].first;
             let cnt_n = if val_n >= 0 { db.nodes[val_n].next } else { -1 };
             let vt = infer_expr(db, ctx, val_n, elem_td);
-            if is_int_ty(elem_td.kind) && is_int_or_lit(vt.kind) { mark_coercion(db, val_n, elem_td.kind); }
+            mark_dest_coercion(db, val_n, elem_td.kind, vt.kind);
             infer_expr(db, ctx, cnt_n, unknown_ty());
         } else {
             var cur = db.nodes[node_id].first;
             for step in db.nodes.len {
                 guard cur >= 0 && cur < db.nodes.len else { break; }
                 let ct = infer_expr(db, ctx, cur, elem_td);
-                if is_int_ty(elem_td.kind) && is_int_or_lit(ct.kind) { mark_coercion(db, cur, elem_td.kind); }
+                mark_dest_coercion(db, cur, elem_td.kind, ct.kind);
                 cur = db.nodes[cur].next;
             }
         }
@@ -1615,9 +1706,7 @@ fn type_field_assign_stmt(
     }
     let exp = if ok_field { ftd } else { unknown_ty() };
     let rt = infer_expr(db, ctx, rhs, exp);
-    if ok_field && is_int_ty(ftd.kind) && is_int_or_lit(rt.kind) {
-        mark_coercion(db, rhs, ftd.kind);
-    }
+    if ok_field { mark_dest_coercion(db, rhs, ftd.kind, rt.kind); }
 }
 
 fn type_index_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, op: u8, rhs: i32) {
@@ -1649,9 +1738,7 @@ fn type_index_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, op: u8, 
     db.nodes[node_id].ty_sym = elem_td.sym_id;
     if rhs >= 0 {
         let rt = infer_expr(db, ctx, rhs, elem_td);
-        if is_int_ty(elem_td.kind) && is_int_or_lit(rt.kind) {
-            mark_coercion(db, rhs, elem_td.kind);
-        }
+        mark_dest_coercion(db, rhs, elem_td.kind, rt.kind);
     }
 }
 
@@ -1736,9 +1823,7 @@ fn type_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
         return;
     }
     let rt = infer_expr(db, ctx, rhs, lty);
-    if is_int_ty(lty.kind) && is_int_or_lit(rt.kind) {
-        mark_coercion(db, rhs, lty.kind);
-    }
+    mark_dest_coercion(db, rhs, lty.kind, rt.kind);
 }
 
 fn type_return_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {

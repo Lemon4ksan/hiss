@@ -545,6 +545,18 @@ fn write_field_assign_stmt(
     } else {
         ""
     };
+    if is_float_ty(db.nodes[node_id].ty_kind) && (bin_op == TOK_DIV || bin_op == TOK_MOD) {
+        var fexpr: u8[>..] = [];
+        fexpr.append(float_or_int_div_fn(bin_op, true));
+        write_lean_ident(fexpr, base);
+        fexpr.append(".");
+        write_lean_member_ident(fexpr, field);
+        fexpr.append(if bin_op == TOK_DIV { " / (" } else { " (" });
+        fexpr.append(rv[..]);
+        fexpr.append(")");
+        write_field_update(out, base, field, fexpr[..], depth);
+        return;
+    }
     if dbg_fn.len > 0 || bin_op == TOK_DIV || bin_op == TOK_MOD {
         var tmp: u8[..64] = [];
         write_tmp_name(ec, tmp);
@@ -705,6 +717,14 @@ fn write_multi_assign_stmt(
     }
 }
 
+// What a compound `/=` or `%=` writes before its operands: Hiss.div or
+// Hiss.emod on integers; on floats nothing for IEEE division, Hiss.fmod for
+// `%` (goose_spec.md §6.1).
+fn float_or_int_div_fn(op: u8, is_flt: bool) -> const u8[:] {
+    if is_flt { return if op == TOK_MOD { "Hiss.fmod " } else { "" }; }
+    return if op == TOK_DIV { "Hiss.div " } else { "Hiss.emod " };
+}
+
 fn write_compound_assign_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -739,12 +759,13 @@ fn write_compound_assign_stmt(
         return;
     }
     if bin_op == TOK_DIV || bin_op == TOK_MOD {
-        out.append("(← ");
-        out.append(if bin_op == TOK_DIV { "Hiss.div " } else { "Hiss.emod " });
+        let is_flt = is_float_ty(db.nodes[node_id].ty_kind);
+        out.append(if !is_flt { "(← " } else { "" });
+        out.append(float_or_int_div_fn(bin_op, is_flt));
         write_lean_ident(out, lhs);
-        out.append(" (");
+        out.append(if is_flt && bin_op == TOK_DIV { " / (" } else { " (" });
         out.append(rv[..]);
-        out.append("))\n");
+        out.append(if is_flt { ")\n" } else { "))\n" });
         return;
     }
     if bin_op == TOK_SHL || bin_op == TOK_SHR {
@@ -2299,7 +2320,7 @@ fn infer_const_lean_type(db: const CompilerDb&, rhs: i32) -> const u8[:] {
     let rk = db.nodes[rhs].kind;
     if rk == AstKind.StringLit { return "Array UInt8"; }
     if rk == AstKind.BoolLit { return "Bool"; }
-    if rk == AstKind.FloatLit { return "Float"; }
+    if rk == AstKind.FloatLit || is_float_ty(db.nodes[rhs].ty_kind) { return "Float"; }
     // Not by its value's bits: -3 and 1 << 63 are i64 constants.
     if int_const_is_u64(db, rhs) { return "UInt64"; }
     return "Int64";

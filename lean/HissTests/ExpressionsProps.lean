@@ -40,4 +40,21 @@ open HissTests.Gen.Expressions
 #guard pick_rest #[122] true == .ok { a := 122, b := 0, c := false } && pick_rest #[] false == .ok { a := 9, b := 0, c := false }
 #guard circle #[] false == .ok (Shape.Circle 1) && (circle #[5] true).map is_circle == .ok 1
 
+-- Integers meeting floats, float-to-integer casts, floats from literals at f32, float `/`
+-- and `%` (goose run: `float 1.0 -2 44 -8446744073709551616 0 1.5 1.2 0.5 16777216.0 -1.0 0.0625`).
+#guard ratio 76 == 1.0 && whole (-2.9) == -2 && wrap_u8 300.7 == 44 && whole 1e19 == -8446744073709551616
+#guard edges 0.0 == 0 && half32 3 == 1.5 && mix32 2.0 1 == 1.2 && quarter32 2.0 == 0.5
+#guard near32 16777217 == 16777216.0 && fmod_neg (-7.0) 3.0 == -1.0 && halve 5 == 0.0625
+
+-- A debug `as` from a float aborts where Goose's debug runtime does (`goose run --debug`:
+-- "as conversion changes the value" for 3.5 as i32), and an f64 that is an integer the
+-- target holds converts.
+#guard (Hiss.floatToIntChecked (3.5 : Float) : Hiss.Res Int32) == .error .castRange
+#guard (Hiss.floatToIntChecked (-1.0 : Float32) : Hiss.Res UInt8) == .error .castRange
+#guard (Hiss.floatToIntChecked (255.0 : Float32) : Hiss.Res UInt8) == .ok 255
+#guard (Hiss.floatToIntChecked (-0.0 : Float) : Hiss.Res UInt64) == .ok 0
+-- fmod on what C's fmod gives bit for bit.
+#guard (Hiss.fmod (1e300 : Float) 7e-300).toBits == 130120117858431932
+#guard (Hiss.fmod (-1e-310 : Float) 3e-320).toBits == 9223372036854776643
+
 end HissTests.ExpressionsProps
