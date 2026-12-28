@@ -28,6 +28,17 @@ struct EmitCtx {
     has_err:          bool      = false,
     err_msg:          u8[..128] = [],
     fn_node:          i32       = -1,
+    // The variables the function writes (collect_written_names): a `let`
+    // or parameter among them is bound `let mut`.
+    written: u8[..64][>..]&,
+    // The enclosing `for &x` loops that write their element back: what each
+    // iterates, its loop depth (loop_defer_marks.len), and two strings each
+    // in wb_buf, the index and the binder.
+    wb_nodes: i32[>..]&,
+    wb_loops: i32[>..]&,
+    wb_buf:   u8[>..]&,
+    wb_offs:  i32[>..]&,
+    wb_lens:  i32[>..]&,
 }
 
 fn ec_set_err(ec: EmitCtx&, msg: const u8[:]) {
@@ -1958,6 +1969,47 @@ fn emit_lower_call_mut_ref(
     }
 }
 
+// `x := v` for a variable or field path: `s.items := v` is
+// `s := { s with items := v }`. False for another target.
+fn write_path_set(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    target: i32,
+    val:    const u8[:],
+    depth:  i32,
+    out:    u8[>..]&,
+) -> bool {
+    var cur: u8[>..] = [];
+    cur.append(val);
+    var t = target;
+    for step in db.nodes.len {
+        guard t >= 0 && t < db.nodes.len else { return false; }
+        let k = db.nodes[t].kind;
+        if k == AstKind.Ident {
+            write_indent(out, depth);
+            write_lean_ident(out, text_of(db, db.nodes[t].span));
+            out.append(" := ");
+            out.append(cur[..]);
+            out.append("\n");
+            return true;
+        }
+        guard k == AstKind.FieldExpr else { return false; }
+        let base_n = db.nodes[t].first;
+        var upd: u8[>..] = [];
+        upd.append("{ ");
+        write_inline_expr(db, st, base_n, upd, false);
+        upd.append(" with ");
+        write_lean_member_ident(upd, trim_ascii_ws(text_of(db, db.nodes[t].aux_span)));
+        upd.append(" := ");
+        upd.append(cur[..]);
+        upd.append(" }");
+        cur.clear();
+        cur.append(upd[..]);
+        t = base_n;
+    }
+    return false;
+}
+
 recursive fn lower_call_expr(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1979,11 +2031,13 @@ recursive fn lower_call_expr(
         bapp(ec, act, rv[..]);
         bapp(ec, act, ")) - 1)");
         finish_lowered(out, ec, depth, act[..], val);
-        write_indent(out, depth);
-        write_lean_ident(out, text_of(db, db.nodes[recv].span));
-        out.append(" := (← Hiss.pop ");
-        out.append(rv[..]);
-        out.append(")\n");
+        var popped: u8[>..] = [];
+        popped.append("(← Hiss.pop ");
+        popped.append(rv[..]);
+        popped.append(")");
+        if !write_path_set(db, st, recv, popped[..], depth, out) {
+            ec_set_err(ec, "pop of an element in an expression");
+        }
         return;
     }
     let copied = copy_builtin_arg(db, st, node_id);

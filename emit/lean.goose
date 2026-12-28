@@ -461,6 +461,22 @@ fn untyped_let_int_ann(db: const CompilerDb&, node_id: i32, rhs: i32, from_defau
     return lean_ty_kind_name(tk);
 }
 
+// Whether a `let` binds a name the function writes: `let xs = [1, 2];`
+// passed to a mutable slice parameter, a copy Lean must bind `let mut`;
+// not when a later declaration in its scope shadows the name, which Lean
+// refuses for a `let mut`.
+fn let_binds_written(db: const CompilerDb&, ec: const EmitCtx&, node_id: i32, lhs_raw: const u8[:]) -> bool {
+    var rest = lhs_raw;
+    for step in inc_i64(lhs_raw.len) {
+        let part, tail, has_comma = split_at_str(rest, ",");
+        let n = trim_ascii_ws(part);
+        if str_in_list(ec.written, n) && !later_declares_name(db, node_id, n) { return true; }
+        if !has_comma { break; }
+        rest = tail;
+    }
+    return false;
+}
+
 fn write_let_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -471,7 +487,8 @@ fn write_let_stmt(
 ) {
     let rhs = db.nodes[node_id].first;
     let lhs_raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
-    if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out, db.nodes[node_id].op_tok == TOK_VAR) {
+    let is_mut = db.nodes[node_id].op_tok == TOK_VAR || let_binds_written(db, ec, node_id, lhs_raw);
+    if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out, is_mut) {
         return;
     }
     if rhs >= 0 && db.nodes[rhs].kind == AstKind.IfExpr && if_expr_has_return(db, rhs) {
@@ -494,7 +511,7 @@ fn write_let_stmt(
     var rv: u8[>..] = [];
     emit_cond_val(db, st, ec, rhs, depth, out, rv);
     write_indent(out, depth);
-    out.append(if db.nodes[node_id].op_tok == TOK_VAR { "let mut " } else { "let " });
+    out.append(if is_mut { "let mut " } else { "let " });
     write_let_lhs(out, lhs_raw);
     let ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span));
     let int_ann = untyped_let_int_ann(db, node_id, rhs, false);
@@ -880,6 +897,7 @@ recursive fn write_return_stmt(
         ec_set_err(ec, "return ... from target");
         return;
     }
+    emit_return_writebacks(db, st, ec, depth, out);
     let c0 = db.nodes[node_id].first;
     let has_defers = !ec.in_defer && ec.defer_nodes.len > 0;
     if has_defers {
@@ -958,6 +976,116 @@ fn emit_i64_bound(
     buf.append(raw[..]);
 }
 
+// Writes the binder of the `for &x` loop at write-back entry `wi` into the
+// element it was read from (`xs := (xs).set! _h0 x`, or through a field
+// path): Goose writes through the reference at once, so before every exit
+// from an iteration.
+fn emit_for_ref_writeback(db: const CompilerDb&, st: const AnalysisState&, ec: EmitCtx&, wi: i64, depth: i32, out: u8[>..]&) {
+    let iter_n = ec.wb_nodes[wi];
+    var val: u8[>..] = [];
+    val.append("(");
+    write_inline_expr(db, st, iter_n, val, false);
+    val.append(").set! ");
+    val.append(get_str_list(ec.wb_buf[..], ec.wb_offs[..], ec.wb_lens[..], add_i64(wi, wi)));
+    val.append(" ");
+    write_lean_ident(val, get_str_list(ec.wb_buf[..], ec.wb_offs[..], ec.wb_lens[..], inc_i64(add_i64(wi, wi))));
+    emit_lvalue_node_set(db, st, ec, iter_n, val[..], depth, out);
+}
+
+// Before `break` or `continue`: the innermost loop's write-back, if it is a
+// `for &x` loop that has one.
+fn emit_loop_exit_writeback(db: const CompilerDb&, st: const AnalysisState&, ec: EmitCtx&, depth: i32, out: u8[>..]&) {
+    guard ec.wb_nodes.len > 0 else { return; }
+    let top = dec_i64(ec.wb_nodes.len);
+    if ec.wb_loops[top] == ec.loop_defer_marks.len {
+        emit_for_ref_writeback(db, st, ec, top, depth, out);
+    }
+}
+
+// Before `return`: the write-back of every enclosing `for &x` loop,
+// innermost first.
+fn emit_return_writebacks(db: const CompilerDb&, st: const AnalysisState&, ec: EmitCtx&, depth: i32, out: u8[>..]&) {
+    let n = ec.wb_nodes.len;
+    for step in n {
+        emit_for_ref_writeback(db, st, ec, sub_i64(dec_i64(n), step), depth, out);
+    }
+}
+
+// Drops the innermost write-back entry; wb_buf keeps its text (shrinking a
+// byte buffer here would stop the callers sharing CompilerDb, §5.1).
+fn pop_for_ref_writeback(ec: EmitCtx&) {
+    guard ec.wb_nodes.len > 0 && ec.wb_offs.len >= 2 else { return; }
+    let _ = ec.wb_nodes.pop();
+    let _ = ec.wb_loops.pop();
+    for step in 2 {
+        let _ = ec.wb_offs.pop();
+        let _ = ec.wb_lens.pop();
+    }
+}
+
+// `for &x in xs` (or `for &x, i in xs`) whose body writes `x`: a loop over
+// the indices, `x` a mutable copy of the element, written back to `xs` at
+// the end of each iteration and before each exit from it. The sema allows
+// it over a variable or field path only.
+fn write_for_ref_loop(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    bn:      const u8[:],
+    iname:   const u8[:],
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let iter_n = db.nodes[node_id].first;
+    let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
+    var idx_t: u8[..64] = [];
+    {
+        var iv: u8[>..] = [];
+        emit_cond_val(db, st, ec, iter_n, depth, out, iv);
+        write_tmp_name(ec, idx_t);
+        write_indent(out, depth);
+        out.append("for ");
+        out.append(idx_t[..]);
+        out.append(" in [0 : (");
+        out.append(iv[..]);
+        out.append(").size] do\n");
+        write_indent(out, add_i32(depth, 1));
+        out.append("let mut ");
+        write_lean_ident(out, bn);
+        out.append(" := ");
+        if ec.in_abort_fn {
+            out.append("(← Hiss.get ");
+            out.append(iv[..]);
+            out.append(" (Int64.ofNat ");
+            out.append(idx_t[..]);
+            out.append("))\n");
+        } else {
+            out.append("(");
+            out.append(iv[..]);
+            out.append(").getD ");
+            out.append(idx_t[..]);
+            out.append(" default\n");
+        }
+        if iname.len > 0 && iname != "_" {
+            write_indent(out, add_i32(depth, 1));
+            out.append("let ");
+            write_lean_ident(out, iname);
+            out.append(" : Int64 := Int64.ofNat ");
+            out.append(idx_t[..]);
+            out.append("\n");
+        }
+    }
+    ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
+    push_str_list(ec.wb_buf, ec.wb_offs, ec.wb_lens, idx_t[..]);
+    push_str_list(ec.wb_buf, ec.wb_offs, ec.wb_lens, bn);
+    ec.wb_nodes.push(iter_n);
+    ec.wb_loops.push(ec.loop_defer_marks.len as i32);
+    write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false, dec_i64(ec.wb_nodes.len));
+    pop_for_ref_writeback(ec);
+    let _ = ec.loop_defer_marks.pop();
+}
+
 fn write_for_elem_loop(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -971,18 +1099,19 @@ fn write_for_elem_loop(
     let flags = db.nodes[node_id].flags;
     let iter_n = db.nodes[node_id].first;
     let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
-    let is_ref = (flags & FOR_FLAG_REF) != 0;
-    let iter_is_mut = iter_n >= 0 && db.nodes[iter_n].kind == AstKind.Ident
-        && (db.nodes[iter_n].flags & IDENT_FLAG_IMMUT) == 0
-        && db.nodes[iter_n].ty_kind != TyKind.ByteSlice;
-    if (flags & FOR_FLAG_ELEM_IDX) != 0 {
+    let is_idx = (flags & FOR_FLAG_ELEM_IDX) != 0;
+    let braw, iraw, _ = split_at_str(vraw, ",");
+    let bn_raw = trim_ascii_ws(if is_idx { braw } else { vn });
+    let bn = if bn_raw.len > 1 && bn_raw[0] == '&' { trim_ascii_ws(bn_raw[1..]) } else { bn_raw };
+    let iname = if is_idx { trim_ascii_ws(iraw) } else { "" };
+    if (flags & FOR_FLAG_REF) != 0 && bn != "_" && field_path_root(db, iter_n) >= 0 && subtree_writes_root(db, st, body_n, bn, WRITES_ANY_ASSIGN) {
+        write_for_ref_loop(db, st, ec, node_id, bn, iname, depth, out);
+        return;
+    }
+    if is_idx {
         {
             var iv: u8[>..] = [];
             emit_cond_val(db, st, ec, iter_n, depth, out, iv);
-            let braw, iraw, _ = split_at_str(vraw, ",");
-            let bn_raw = trim_ascii_ws(braw);
-            let bn = if bn_raw.len > 1 && bn_raw[0] == '&' { trim_ascii_ws(bn_raw[1..]) } else { bn_raw };
-            let iname = trim_ascii_ws(iraw);
             var pn: u8[..64] = [];
             write_tmp_name(ec, pn);
             write_indent(out, depth);
@@ -1020,50 +1149,6 @@ fn write_for_elem_loop(
         ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
         write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false);
         let _ = ec.loop_defer_marks.pop();
-        return;
-    }
-    if is_ref && iter_is_mut && vn != "_" {
-        var idx_t: u8[..64] = [];
-        {
-            var iv: u8[>..] = [];
-            emit_cond_val(db, st, ec, iter_n, depth, out, iv);
-            write_tmp_name(ec, idx_t);
-            write_indent(out, depth);
-            out.append("for ");
-            out.append(idx_t[..]);
-            out.append(" in [0 : (");
-            out.append(iv[..]);
-            out.append(").size] do\n");
-            write_indent(out, add_i32(depth, 1));
-            out.append("let mut ");
-            write_lean_ident(out, vn);
-            out.append(" := ");
-            if ec.in_abort_fn {
-                out.append("(← Hiss.get ");
-                out.append(iv[..]);
-                out.append(" (Int64.ofNat ");
-                out.append(idx_t[..]);
-                out.append("))\n");
-            } else {
-                out.append("(");
-                out.append(iv[..]);
-                out.append(").getD ");
-                out.append(idx_t[..]);
-                out.append(" default\n");
-            }
-        }
-        ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
-        write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false);
-        let _ = ec.loop_defer_marks.pop();
-        write_indent(out, add_i32(depth, 1));
-        write_lean_ident(out, text_of(db, db.nodes[iter_n].span));
-        out.append(" := (");
-        write_lean_ident(out, text_of(db, db.nodes[iter_n].span));
-        out.append(").set! ");
-        out.append(idx_t[..]);
-        out.append(" ");
-        write_lean_ident(out, vn);
-        out.append("\n");
         return;
     }
     {
@@ -1896,6 +1981,7 @@ recursive fn write_stmt(
         return;
     }
     if k == AstKind.BreakStmt {
+        emit_loop_exit_writeback(db, st, ec, depth, out);
         if ec.loop_defer_marks.len > 0 {
             let lmark = ec.loop_defer_marks[dec_i64(ec.loop_defer_marks.len)] as i64;
             emit_defers_down_to(db, st, ec, lmark, depth, out);
@@ -1905,6 +1991,7 @@ recursive fn write_stmt(
         return;
     }
     if k == AstKind.ContinueStmt {
+        emit_loop_exit_writeback(db, st, ec, depth, out);
         if ec.loop_defer_marks.len > 0 {
             let lmark = ec.loop_defer_marks[dec_i64(ec.loop_defer_marks.len)] as i64;
             emit_defers_down_to(db, st, ec, lmark, depth, out);
@@ -1933,6 +2020,8 @@ fn stmt_is_exit(db: const CompilerDb&, node_id: i32) -> bool {
         || k == AstKind.ContinueStmt || k == AstKind.LoopStmt;
 }
 
+// wb_end: a `for &x` body, the write-back entry to run when control falls
+// off its end, before the block's defers (-1: none).
 recursive fn write_block_stmts(
     db:       const CompilerDb&,
     st:       const AnalysisState&,
@@ -1941,6 +2030,7 @@ recursive fn write_block_stmts(
     depth:    i32,
     out:      u8[>..]&,
     in_tail:  bool = false,
+    wb_end:   i64  = -1,
 ) {
     guard block_id >= 0 && block_id < db.nodes.len else {
         write_indent(out, depth);
@@ -1964,6 +2054,9 @@ recursive fn write_block_stmts(
         cur = db.nodes[cur].next;
     }
     let _ = ec.defer_marks.pop();
+    if wb_end >= 0 && wb_end < ec.wb_nodes.len && !stmt_is_exit(db, last_st) {
+        emit_for_ref_writeback(db, st, ec, wb_end, depth, out);
+    }
     let emit_tail_defers = !ec.in_defer && !stmt_is_exit(db, last_st) && !(in_tail && !ec.ret_is_void);
     if emit_tail_defers {
         emit_defers_down_to(db, st, ec, mark, depth, out);
@@ -2032,6 +2125,42 @@ recursive fn stmt_always_diverges(db: const CompilerDb&, node_id: i32) -> bool {
     return false;
 }
 
+// `let mut p := p` for each parameter the body rebinds: a mutable reference
+// (written back to the caller through the result), a `var` parameter, and
+// one the body writes otherwise (an array passed by value to a mutable
+// slice parameter, say), which are copies of the caller's value; not one
+// the body declares again, a shadow Lean refuses for a `let mut`.
+fn write_param_rebinds(db: const CompilerDb&, ec: const EmitCtx&, plan: const FnPlan, depth: i32, out: u8[>..]&) {
+    for i in ec_mr_count(ec) {
+        let mn = ec_mr_at(ec, i);
+        write_indent(out, depth);
+        out.append("let mut ");
+        write_lean_ident(out, mn);
+        out.append(" := ");
+        write_lean_ident(out, mn);
+        out.append("\n");
+    }
+    var child = db.nodes[plan.fn_node].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if db.nodes[child].kind == AstKind.ParamDecl {
+            let pname = trim_ascii_ws(text_of(db, db.nodes[child].span));
+            let p_sp = db.nodes[child].aux_span;
+            let is_var = (db.nodes[child].extra_flags & PARAM_FLAG_VAR) != 0;
+            let rebind = (is_var || str_in_list(ec.written, pname)) && !subtree_declares_name(db, plan.body_node, pname);
+            if rebind && !is_mut_ref_param(parse_type_desc(db, text_of(db, p_sp), p_sp.file_id)) {
+                write_indent(out, depth);
+                out.append("let mut ");
+                write_lean_ident(out, pname);
+                out.append(" := ");
+                write_lean_ident(out, pname);
+                out.append("\n");
+            }
+        }
+        child = db.nodes[child].next;
+    }
+}
+
 fn write_fn_def(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -2039,6 +2168,13 @@ fn write_fn_def(
     out:     u8[>..]&,
     err_out: u8[>..]&,
 ) -> bool {
+    var written:  u8[..64][>..] = [];
+    var wb_nodes: i32[>..]      = [];
+    var wb_loops: i32[>..]      = [];
+    var wb_buf:   u8[>..]       = [];
+    var wb_offs:  i32[>..]      = [];
+    var wb_lens:  i32[>..]      = [];
+    collect_written_names(db, st, plan.body_node, written);
     var mr_buf:           u8[>..]  = [];
     var mr_offs:          i32[>..] = [];
     var mr_lens:          i32[>..] = [];
@@ -2060,6 +2196,12 @@ fn write_fn_def(
         loop_defer_marks: loop_defer_marks,
         in_io_fn:         use_io,
         fn_node:          plan.fn_node,
+        written:          written,
+        wb_nodes:         wb_nodes,
+        wb_loops:         wb_loops,
+        wb_buf:           wb_buf,
+        wb_offs:          wb_offs,
+        wb_lens:          wb_lens,
     };
     let is_rec = plan.is_recursive
         || (db.nodes[plan.fn_node].mod_flags & FN_MOD_RECURSIVE) != 0
@@ -2104,15 +2246,7 @@ fn write_fn_def(
             if need_paren { out.append(")"); }
             out.append(" from do\n");
         }
-        for i in mr_n {
-            let mn = ec_mr_at(ec, i);
-            write_indent(out, base_depth);
-            out.append("let mut ");
-            write_lean_ident(out, mn);
-            out.append(" := ");
-            write_lean_ident(out, mn);
-            out.append("\n");
-        }
+        write_param_rebinds(db, ec, plan, base_depth, out);
         if plan.ret_is_void {
             if plan.body_node >= 0 && db.nodes[plan.body_node].first >= 0 {
                 write_block_stmts(db, st, ec, plan.body_node, base_depth, out, false);
@@ -2171,14 +2305,7 @@ fn write_fn_def(
         out.append(ret_buf[..]);
         out.append(" := Id.run do\n");
     }
-    for i in mr_n {
-        let mn = ec_mr_at(ec, i);
-        out.append("  let mut ");
-        write_lean_ident(out, mn);
-        out.append(" := ");
-        write_lean_ident(out, mn);
-        out.append("\n");
-    }
+    write_param_rebinds(db, ec, plan, 1, out);
     if plan.ret_is_void {
         if plan.body_node >= 0 && db.nodes[plan.body_node].first >= 0 {
             write_block_stmts(db, st, ec, plan.body_node, 1, out, false);
