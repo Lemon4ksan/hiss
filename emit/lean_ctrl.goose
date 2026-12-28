@@ -582,12 +582,60 @@ fn write_rest_fields(
     return count;
 }
 
+// A variant literal (`Shape.Circle { r: 1 }`, goose_spec.md §4.2) is its
+// constructor applied to the fields by name, `(Shape.Circle (r := 1))`;
+// the fields `..` leaves out take their types' default values.
+fn write_variant_lit_inline(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    node_id: i32,
+    vsym:    i32,
+    out:     u8[>..]&,
+) {
+    let esym = db.symbols[vsym].ty_sym;
+    out.append("(");
+    write_lean_sym_ident(db, esym, sym_has_emitted_ns_collision(db, st, esym), out);
+    out.append(".");
+    write_lean_member_ident(out, text_of(db, db.symbols[vsym].name_span));
+    var cur = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if db.nodes[cur].kind == AstKind.FieldDecl {
+            out.append(" (");
+            write_lean_ident(out, text_of(db, db.nodes[cur].span));
+            out.append(" := ");
+            write_inline_expr(db, st, db.nodes[cur].first, out, false);
+            out.append(")");
+        }
+        cur = db.nodes[cur].next;
+    }
+    var f = db.nodes[db.symbols[vsym].decl_node].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if rest_field_is_filled(db, node_id, f) {
+            out.append(" (");
+            write_lean_ident(out, text_of(db, db.nodes[f].span));
+            out.append(" := ");
+            let fsp = db.nodes[f].aux_span;
+            write_lean_zero_value(db, st, fsp.file_id, text_of(db, fsp), out);
+            out.append(")");
+        }
+        f = db.nodes[f].next;
+    }
+    out.append(")");
+}
+
 fn write_struct_lit_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
     node_id: i32,
     out:     u8[>..]&,
 ) {
+    let vsym = variant_lit_sym(db, node_id);
+    if vsym >= 0 && db.symbols[vsym].decl_node >= 0 {
+        write_variant_lit_inline(db, st, node_id, vsym, out);
+        return;
+    }
     let first_f = db.nodes[node_id].first;
     if first_f < 0 && write_rest_fields(db, st, node_id, true, true, out) == 0 {
         out.append("({ } : ");
@@ -1004,6 +1052,7 @@ fn write_lean_match_pat_list(
         if p.len > 0 {
             if !first { out.append(" | "); }
             write_one_match_pat(db, st, scrut_sym, file_id, p, out);
+            if variant_has_payload(db, scrut_sym, p) { out.append(" .."); }
             first = false;
         }
         if !has_comma { break; }
@@ -1011,15 +1060,32 @@ fn write_lean_match_pat_list(
     }
 }
 
+// Whether a variant of the scrutinee's enum has a payload, whose fields a
+// Lean pattern must match (`Shape.Circle ..`).
+fn variant_has_payload(db: const CompilerDb&, scrut_sym: i32, pat: const u8[:]) -> bool {
+    guard scrut_sym >= 0 && scrut_sym < db.symbols.len && db.symbols[scrut_sym].kind == SymKind.EnumSym else { return false; }
+    let p = strip_ns_prefix(trim_ascii_ws(pat));
+    let ename, after_dot, has_dot = split_at_str(p, ".");
+    let vname = if has_dot { trim_ascii_ws(after_dot) } else { trim_ascii_ws(ename) };
+    var v = db.nodes[db.symbols[scrut_sym].decl_node].first;
+    for step in db.nodes.len {
+        guard v >= 0 && v < db.nodes.len else { break; }
+        if trim_ascii_ws(text_of(db, db.nodes[v].span)) == vname {
+            return db.nodes[v].first >= 0 || trim_ascii_ws(text_of(db, db.nodes[v].aux_span)).len > 0;
+        }
+        v = db.nodes[v].next;
+    }
+    return false;
+}
+
 fn write_lean_arm_pat(db: const CompilerDb&, st: const AnalysisState&, scrut_sym: i32, arm_id: i32, out: u8[>..]&) {
     let arm_sp = db.nodes[arm_id].span;
     if arm_has_variant_binder(db, arm_id) {
+        // The binder is unused (check_arm_binder skips an arm that uses it).
         let pat_id = db.nodes[arm_id].extra_start;
         let vname = trim_ascii_ws(text_of(db, db.nodes[pat_id].span));
-        let bname = trim_ascii_ws(text_of(db, db.nodes[pat_id].aux_span));
         write_one_match_pat(db, st, scrut_sym, arm_sp.file_id, vname, out);
-        out.append(" ");
-        write_lean_ident(out, bname);
+        if variant_has_payload(db, scrut_sym, vname) { out.append(" .."); }
         return;
     }
     write_lean_match_pat_list(db, st, scrut_sym, arm_sp.file_id, text_of(db, arm_sp), out);

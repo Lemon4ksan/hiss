@@ -112,7 +112,7 @@ recursive fn is_supported_slice_elem(db: const CompilerDb&, td: TypeDesc, depth:
     guard depth < 16 else { return false; }
     if is_scalar_ty_kind(td.elem_kind) || td.elem_kind == TyKind.ByteSlice { return true; }
     if td.elem_kind == TyKind.ByteBuf || td.elem_kind == TyKind.Slice { return true; }
-    if is_enum_or_variant_ty(td.elem_kind) {
+    if td.elem_kind == TyKind.Enum {
         return td.sym_id >= 0 && enum_is_supported(db, td.sym_id, inc_i32(depth));
     }
     if td.elem_kind == TyKind.Struct {
@@ -132,7 +132,10 @@ recursive fn is_supported_value_ty(db: const CompilerDb&, td: TypeDesc, depth: i
         return !td.is_ref && is_supported_slice_elem(db, td, depth);
     }
     if td.kind == TyKind.ByteBuf { return true; }
-    if is_enum_or_variant_ty(td.kind) {
+    // A variant type (`Shape.Circle`, goose_spec.md §8.2) is a struct-like
+    // type of its own; Lean has none for it (`Shape.Circle` is the
+    // constructor), so it is supported nowhere a type is written.
+    if td.kind == TyKind.Enum {
         return td.sym_id >= 0 && enum_is_supported(db, td.sym_id, inc_i32(depth));
     }
     if td.kind == TyKind.Struct {
@@ -163,14 +166,22 @@ recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32)
     return true;
 }
 
-// The declaration of the struct a literal builds, or -1.
+// The variant a literal builds (`Shape.Circle { r: 1 }`), or -1.
+fn variant_lit_sym(db: const CompilerDb&, lit: i32) -> i32 {
+    let sp = db.nodes[lit].span;
+    let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
+    return if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.VariantSym { sym } else { -1 };
+}
+
+// The declaration of the struct, or of the variant, a literal builds, or -1.
 fn struct_lit_decl(db: const CompilerDb&, lit: i32) -> i32 {
     var sym = db.nodes[lit].ty_sym;
     if sym < 0 || sym >= db.symbols.len || db.symbols[sym].kind != SymKind.StructSym {
         let sp = db.nodes[lit].span;
         sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
     }
-    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.StructSym else { return -1; }
+    guard sym >= 0 && sym < db.symbols.len else { return -1; }
+    guard db.symbols[sym].kind == SymKind.StructSym || db.symbols[sym].kind == SymKind.VariantSym else { return -1; }
     let decl = db.symbols[sym].decl_node;
     return if decl >= 0 && decl < db.nodes.len { decl } else { -1 };
 }
@@ -299,6 +310,8 @@ recursive fn default_value_is_exact(db: const CompilerDb&, td: TypeDesc, depth: 
 recursive fn lit_left_out_field(db: const CompilerDb&, lit: i32, depth: i32 = 0) -> i32 {
     let decl = struct_lit_decl(db, lit);
     guard decl >= 0 else { return -1; }
+    // A variant's constructor declares none of the payload's defaults.
+    let declares = variant_lit_sym(db, lit) < 0;
     var f = db.nodes[decl].first;
     for step in db.nodes.len {
         guard f >= 0 && f < db.nodes.len else { break; }
@@ -308,7 +321,7 @@ recursive fn lit_left_out_field(db: const CompilerDb&, lit: i32, depth: i32 = 0)
         }
         let def_n = db.nodes[f].first;
         let named = lit_names_field(db, lit, trim_ascii_ws(text_of(db, db.nodes[f].span)));
-        if db.nodes[f].kind == AstKind.FieldDecl && def_n >= 0 && !named && !default_in_structure(db, def_n, depth) { return f; }
+        if db.nodes[f].kind == AstKind.FieldDecl && def_n >= 0 && !named && !(declares && default_in_structure(db, def_n, depth)) { return f; }
         f = db.nodes[f].next;
     }
     return -1;
@@ -339,7 +352,7 @@ fn is_supported_param_ty(db: const CompilerDb&, td: TypeDesc) -> bool {
         if td.is_const {
             return td.kind == TyKind.Struct && td.sym_id >= 0 && struct_is_supported(db, td.sym_id, 0);
         }
-        if is_scalar_ty_kind(td.kind) || is_enum_or_variant_ty(td.kind) { return true; }
+        if is_scalar_ty_kind(td.kind) || td.kind == TyKind.Enum { return true; }
         return td.kind == TyKind.Struct && td.sym_id >= 0 && struct_is_supported(db, td.sym_id, 0);
     }
     return is_supported_value_ty(db, td, 0);
@@ -951,6 +964,40 @@ recursive fn subtree_mentions_ident(db: const CompilerDb&, node_id: i32, name: c
     return false;
 }
 
+// Whether a subtree reads or writes `name`: an identifier, or the target of
+// an assignment (`c.r = 1`), which the parser keeps as text.
+recursive fn subtree_uses_name(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    let txt = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    if k == AstKind.Ident && txt == name { return true; }
+    if k == AstKind.AssignStmt && slice_starts_with(txt, name) {
+        let rest = txt[name.len..];
+        if rest.len == 0 || rest[0] == '.' || rest[0] == '[' || rest[0] == ' ' || rest[0] == ',' { return true; }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_uses_name(db, child, name) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// A match binder (`Circle c =>`) holds a value of the variant type
+// (goose_spec.md §8.1), which Lean has no type for: an arm that uses it skips
+// the function; the emitter writes one that does not as `Shape.Circle ..`.
+fn check_arm_binder(db: const CompilerDb&, plan: FnPlan&, arm: i32) -> bool {
+    guard db.nodes[arm].extra_count > 0 else { return true; }
+    let pat = db.nodes[arm].extra_start;
+    guard pat >= 0 && pat < db.nodes.len && db.nodes[pat].kind == AstKind.PatVariant else { return true; }
+    let bsp = db.nodes[pat].aux_span;
+    let bname = trim_ascii_ws(text_of(db, bsp));
+    guard bname.len > 0 && subtree_uses_name(db, db.nodes[arm].first, bname) else { return true; }
+    mark_skip_callee(plan, "variant payload binder ", bname, bsp);
+    return false;
+}
+
 fn collect_body_slice_aliases(db: const CompilerDb&, fn_node: i32, mut_name: const u8[:], aliases: u8[..64][>..]&) {
     push_unique_name64(aliases, mut_name);
     var cur = fn_node;
@@ -1331,7 +1378,7 @@ fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
         return false;
     }
     if !init_fills_exactly(db, rhs, 0) { return false; }
-    if is_enum_or_variant_ty(td.elem_kind) && !enum_is_supported(db, td.sym_id, 0) {
+    if td.elem_kind == TyKind.Variant || (td.elem_kind == TyKind.Enum && !enum_is_supported(db, td.sym_id, 0)) {
         return false;
     }
     return td.array_kind == ArrayKind.Fixed;
@@ -1555,7 +1602,10 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
         }
         record_used_type(db, st, td, 0);
     }
-    if db.nodes[node_id].ty_kind == TyKind.Unsupported {
+    // Without a written type, a variant literal makes a local of its variant type.
+    let rhs = db.nodes[node_id].first;
+    let variant_local = ann.len == 0 && rhs >= 0 && db.nodes[rhs].kind == AstKind.StructLit && variant_lit_sym(db, rhs) >= 0;
+    if db.nodes[node_id].ty_kind == TyKind.Unsupported || variant_local {
         mark_skip(plan, "unsupported local type", sp);
         return false;
     }
@@ -1658,29 +1708,39 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if k == AstKind.CastExpr || k == AstKind.BinaryExpr || k == AstKind.UnaryExpr {
         return check_op_constraint(db, st, plan, node_id);
     }
-    if k == AstKind.MatchArm { return check_match_arm_consts(db, st, plan, node_id); }
+    if k == AstKind.MatchArm { return check_arm_binder(db, plan, node_id) && check_match_arm_consts(db, st, plan, node_id); }
     if k == AstKind.Ident { return check_ident_constraint(db, st, plan, node_id); }
-    if k == AstKind.StructLit {
-        let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
-        if sym < 0 || !struct_is_supported(db, sym, 0) {
-            mark_skip(plan, "unsupported struct literal", sp);
-            return false;
-        }
-        let lf = lit_left_out_field(db, node_id);
-        if lf >= 0 {
-            if db.nodes[lf].first >= 0 {
-                var qn: u8[>..] = [];
-                qn.append(strip_ns_prefix(trim_ascii_ws(text_of(db, sp))));
-                qn.append(".");
-                qn.append(trim_ascii_ws(text_of(db, db.nodes[lf].span)));
-                mark_skip_callee(plan, "field default ", qn[..], sp);
-            } else {
-                mark_skip_callee(plan, "default value of ", trim_ascii_ws(text_of(db, db.nodes[lf].aux_span)), sp);
-            }
-            return false;
-        }
-        record_used_type(db, st, TypeDesc { kind: TyKind.Struct, sym_id: sym, .. }, 0);
+    if k == AstKind.StructLit { return check_struct_lit_constraint(db, st, plan, node_id); }
+    return true;
+}
+
+// A struct or variant literal: of a supported type, and leaving Lean no
+// field to fill wrongly (lit_left_out_field).
+fn check_struct_lit_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
+    let sp = db.nodes[node_id].span;
+    let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
+    if sym < 0 || !struct_is_supported(db, sym, 0) {
+        mark_skip(plan, "unsupported struct literal", sp);
+        return false;
     }
+    let lf = lit_left_out_field(db, node_id);
+    if lf >= 0 && db.nodes[lf].first >= 0 {
+        var qn: u8[>..] = [];
+        qn.append(strip_ns_prefix(trim_ascii_ws(text_of(db, sp))));
+        qn.append(".");
+        qn.append(trim_ascii_ws(text_of(db, db.nodes[lf].span)));
+        mark_skip_callee(plan, "field default ", qn[..], sp);
+        return false;
+    }
+    if lf >= 0 {
+        mark_skip_callee(plan, "default value of ", trim_ascii_ws(text_of(db, db.nodes[lf].aux_span)), sp);
+        return false;
+    }
+    let vsym = variant_lit_sym(db, node_id);
+    if vsym >= 0 {
+        record_used_type(db, st, TypeDesc { kind: TyKind.Enum, sym_id: db.symbols[vsym].ty_sym, .. }, 0);
+    }
+    record_used_type(db, st, TypeDesc { kind: TyKind.Struct, sym_id: sym, .. }, 0);
     return true;
 }
 
