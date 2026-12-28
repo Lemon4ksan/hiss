@@ -14,4 +14,11 @@ open HissTests.Gen.Structs
 #guard (padded 1 515).a == 1 && (padded 1 515).b == 515
 #guard layout_sum == .ok 3
 
+-- `..` fields without a declared default take their type's default value
+-- (goose run: `reader 1 0 0`, `outer 14`, `car 5`).
+#guard reader.state == 1 && reader.err == 0 && reader.pos == 0
+#guard outer_sum == .ok 14
+#guard car_code == 5 && car.gear == Gear.Low
+#guard outer.inner.v == 5 && outer.buf == #[0, 0, 0, 0] && outer.xs == #[0, 0, 0] && outer.name == #[]
+
 end HissTests.StructsProps

@@ -458,6 +458,80 @@ fn write_struct_lit_type(db: const CompilerDb&, st: const AnalysisState&, node_i
     write_lean_ident(out, sname);
 }
 
+// The default value of a type (goose_spec.md §4.2): 0, false, an empty
+// array, a fixed array of default values, none, and for a struct or an enum
+// Lean's `default`, which the derived Inhabited builds from the declared
+// field defaults and the fields' own defaults (a struct), or as the first
+// variant (an enum), as Goose does.
+recursive fn write_lean_zero_value(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    file_id: i32,
+    raw_ty:  const u8[:],
+    out:     u8[>..]&,
+) {
+    let t, is_opt = strip_ty_quals(raw_ty);
+    if is_opt { out.append("none"); return; }
+    if t == "u8[:]" || t == "u8[>..]" || t == "u8[>..<]" || is_bounded_byte_vec_ty(t) {
+        out.append("(#[] : Array UInt8)");
+        return;
+    }
+    let elem, dim, is_farr = split_fixed_array_ty_v2(t);
+    if is_farr {
+        out.append("(Array.replicate ");
+        if is_all_ascii_digits(dim) { out.append(dim); }
+        else {
+            out.append("(");
+            write_lean_ident(out, dim);
+            out.append(").toNatClampNeg");
+        }
+        out.append(" ");
+        write_lean_zero_value(db, st, file_id, elem, out);
+        out.append(")");
+        return;
+    }
+    if slice_ends_with(t, "]") { out.append("#[]"); return; }
+    let pk = ty_kind_from_prim_name_v2(t);
+    if is_int_ty(pk) || is_float_ty(pk) { out.append("0"); return; }
+    if pk == TyKind.Bool { out.append("false"); return; }
+    out.append("(default : ");
+    write_lean_type_sym(db, st, file_id, t, out);
+    out.append(")");
+}
+
+// The fields a literal ending in `..` leaves out that declare no default
+// (rest_field_is_filled): each takes its type's default value
+// (goose_spec.md §4.2); the structure supplies the declared defaults
+// itself. Returns how many there are, and writes them unless `dry`.
+fn write_rest_fields(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    node_id: i32,
+    first:   bool,
+    dry:     bool,
+    out:     u8[>..]&,
+) -> i32 {
+    let decl = struct_lit_decl(db, node_id);
+    guard decl >= 0 else { return 0; }
+    var count: i32 = 0;
+    var f = db.nodes[decl].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if rest_field_is_filled(db, node_id, f) {
+            if !dry {
+                if !first || count > 0 { out.append(", "); }
+                write_lean_member_ident(out, text_of(db, db.nodes[f].span));
+                out.append(" := ");
+                let fsp = db.nodes[f].aux_span;
+                write_lean_zero_value(db, st, fsp.file_id, text_of(db, fsp), out);
+            }
+            count = inc_i32(count);
+        }
+        f = db.nodes[f].next;
+    }
+    return count;
+}
+
 fn write_struct_lit_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -465,7 +539,7 @@ fn write_struct_lit_inline(
     out:     u8[>..]&,
 ) {
     let first_f = db.nodes[node_id].first;
-    if first_f < 0 {
+    if first_f < 0 && write_rest_fields(db, st, node_id, true, true, out) == 0 {
         out.append("({ } : ");
         write_struct_lit_type(db, st, node_id, out);
         out.append(")");
@@ -485,6 +559,7 @@ fn write_struct_lit_inline(
         }
         cur = db.nodes[cur].next;
     }
+    let _ = write_rest_fields(db, st, node_id, first, false, out);
     out.append(" } : ");
     write_struct_lit_type(db, st, node_id, out);
     out.append(")");

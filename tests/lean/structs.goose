@@ -7,6 +7,11 @@
 // CHECK: positional_widen_ok
 // CHECK: positional_pad_ok
 // CHECK: positional_const_array_ok
+// CHECK: rest_zero_fields_ok
+// CHECK: rest_zero_kinds_ok
+// CHECK: rest_all_defaulted_ok
+// CHECK: rest_enum_zero_ok
+// CHECK: rest_enum_default_skip_ok
 
 import std;
 import hiss from "../..";
@@ -38,6 +43,21 @@ fn check_emit(src: const u8[:], needle: const u8[:], label: const u8[:]) {
     print(label);
 }
 
+fn check_skip(src: const u8[:], needle: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    let clean = hiss::lean_of_source("inline.goose", src, "", out, diags);
+    if clean {
+        print(label, " translated unexpectedly\n", out[..]);
+        exit(1);
+    }
+    if !has_sub(out[..], needle) {
+        print(label, " missing: ", needle, "\nOUT:\n", out[..]);
+        exit(1);
+    }
+    print(label);
+}
+
 fn main() {
     // A positional literal names its values after the fields, in declaration order.
     check_emit(
@@ -60,5 +80,33 @@ fn main() {
         "struct Pair { a: i64, b: bool } let LAYOUT: Pair[2] = [Pair { 1, false }, Pair { 2, true }]; fn second() -> i64 { return LAYOUT[1].a; }",
         "def LAYOUT : Array Pair := #[({ a := 1, b := false } : Pair), ({ a := 2, b := true } : Pair)]",
         "positional_const_array_ok",
+    );
+    // `..` gives each field without a declared default its type's default value.
+    check_emit(
+        "struct Reader { state: u8, err: i64, pos: i64 } fn reader() -> Reader { return Reader { state: 1, .. }; }",
+        "return ({ state := 1, err := 0, pos := 0 } : Reader)",
+        "rest_zero_fields_ok",
+    );
+    check_emit(
+        "struct Inner { v: i64 = 5, w: u16 } struct Outer { inner: Inner, n: i64, buf: u8[4], ok: bool, xs: i64[3], name: u8[>..] } fn outer() -> Outer { return Outer { n: 2, .. }; }",
+        "return ({ n := 2, inner := (default : Inner), buf := (Array.replicate 4 0), ok := false, xs := (Array.replicate 3 0), name := (#[] : Array UInt8) } : Outer)",
+        "rest_zero_kinds_ok",
+    );
+    check_emit(
+        "struct S { a: i64 = 1, b: bool = true } fn mk() -> S { return S { .. }; }",
+        "return ({ } : S)",
+        "rest_all_defaulted_ok",
+    );
+    // An enum's default value is its first variant; Lean's `default` of one
+    // whose payload declares defaults would leave them out.
+    check_emit(
+        "enum Gear { Low, High } struct Car { gear: Gear, wheels: i64 = 4, n: i64 } fn car() -> Car { return Car { n: 1, .. }; }",
+        "return ({ n := 1, gear := (default : Gear) } : Car)",
+        "rest_enum_zero_ok",
+    );
+    check_skip(
+        "enum Mode { Slow { gear: i64 = 3 }, Fast } struct Car { mode: Mode, wheels: i64 = 4 } fn car() -> Car { return Car { .. }; }",
+        "-- hiss: skipped car: unsupported `..` field of an enum whose first variant declares defaults",
+        "rest_enum_default_skip_ok",
     );
 }
