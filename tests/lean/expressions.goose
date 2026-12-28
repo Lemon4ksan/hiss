@@ -210,7 +210,7 @@ fn main() {
     );
     check_emit(
         "struct P { a: i64 } fn f(id: const P&) -> P { return copy(id); }",
-        "def f (id : P) : P := Id.run do\n  return id",
+        "def f (id' : P) : P := Id.run do\n  return id'",
         "copy_named_id_ok",
         rel,
     );
