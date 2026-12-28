@@ -38,6 +38,9 @@
 // CHECK: probe_summary_ok
 // CHECK: summary_clean_ok
 // CHECK: decl_only_not_clean_ok
+// CHECK: mirror_unused_decls_ok
+// CHECK: mirror_fn_filter_ok
+// CHECK: mirror_follow_deps_ok
 
 import std;
 import os;
@@ -361,4 +364,26 @@ fn main() {
         exit(1);
     }
     print("decl_only_not_clean_ok");
+    // Every declaration hiss can translate is declared, used or not, after what it names.
+    check_emit(
+        "struct Unused { a: i64 } enum E { A, B } const K = 5; const L = K + 1; const S = Unused { a: L }; fn f() -> i64 { return 1; }",
+        "def K : Int64 := 5\n\ndef L : Int64 := K + 1\n\nstructure Unused where\n  a : Int64\n  deriving DecidableEq, Repr, Inhabited\n\ninductive E where\n  | A\n  | B\n  deriving DecidableEq, Repr, Inhabited\n\ndef S : Unused := ({ a := L } : Unused)\n\ndef f : Int64",
+        "mirror_unused_decls_ok",
+    );
+    check_lacks("struct Unused { a: i64 } const K = 5; fn f() -> i64 { return 1; }", "f", "Unused", "mirror_fn_filter_ok");
+    // Following imports, a constant no function uses names another file's: that one is declared before it.
+    var flags_path: u8[>..] = [];
+    var main_path:  u8[>..] = [];
+    scratch_file("rdflags.goose", "namespace flags;\nlet SIGN: u32 = 16;\nlet SEAL: u32 = 32;\n", flags_path);
+    scratch_file("rdmain.goose", "import rdflags;\nlet STRONG: u32 = flags::SIGN | flags::SEAL;\nfn f() -> i64 { return 1; }\n", main_path);
+    var opts = hiss::default_emit_options();
+    opts.follow_imports = true;
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    let io_ok, clean = hiss::lean_of_file_opts(main_path[..], opts, out, diags);
+    if !io_ok || !clean || !has_sub(out[..], "def SIGN : UInt32 := 16\n\ndef SEAL : UInt32 := 32\n\ndef STRONG : UInt32 := SIGN ||| SEAL\n") {
+        print("mirror_follow_deps_ok failed\n", diags[..], "\n", out[..]);
+        exit(1);
+    }
+    print("mirror_follow_deps_ok");
 }
