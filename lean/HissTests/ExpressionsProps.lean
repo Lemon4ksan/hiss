@@ -15,4 +15,10 @@ open HissTests.Gen.Expressions
 #guard tail_wraps true == true
 #guard tail_index #[120, 121, 122] 1 == .ok 121 && tail_index #[120, 121, 122] 7 == .ok 0
 
+-- Unsigned indices, slice bounds and counts (goose run: `index 65 9 3`); a u64 index
+-- above i64.max is out of bounds, as `goose run` aborts on it.
+#guard hex_digit 26 == .ok 65 && put_at #[1, 2, 3] 1 9 == .ok #[1, 9, 3]
+#guard mid_len #[97, 98, 99, 100, 101, 102] 1 4 == .ok 3
+#guard far #[97, 98, 99] == .error .outOfBounds
+
 end HissTests.ExpressionsProps

@@ -520,6 +520,19 @@ fn mark_coercion(db: CompilerDb&, node_id: i32, target: TyKind) {
     }
 }
 
+// An index, a slice bound or a count, which Goose takes of any integer type
+// (goose_spec.md §3.10, §10.4) and Hiss.get and the like as an Int64. A u64
+// above i64.max is cast to a negative Int64, out of bounds as the u64 is.
+fn mark_index_coercion(db: CompilerDb&, node_id: i32) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    let cur = db.nodes[node_id].ty_kind;
+    if cur == TyKind.IntLit {
+        db.nodes[node_id].ty_kind = TyKind.I64;
+    } else if is_int_ty(cur) && cur != TyKind.I64 {
+        db.nodes[node_id].coerce_ty = TyKind.I64;
+    }
+}
+
 fn unify_num_ty(a: TyKind, b: TyKind) -> TyKind {
     if a == TyKind.F64 || b == TyKind.F64 {
         if is_float_ty(a) || is_int_or_lit(a) {
@@ -783,13 +796,13 @@ fn infer_buf_ufcs_call(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, name: const
         return record_node_ty(db, node_id, elem_td), true;
     }
     if name == "pop_n" {
-        let at = infer_expr(db, ctx, arg0, prim_ty(TyKind.I64));
-        if is_int_or_lit(at.kind) { mark_coercion(db, arg0, TyKind.I64); }
+        infer_expr(db, ctx, arg0, prim_ty(TyKind.I64));
+        mark_index_coercion(db, arg0);
         return record_node_ty(db, node_id, prim_ty(TyKind.Void)), true;
     }
     if name == "resize" {
-        let at = infer_expr(db, ctx, arg0, prim_ty(TyKind.I64));
-        if is_int_or_lit(at.kind) { mark_coercion(db, arg0, TyKind.I64); }
+        infer_expr(db, ctx, arg0, prim_ty(TyKind.I64));
+        mark_index_coercion(db, arg0);
         if arg1 >= 0 {
             let vt = infer_expr(db, ctx, arg1, elem_td);
             if is_int_ty(rt.elem_kind) && is_int_or_lit(vt.kind) { mark_coercion(db, arg1, rt.elem_kind); }
@@ -876,8 +889,8 @@ fn infer_call_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: TypeD
             let a0 = db.nodes[node_id].first;
             let a1 = if a0 >= 0 { db.nodes[a0].next } else { -1 };
             infer_expr(db, ctx, a0, unknown_ty());
-            let t1 = infer_expr(db, ctx, a1, prim_ty(TyKind.I64));
-            if is_int_or_lit(t1.kind) { mark_coercion(db, a1, TyKind.I64); }
+            infer_expr(db, ctx, a1, prim_ty(TyKind.I64));
+            mark_index_coercion(db, a1);
             return record_node_ty(db, node_id, prim_ty(TyKind.U64));
         }
         let etd, eok = infer_extra_builtin(db, ctx, node_id, name, argc, expected);
@@ -1009,8 +1022,8 @@ fn infer_slice_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
     var cur = if base >= 0 { db.nodes[base].next } else { -1 };
     for step in 2 {
         guard cur >= 0 && cur < db.nodes.len else { break; }
-        let it = infer_expr(db, ctx, cur, prim_ty(TyKind.I64));
-        if is_int_or_lit(it.kind) { mark_coercion(db, cur, TyKind.I64); }
+        infer_expr(db, ctx, cur, prim_ty(TyKind.I64));
+        mark_index_coercion(db, cur);
         cur = db.nodes[cur].next;
     }
     if is_slice_or_buf_ty(bt.kind) {
@@ -1235,8 +1248,8 @@ recursive fn infer_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, expected: 
         let base = db.nodes[node_id].first;
         let idx = if base >= 0 { db.nodes[base].next } else { -1 };
         let bt = infer_expr(db, ctx, base, unknown_ty());
-        let it = infer_expr(db, ctx, idx, prim_ty(TyKind.I64));
-        if is_int_or_lit(it.kind) { mark_coercion(db, idx, TyKind.I64); }
+        infer_expr(db, ctx, idx, prim_ty(TyKind.I64));
+        mark_index_coercion(db, idx);
         if bt.kind == TyKind.Slice {
             let ek = bt.elem_kind;
             if ek == TyKind.ByteSlice {
@@ -1513,8 +1526,8 @@ fn type_index_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, op: u8, 
         return;
     }
     let bt = infer_expr(db, ctx, base, unknown_ty());
-    let it = infer_expr(db, ctx, idx, prim_ty(TyKind.I64));
-    if is_int_or_lit(it.kind) { mark_coercion(db, idx, TyKind.I64); }
+    infer_expr(db, ctx, idx, prim_ty(TyKind.I64));
+    mark_index_coercion(db, idx);
     let ok_base = (bt.kind == TyKind.ByteBuf || bt.kind == TyKind.ByteSlice || bt.kind == TyKind.Slice) && !bt.is_const;
     var is_alias = false;
     if db.nodes[base].kind == AstKind.Ident {
