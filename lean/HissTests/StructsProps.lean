@@ -27,4 +27,9 @@ open HissTests.Gen.Structs
 #guard keep_sum == 118 && keep.a == 11 && keep.s == Speed.Steady
 #guard drop_sum drop_full == 7
 
+-- Variant literals are constructor applications, and patterns match a payload with `..`
+-- (goose run: `shape 1 2 3 true true true`).
+#guard shape_kind (mk_circle 1) == 1 && shape_kind (mk_rect 3) == 2 && shape_kind Shape.Dot == 3
+#guard mk_circle 2 == Shape.Circle 2 && mk_zero == Shape.Circle 0 && mk_rect 3 == Shape.Rect 3 2
+
 end HissTests.StructsProps

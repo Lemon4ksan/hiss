@@ -24,6 +24,15 @@
 // CHECK: field_default_follow_ok
 // CHECK: rename_unused_ok
 // CHECK: rename_collision_ok
+// CHECK: variant_type_skip_ok
+// CHECK: variant_lit_ok
+// CHECK: variant_lit_positional_ok
+// CHECK: variant_lit_rest_ok
+// CHECK: variant_lit_default_skip_ok
+// CHECK: variant_pattern_ok
+// CHECK: variant_binder_unused_ok
+// CHECK: variant_binder_skip_ok
+// CHECK: variant_local_skip_ok
 
 import std;
 import os;
@@ -243,4 +252,53 @@ fn main() {
         exit(1);
     }
     print("rename_collision_ok");
+
+    // A variant type (`Shape.Circle`) has no Lean type: a function that names
+    // one, or binds a payload it uses, is skipped. A variant literal is its
+    // constructor applied to the fields; a pattern matches a payload with `..`.
+    check_skip(
+        "enum Shape { Circle { r: i64 }, Dot } fn circle(r: i64) -> Shape.Circle { return Shape.Circle { r: r }; } fn radius(c: Shape.Circle) -> i64 { return c.r; }",
+        "-- hiss: skipped circle: ",
+        "variant_type_skip_ok",
+    );
+    check_emit(
+        "enum Shape { Circle { r: i64 }, Dot } fn mk(r: i64) -> Shape { return Shape.Circle { r: r }; }",
+        "return (Shape.Circle (r := r))",
+        "variant_lit_ok",
+    );
+    check_emit(
+        "enum Shape { Circle { r: i64 }, Rect { w: i64, h: i64 }, Dot } fn mk(w: i32) -> Shape { return Shape.Rect { w, 2 }; }",
+        "return (Shape.Rect (w := (Hiss.cast w : Int64)) (h := 2))",
+        "variant_lit_positional_ok",
+    );
+    check_emit(
+        "enum Shape { Circle { r: i64 }, Dot } fn mk() -> Shape { return Shape.Circle { .. }; }",
+        "return (Shape.Circle (r := 0))",
+        "variant_lit_rest_ok",
+    );
+    check_skip(
+        "enum Shape { Circle { r: i64 }, Rect { w: i64, h: i64 = 5 }, Dot } fn mk() -> Shape { return Shape.Rect { w: 1 }; }",
+        "-- hiss: skipped mk: unsupported field default Shape.Rect.h",
+        "variant_lit_default_skip_ok",
+    );
+    check_emit(
+        "enum Shape { Circle { r: i64 }, Rect { w: i64, h: i64 }, Dot } fn kind(s: Shape) -> i64 { return match s { Circle, Rect => 1, Dot => 3 }; }",
+        "  | Shape.Circle .. | Shape.Rect .. => 1\n  | Shape.Dot => 3)",
+        "variant_pattern_ok",
+    );
+    check_emit(
+        "enum Shape { Circle { r: i64 }, Dot } fn kind(s: Shape) -> i64 { return match s { Circle c => 1, Dot => 3 }; }",
+        "  | Shape.Circle .. => 1",
+        "variant_binder_unused_ok",
+    );
+    check_skip(
+        "enum Shape { Circle { r: i64 }, Dot } fn rad(s: Shape) -> i64 { return match s { Circle c => c.r, Dot => 0 }; }",
+        "-- hiss: skipped rad: unsupported variant payload binder c",
+        "variant_binder_skip_ok",
+    );
+    check_skip(
+        "enum Shape { Circle { r: i64 }, Dot } fn local_variant() -> i64 { let c = Shape.Circle { r: 4 }; return c.r; }",
+        "-- hiss: skipped local_variant: ",
+        "variant_local_skip_ok",
+    );
 }

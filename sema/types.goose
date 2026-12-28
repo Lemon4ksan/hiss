@@ -935,7 +935,10 @@ fn infer_field_expr(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
 fn infer_struct_lit(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let sym = find_symbol_in_file(db, db.nodes[node_id].span.file_id, name);
-    guard sym >= 0 && db.symbols[sym].kind == SymKind.StructSym else {
+    // A variant literal's fields are typed as a struct literal's; the
+    // literal itself stays untyped, as hiss has no variant types.
+    let is_variant = sym >= 0 && db.symbols[sym].kind == SymKind.VariantSym;
+    guard sym >= 0 && (db.symbols[sym].kind == SymKind.StructSym || is_variant) else {
         return record_node_ty(db, node_id, unknown_ty());
     }
     var child = db.nodes[node_id].first;
@@ -952,6 +955,7 @@ fn infer_struct_lit(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) -> TypeDesc {
         }
         child = db.nodes[child].next;
     }
+    if is_variant { return record_node_ty(db, node_id, unknown_ty()); }
     return record_node_ty(db, node_id, TypeDesc { kind: TyKind.Struct, sym_id: sym, .. });
 }
 

@@ -12,9 +12,10 @@
 // CHECK: car 5
 // CHECK: keep 118
 // CHECK: drop 7 10
+// CHECK: shape 1 2 3 true true true
 
-// Struct literals: positional, ending in `..`, and leaving out field
-// defaults; translated to lean/HissTests/Gen/Structs.lean.
+// Struct and variant literals: positional, ending in `..`, and leaving out
+// field defaults; translated to lean/HissTests/Gen/Structs.lean.
 
 struct Pair { a: i64, b: bool }
 
@@ -45,6 +46,8 @@ struct Keep { a: i64 = BASE + 1, s: Speed = Speed.Steady, buf: u8[4] = [0; 4], n
 
 // Defaults it cannot: a literal that leaves them out is skipped (drop_omit).
 struct Drop { half: i64 = BASE / DIV, first: i64 = TABLE[0], n: i64 }
+
+enum Shape { Circle { r: i64 }, Rect { w: i64, h: i64 = 5 }, Dot }
 
 let LAYOUT: Pair[2] = [Pair { 1, false }, Pair { 2, true }];
 
@@ -88,6 +91,20 @@ fn drop_sum(d: Drop) -> i64 { return d.half + d.first + d.n; }
 
 fn drop_omit() -> Drop { return Drop { n: 1 }; }
 
+fn mk_circle(r: i64) -> Shape { return Shape.Circle { r: r }; }
+
+fn mk_rect(w: i32) -> Shape { return Shape.Rect { w, 2 }; }
+
+fn mk_zero() -> Shape { return Shape.Circle { .. }; }
+
+fn shape_kind(s: Shape) -> i64 {
+    return match s {
+        Circle c => 1,
+        Rect => 2,
+        Dot => 3,
+    };
+}
+
 fn main() {
     let p = make_pair(3);
     print("pair ", p.a, " ", p.b);
@@ -102,4 +119,5 @@ fn main() {
     print("car ", car_code());
     print("keep ", keep_sum());
     print("drop ", drop_sum(drop_full()), " ", drop_sum(drop_omit()));
+    print("shape ", shape_kind(mk_circle(1)), " ", shape_kind(mk_rect(3)), " ", shape_kind(Shape.Dot), " ", mk_circle(2) == mk_circle(2), " ", mk_zero() == mk_circle(0), " ", mk_rect(3) == Shape.Rect { w: 3, h: 2 });
 }
