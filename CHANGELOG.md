@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.2](https://github.com/Lemon4ksan/hiss/compare/v0.7.1...v0.7.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **emit,sema:** give the fields a `..` literal leaves their type's default ([2f6c4bd](https://github.com/Lemon4ksan/hiss/commit/2f6c4bdf30036ce24a71823a904796a495438b11))
+* **emit:** name a struct renamed for a namespace collision alike in every use ([498ae48](https://github.com/Lemon4ksan/hiss/commit/498ae4855531b733030a594c9cac721017fb35c1))
+* **hir,emit:** name a positional struct literal's values after its fields ([3d3f998](https://github.com/Lemon4ksan/hiss/commit/3d3f99852d1cc427bf88d64406fe1633fd39419a))
+* **hir,sema,emit:** write the defaults of the parameters a call leaves out ([5c72fcb](https://github.com/Lemon4ksan/hiss/commit/5c72fcb3dd15b96673507d054e9c3029afff90f5))
+* **sema,emit:** declare only the field defaults Lean can evaluate in a structure ([b4431d0](https://github.com/Lemon4ksan/hiss/commit/b4431d0e39407c93f221ab3ebbd8d9013d06d437))
+* **sema,emit:** skip what needs a variant type, write variant literals as constructors ([c107411](https://github.com/Lemon4ksan/hiss/commit/c1074116f280892618901ec3a03b156b4c2039be))
+
 ## [0.7.1](https://github.com/Lemon4ksan/hiss/compare/v0.7.0...v0.7.1) (2026-12-28)
 
 
