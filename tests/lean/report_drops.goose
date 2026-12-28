@@ -50,6 +50,8 @@
 // CHECK: unknown_type_reason_ok
 // CHECK: variant_type_reason_ok
 // CHECK: enum_type_reason_ok
+// CHECK: cross_kind_collision_ok
+// CHECK: empty_enum_reported_ok
 
 import std;
 import os;
@@ -451,5 +453,18 @@ fn main() {
         "-- hiss: skipped f: unsupported parameter type E: variant E.V: field v: i64? (",
         "hiss: unsupported parameter type E: variant E.V: field v: i64? (in f)",
         "enum_type_reason_ok",
+    );
+    // Lean holds types, constants and functions in one namespace: a name two of them share
+    // in two Goose namespaces is written with its namespace, whatever their kinds.
+    check_emit(
+        "struct root { root: i64 } fn names::root(value: i64) -> i64 { return value; } fn read(r: root) -> i64 { return r.root + names::root(1); }",
+        "def names__root (value : Int64) : Int64 := Id.run do\n  return value\n\ndef read (r : root) : Int64 := Id.run do\n  return r.root + (names__root 1)",
+        "cross_kind_collision_ok",
+    );
+    check_skip(
+        "enum Empty {} fn f() -> i64 { return 1; }",
+        "-- hiss: skipped enum Empty: unsupported enum without variants (",
+        "hiss: unsupported enum without variants (in enum Empty)",
+        "empty_enum_reported_ok",
     );
 }
