@@ -1374,12 +1374,6 @@ fn write_buf_method_stmt(
     return true;
 }
 
-fn is_byte_arr_arg(db: const CompilerDb&, node_id: i32) -> bool {
-    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
-    let tk = db.nodes[node_id].ty_kind;
-    return tk == TyKind.ByteSlice || tk == TyKind.ByteBuf || db.nodes[node_id].kind == AstKind.StringLit;
-}
-
 fn write_io_print_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1401,15 +1395,9 @@ fn write_io_print_stmt(
         var av: u8[>..] = [];
         emit_cond_val(db, st, ec, child, depth, out, av);
         if !first { expr.append(" ++ "); }
-        if is_byte_arr_arg(db, child) {
-            expr.append("(_ioFmtBytes (");
-            expr.append(av[..]);
-            expr.append("))");
-        } else {
-            expr.append("(toString (");
-            expr.append(av[..]);
-            expr.append("))");
-        }
+        expr.append(printed_prefix(db, child));
+        expr.append(av[..]);
+        expr.append(printed_suffix(db, child));
         first = false;
         child = db.nodes[child].next;
     }
@@ -1417,6 +1405,56 @@ fn write_io_print_stmt(
     out.append("IO.println (");
     out.append(expr[..]);
     out.append(")\n");
+}
+
+// format(out, a, b, ...) and exit(code) as statements, str(...) discarded
+// (hiss lean --io; the sema checked their arguments). False for another
+// call.
+fn write_io_builtin_stmt(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+) -> bool {
+    let pidx = find_plan_by_node(db, st, node_id);
+    if is_io_builtin_call(db, node_id, pidx, "exit") {
+        var cv: u8[>..] = [];
+        emit_cond_val(db, st, ec, db.nodes[node_id].first, depth, out, cv);
+        write_indent(out, depth);
+        out.append(exit_call_prefix());
+        out.append(cv[..]);
+        out.append(exit_call_suffix(db, node_id));
+        out.append("\n");
+        return true;
+    }
+    if is_io_builtin_call(db, node_id, pidx, "str") {
+        var sv: u8[>..] = [];
+        emit_cond_val(db, st, ec, node_id, depth, out, sv);
+        write_indent(out, depth);
+        out.append("let _ := ");
+        out.append(sv[..]);
+        out.append("\n");
+        return true;
+    }
+    guard is_io_builtin_call(db, node_id, pidx, "format") else { return false; }
+    let target = db.nodes[node_id].first;
+    var val: u8[>..] = [];
+    write_inline_expr(db, st, target, val, false);
+    var child = if target >= 0 { db.nodes[target].next } else { -1 };
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        var av: u8[>..] = [];
+        emit_cond_val(db, st, ec, child, depth, out, av);
+        val.append(" ++ ");
+        val.append(rendered_prefix(db, child));
+        val.append(av[..]);
+        val.append(rendered_suffix(db, child));
+        child = db.nodes[child].next;
+    }
+    emit_lvalue_node_set(db, st, ec, target, val[..], depth, out);
+    return true;
 }
 
 fn write_call_stmt(
@@ -1433,6 +1471,7 @@ fn write_call_stmt(
         write_io_print_stmt(db, st, ec, node_id, depth, out);
         return;
     }
+    if write_io_builtin_stmt(db, st, ec, node_id, depth, out) { return; }
     if name == "assert" && k == AstKind.CallExpr {
         var cv: u8[>..] = [];
         emit_cond_val(db, st, ec, db.nodes[node_id].first, depth, out, cv);
