@@ -10,6 +10,9 @@
 // CHECK: unsigned_set_ok
 // CHECK: unsigned_slice_ok
 // CHECK: unsigned_count_ok
+// CHECK: copy_ok
+// CHECK: copy_stmt_ok
+// CHECK: copy_named_id_ok
 
 import std;
 import hiss from "../..";
@@ -93,6 +96,25 @@ fn main() {
         "fn trim(b: u8[>..]&, n: u64, k: u64) { b.resize(n); b.pop_n(k); }",
         "  b := (← Hiss.resizeShrink b ((Hiss.cast n : Int64)))\n  b := (← Hiss.popN b ((Hiss.cast k : Int64)))",
         "unsigned_count_ok",
+        rel,
+    );
+    // `copy(x)` is the value x has: Lean values are never shared.
+    check_emit(
+        "struct P { a: i64 } fn f(s: const u8[:], p: P) -> i64 { var b: u8[>..] = []; b.append(s); let c = copy(b); var q = copy(p); q.a = 1; return c.len + q.a; }",
+        "  let c := b\n  let mut q := p",
+        "copy_ok",
+        rel,
+    );
+    check_emit(
+        "fn f(x: u8) -> i64 { copy(x); return copy(x); }",
+        "  let _ := x\n  return (Hiss.cast x : Int64)",
+        "copy_stmt_ok",
+        rel,
+    );
+    check_emit(
+        "struct P { a: i64 } fn f(id: const P&) -> P { return copy(id); }",
+        "def f (id : P) : P := Id.run do\n  return id",
+        "copy_named_id_ok",
         rel,
     );
 }

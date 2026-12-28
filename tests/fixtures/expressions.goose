@@ -5,6 +5,7 @@
 // RUN: %t.exe
 // CHECK: tail 98 0 true 121 0
 // CHECK: index 65 9 3
+// CHECK: copy 34 15
 
 // Expressions, literals and casts; translated to lean/HissTests/Gen/Expressions.lean.
 fn second(m: const u8[:]) -> u8 { return m[1]; }
@@ -46,9 +47,27 @@ fn far(s: const u8[:]) -> u8 {
     return s[i];
 }
 
+struct Pt { x: i64, y: u8 }
+
+// `copy` is the value it copies; later writes to the source leave it alone.
+fn copies(s: const u8[:]) -> i64 {
+    var b: u8[>..] = [];
+    b.append(s);
+    let c = copy(b);
+    b.push(1);
+    return c.len * 10 + b.len;
+}
+
+fn moved(p: Pt) -> i64 {
+    var q = copy(p);
+    q.x = 5;
+    return p.x * 10 + q.x;
+}
+
 fn main() {
     print("tail ", second_or_zero("ab"), " ", second_or_zero("a"), " ", tail_wraps(true), " ", tail_index("xyz", 1), " ", tail_index("xyz", 7));
     var b: u8[>..] = [1, 2, 3];
     put_at(b, 1, 9);
     print("index ", hex_digit(26), " ", b[1], " ", mid_len("abcdef", 1, 4));
+    print("copy ", copies("abc"), " ", moved(Pt { x: 1, y: 2 }));
 }
