@@ -128,50 +128,61 @@ fn lean_scalar_builtin_name(name: const u8[:]) -> const u8[:] {
     return "";
 }
 
-fn is_lean_kw_core(s: const u8[:]) -> bool {
-    if s == "def" || s == "fun" || s == "end" || s == "at" || s == "from" { return true; }
-    if s == "have" || s == "show" || s == "by" || s == "do" || s == "then" { return true; }
-    return s == "else" || s == "if" || s == "match" || s == "with" || s == "let" || s == "in";
-}
-
-fn is_lean_kw_decl(s: const u8[:]) -> bool {
-    if s == "open" || s == "namespace" || s == "section" || s == "theorem" || s == "where" { return true; }
-    if s == "structure" || s == "inductive" || s == "instance" || s == "class" || s == "deriving" { return true; }
-    if s == "extends" || s == "abbrev" || s == "axiom" || s == "import" || s == "export" { return true; }
-    return s == "opaque" || s == "partial" || s == "unsafe" || s == "mutual" || s == "nonrec";
-}
-
-fn is_lean_kw_ctrl(s: const u8[:]) -> bool {
-    if s == "mut" || s == "return" || s == "for" || s == "while" || s == "until" { return true; }
-    if s == "unless" || s == "try" || s == "catch" || s == "finally" || s == "break" { return true; }
-    return s == "continue" || s == "repeat" || s == "nomatch" || s == "rec" || s == "matches";
-}
-
-fn is_lean_kw_meta(s: const u8[:]) -> bool {
-    if s == "macro" || s == "syntax" || s == "local" || s == "private" || s == "protected" { return true; }
-    if s == "variable" || s == "universe" || s == "example" || s == "prefix" || s == "meta" { return true; }
-    if s == "elab" || s == "infix" || s == "infixl" || s == "infixr" || s == "postfix" { return true; }
-    return s == "notation" || s == "scoped" || s == "attribute" || s == "module" || s == "public";
-}
-
-fn is_lean_kw_tactic(s: const u8[:]) -> bool {
-    if s == "sorry" || s == "admit" || s == "lemma" || s == "calc" || s == "conv" { return true; }
-    if s == "case" || s == "next" || s == "forall" || s == "exists" || s == "suffices" { return true; }
-    if s == "obtain" || s == "using" || s == "hiding" || s == "renaming" || s == "exposing" { return true; }
-    return s == "this" || s == "Type" || s == "Prop" || s == "Sort" || s == "true" || s == "false";
-}
-
-fn is_lean_kw_long(s: const u8[:]) -> bool {
-    if s == "set_option" || s == "initialize" || s == "precedence" || s == "elab_rules" { return true; }
-    if s == "macro_rules" || s == "coinductive" || s == "noncomputable" { return true; }
-    return s == "termination_by" || s == "decreasing_by";
-}
+// Every name Lean 4 reads as a keyword, which an identifier must quote as
+// «name»: the identifier-like tokens of Lean v4.37.1's token table with
+// `import Lean`, a superset of what a generated module (`import Hiss`) sees,
+// with `rec` (`let rec`) and keywords of older toolchains. Quoting a name
+// that is not a keyword changes nothing. lean/HissTests/LeanNamesProps.lean
+// does not build on a toolchain with a keyword this table lacks.
+let LEAN_KEYWORDS = [
+    "Prop", "Sort", "StateRefT", "Type", "abbrev", "add_decl_doc", "admit",
+    "assert_not_exists", "assert_not_imported", "at", "attribute", "axiom", "bif",
+    "binder_predicate", "break", "builtin_cbv_simproc", "builtin_cbv_simproc_decl",
+    "builtin_dsimproc", "builtin_dsimproc_decl", "builtin_grind_propagator",
+    "builtin_initialize", "builtin_simproc", "builtin_simproc_decl", "by", "by_elab", "calc",
+    "case", "catch", "cbv_eval", "cbv_simproc", "cbv_simproc_decl", "class", "coinductive",
+    "coinductive_fixpoint", "continue", "conv", "dbg_trace", "declare_bitwise_int_theorems",
+    "declare_bitwise_uint_theorems", "declare_command_config_elab",
+    "declare_command_config_elab_legacy", "declare_config_elab", "declare_config_elab_legacy",
+    "declare_core_config_elab", "declare_decidable_int_quantifiers",
+    "declare_decidable_uint_quantifiers", "declare_eval_bin", "declare_eval_bin_bitwise",
+    "declare_eval_bin_bool_pred", "declare_int_theorems", "declare_simp_like_tactic",
+    "declare_sint_simprocs", "declare_syntax_cat", "declare_term_config_elab",
+    "declare_uint_simprocs", "declare_uint_theorems", "decreasing_by", "def",
+    "def_eval_config_item", "deprecated_module", "deprecated_syntax", "deriving", "do",
+    "docs_to_verso", "dsimproc", "dsimproc_decl", "elab", "elab_rules", "elab_stx_quot",
+    "else", "end", "eval_prec", "eval_prio", "example", "exists", "export", "exposing",
+    "extends", "false", "finally", "for", "forall", "from", "fun", "generalizing",
+    "grind_annotated", "grind_pattern", "grind_propagator", "have", "haveI", "hiding", "idbg",
+    "if", "import", "in", "include", "include_str", "inductive", "inductive_fixpoint",
+    "inferInstanceAs", "infix", "infixl", "infixr", "init_grind_norm", "init_quot",
+    "initialize", "instance", "leading_parser", "lemma", "let", "letI", "let_delayed",
+    "let_expr", "let_fun", "let_tmp", "local", "logNamedError", "logNamedErrorAt",
+    "logNamedWarning", "logNamedWarningAt", "macro", "macro_rules", "match", "match_expr",
+    "matches", "max_prec", "meta", "mod_cast", "module", "monotonicity_by", "mut", "mutual",
+    "namespace", "nat_lit", "next", "no_index", "nofun", "nomatch", "noncomputable", "nonrec",
+    "norm_cast_add_elim", "notation", "obtain", "omit", "opaque", "open", "partial",
+    "partial_fixpoint", "postfix", "precedence", "prefix", "private", "protected", "public",
+    "rec", "recall", "recommended_spelling", "register_builtin_option",
+    "register_error_explanation", "register_grind_attr", "register_label_attr",
+    "register_linter_set", "register_option", "register_parser_alias", "register_simp_attr",
+    "register_sym_dsimp", "register_sym_simp", "register_sym_simp_attr", "register_tactic_tag",
+    "renaming", "repeat", "reprove", "return", "run_cmd", "run_elab", "run_meta", "scoped",
+    "seal", "section", "set_library_suggestions", "set_option", "show", "show_panel_widgets",
+    "show_term", "show_term_elab", "simproc", "simproc_decl", "sorry", "structure", "suffices",
+    "syntax", "tactic_alt", "tactic_extension", "tactic_name", "tactic_tag", "termination_by",
+    "test_extern", "then", "theorem", "this", "throwError", "throwErrorAt", "throwNamedError",
+    "throwNamedErrorAt", "trailing_parser", "true", "try", "unif_hint", "universe", "unless",
+    "unlock_limits", "unsafe", "unseal", "until", "using", "variable", "where", "while",
+    "with", "with_weak_namespace", "without_expected_type",
+];
 
 fn is_lean_keyword(s: const u8[:]) -> bool {
-    guard s.len >= 2 && s.len <= 14 else { return false; }
-    if s.len >= 10 { return is_lean_kw_long(s); }
-    if is_lean_kw_core(s) || is_lean_kw_decl(s) || is_lean_kw_ctrl(s) { return true; }
-    return is_lean_kw_meta(s) || is_lean_kw_tactic(s);
+    guard s.len >= 2 else { return false; }
+    for k in LEAN_KEYWORDS {
+        if k == s { return true; }
+    }
+    return false;
 }
 
 fn write_lean_raw_ident(out: u8[>..]&, t: const u8[:]) {
