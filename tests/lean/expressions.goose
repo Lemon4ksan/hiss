@@ -39,6 +39,13 @@
 // CHECK: float_literal_f32_ok
 // CHECK: float_global_f32_ok
 // CHECK: float_mod_ok
+// CHECK: named_const_u8_ok
+// CHECK: named_const_neg_ok
+// CHECK: named_const_i64_ok
+// CHECK: named_const_pattern_ok
+// CHECK: named_const_neg_pattern_ok
+// CHECK: named_const_float_ok
+// CHECK: named_const_default_ok
 
 import std;
 import hiss from "../..";
@@ -331,6 +338,50 @@ fn main() {
         "fn m(a: f64, b: f64) -> f64 { var t = a % b; t /= 2.0; t %= 0.75; return t; }",
         "def m (a : Float) (b : Float) : Float := Id.run do\n  let mut t := (Hiss.fmod a b)\n  t := t / (2.0)\n  t := Hiss.fmod t (0.75)",
         "float_mod_ok",
+        rel,
+    );
+    // A named constant (no written type, an integer constant value) adapts
+    // to the type of its use; at its own type it is written as it is.
+    check_emit(
+        "let SZ = 15; fn f(b: u8) -> u8 { return b + SZ; }",
+        "  return b + (Hiss.cast SZ : UInt8)",
+        "named_const_u8_ok",
+        rel,
+    );
+    check_emit(
+        "let NEG = -3; fn g(b: i32) -> i32 { return b + NEG; }",
+        "  return b + (Hiss.cast NEG : Int32)",
+        "named_const_neg_ok",
+        rel,
+    );
+    check_emit(
+        "let SZ = 15; fn h(n: i64) -> i64 { return n + SZ; }",
+        "  return n + SZ\n",
+        "named_const_i64_ok",
+        rel,
+    );
+    check_emit(
+        "let ALL = ~0; let F = 4; let NOT_F = ~F; fn k(x: u8) -> i64 { match x { ALL => 1, NOT_F => 2, _ => 0 } }",
+        "  if (_h0 == (Hiss.cast ALL : UInt8)) then\n    return 1\n  else if (_h0 == (Hiss.cast NOT_F : UInt8)) then",
+        "named_const_pattern_ok",
+        rel,
+    );
+    check_emit(
+        "let F = 4; let NOT_F = ~F; fn k(x: i8) -> i64 { match x { -NOT_F => 3, -8..-NOT_F => 4, _ => 0 } }",
+        "  if (_h0 == (-(Hiss.cast NOT_F : Int8))) then\n    return 3\n  else if ((_h0 >= (-8)) && (_h0 < (-(Hiss.cast NOT_F : Int8)))) then",
+        "named_const_neg_pattern_ok",
+        rel,
+    );
+    check_emit(
+        "let N = 3; fn m(x: f64) -> f64 { return x * N; }",
+        "  return x * (Hiss.intToFloat N : Float)",
+        "named_const_float_ok",
+        rel,
+    );
+    check_emit(
+        "let SZ = 15; struct D { len: u8 = SZ, n: i64 = 0 } fn get(d: D) -> u8 { return d.len; }",
+        "  len : UInt8 := (Hiss.cast SZ : UInt8)",
+        "named_const_default_ok",
         rel,
     );
 }

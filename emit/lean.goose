@@ -1633,7 +1633,7 @@ recursive fn write_match_stmt(
             break;
         }
         out.append(if first { "if " } else { "else if " });
-        write_arm_pat_cond(db, st, scrut_sym, stmp[..], arm, out);
+        write_arm_pat_cond(db, st, scrut_sym, stmp[..], arm, out, db.nodes[scrut].ty_kind);
         out.append(" then\n");
         write_match_arm_body(db, st, ec, db.nodes[arm].first, add_i32(depth, 1), out, in_tail);
         first = false;

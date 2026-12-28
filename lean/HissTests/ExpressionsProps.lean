@@ -57,4 +57,9 @@ open HissTests.Gen.Expressions
 #guard (Hiss.fmod (1e300 : Float) 7e-300).toBits == 130120117858431932
 #guard (Hiss.fmod (-1e-310 : Float) 3e-320).toBits == 9223372036854776643
 
+-- Named constants at the type of their use (goose run: `named 9 7 1 2 0 1 2 3 7.5`):
+-- 250 + 15 wraps at u8, ~0 is 255 at u8 and -1 at i8, -~4 is 5.
+#guard add_sz 250 == 9 && add_neg 10 == 7 && scaled 0.5 == 7.5
+#guard [255, 251, 3].map road8 == [1, 2, 0] && [-1, -5, 5].map roadi8 == [1, 2, 3]
+
 end HissTests.ExpressionsProps
