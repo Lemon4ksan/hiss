@@ -11,5 +11,7 @@ import HissTests.Gen.StepSubset
 import HissTests.StepSubsetProps
 import HissTests.Gen.Hex
 import HissTests.HexProps
+import HissTests.Gen.Structs
+import HissTests.StructsProps
 import HissTests.Gen.LeanNames
 import HissTests.LeanNamesProps

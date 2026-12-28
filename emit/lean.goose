@@ -2261,7 +2261,8 @@ fn write_type_decl(
         var f = db.nodes[node_id].first;
         for step in db.nodes.len {
             guard f >= 0 && f < db.nodes.len else { break; }
-            if db.nodes[f].kind == AstKind.FieldDecl {
+            // Pad bytes are never read and `==` ignores them (goose_spec.md §3.2).
+            if db.nodes[f].kind == AstKind.FieldDecl && (db.nodes[f].extra_flags & PARAM_FLAG_PAD_FIELD) == 0 {
                 out.append("  ");
                 write_lean_member_ident(out, text_of(db, db.nodes[f].span));
                 out.append(" : ");
