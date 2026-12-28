@@ -155,8 +155,10 @@ modules surfaced two real integer-wrap edge cases:
   generated module body and recorded as header comments:
   `-- hiss: skipped <name>: unsupported <reason> (<file>:<line>:<col>)`.
 - Matching diagnostics are written to stderr.
-- Exit code is `0` unless `--strict` is set, in which case any skipped function
-  yields exit code `1`.
+- Exit code is `0` when every function is translated or skipped; a skip is
+  not an error. With `--strict`, any skipped function yields exit code `1`.
+  An error in the source (a declaration hiss does not parse) yields `1`
+  without it, and an unreadable input or unwritable output `2`.
 
 ## Parser divergence from upstream `goose2rfc`
 

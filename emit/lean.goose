@@ -230,7 +230,7 @@ recursive fn emit_lvalue_node_set(
         emit_lvalue_node_set(db, st, ec, base_n, tmp[..], depth, out);
         return;
     }
-    ec_set_err(ec, "unsupported assignment target");
+    ec_set_err(ec, "assignment target");
 }
 
 fn emit_mut_ref_rebind_lhs(
@@ -607,7 +607,7 @@ fn write_field_assign_stmt(
         expr.append(".");
         write_lean_member_ident(expr, field);
         if !write_lean_bin_op_checked(expr, bin_op) {
-            ec_set_err(ec, "unsupported compound operator");
+            ec_set_err(ec, "compound operator");
         }
         expr.append("(");
         expr.append(rv[..]);
@@ -654,7 +654,7 @@ fn write_index_assign_stmt(
         let bin_op = compound_to_bin_op(op);
         set_val.append(old_tmp[..]);
         if !write_lean_bin_op_checked(set_val, bin_op) {
-            ec_set_err(ec, "unsupported index compound operator");
+            ec_set_err(ec, "index compound operator");
         }
         set_val.append("(");
         set_val.append(rv[..]);
@@ -795,7 +795,7 @@ fn write_compound_assign_stmt(
     }
     write_lean_ident(out, lhs);
     if !write_lean_bin_op_checked(out, bin_op) {
-        ec_set_err(ec, "unsupported compound operator");
+        ec_set_err(ec, "compound operator");
     }
     out.append("(");
     out.append(rv[..]);

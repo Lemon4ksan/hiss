@@ -149,11 +149,11 @@ fn run_lean(args: const CliArgs&) {
     var diags: u8[>..] = [];
     var opts = hiss::default_emit_options();
     if !make_opts(args, opts) { exit(2); }
-    let io_ok, all_ok = hiss::lean_of_file_opts(args.in_path[..], opts, out, diags);
+    let r = hiss::lean_of_file_run(args.in_path[..], opts, out, diags);
     if diags.len > 0 {
         write_stderr(diags[..]);
     }
-    if !io_ok { exit(2); }
+    if !r.io_ok { exit(2); }
     if args.out_path.len > 0 {
         if !write_file(args.out_path[..], out[..]) {
             write_stderr(args.out_path[..]);
@@ -163,20 +163,20 @@ fn run_lean(args: const CliArgs&) {
     } else {
         print(out[..]);
     }
-    if args.strict && !all_ok { exit(1); }
+    if r.has_errors || (args.strict && !r.all_translated) { exit(1); }
 }
 
 fn run_check(args: const CliArgs&) {
     var report: u8[>..] = [];
     var opts = hiss::default_emit_options();
     if !make_opts(args, opts) { exit(2); }
-    let io_ok, all_ok = hiss::check_file_opts(args.in_path[..], opts, report);
-    if !io_ok {
+    let r = hiss::check_file_run(args.in_path[..], opts, report);
+    if !r.io_ok {
         write_stderr(report[..]);
         exit(2);
     }
     print(report[..]);
-    if args.strict && !all_ok { exit(1); }
+    if r.has_errors || (args.strict && !r.all_translated) { exit(1); }
 }
 
 fn main() {

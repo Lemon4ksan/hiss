@@ -417,10 +417,12 @@ recursive fn record_used_type(db: const CompilerDb&, st: AnalysisState&, td: Typ
     }
 }
 
+// A reason is written after "unsupported " (the header, the diagnostics,
+// `hiss check`): one given with the word drops it.
 fn mark_skip(plan: FnPlan&, reason: const u8[:], sp: Span) {
     if plan.skipped { return; }
     plan.skipped = true;
-    copy_bounded_str(plan.skip_reason, reason);
+    copy_bounded_str(plan.skip_reason, if slice_starts_with(reason, "unsupported ") { reason[12..] } else { reason });
     plan.skip_line = sp.line;
     plan.skip_col = sp.col;
 }
@@ -439,6 +441,70 @@ fn push_one_line(buf: u8[..256]&, name: const u8[:]) -> bool {
         gap = false;
         if buf.len >= buf.cap { return false; }
         buf.push(b);
+    }
+    return true;
+}
+
+fn reason_push(buf: u8[..256]&, s: const u8[:]) {
+    for b in s {
+        if buf.len < buf.cap { buf.push(b); }
+    }
+}
+
+// The struct whose field keeps a struct from translating, and that field:
+// for `struct Outer { next: Inner? }`, Outer and `next`; inside the field's
+// own struct if that is why (`struct A { b: B }`). -1, -1 if none.
+recursive fn unsupported_struct_field(db: const CompilerDb&, sym_id: i32, depth: i32) -> i32, i32 {
+    guard depth < 16 && sym_id >= 0 && sym_id < db.symbols.len else { return -1, -1; }
+    let node_id = db.symbols[sym_id].decl_node;
+    guard node_id >= 0 && node_id < db.nodes.len else { return -1, -1; }
+    var f = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if db.nodes[f].kind == AstKind.FieldDecl && (db.nodes[f].extra_flags & PARAM_FLAG_PAD_FIELD) == 0 {
+            let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span), db.nodes[f].aux_span.file_id);
+            if ftd.is_ref || !is_supported_value_ty(db, ftd, inc_i32(depth)) {
+                let inner = if ftd.kind == TyKind.Struct || ftd.elem_kind == TyKind.Struct { ftd.sym_id } else { -1 };
+                if !ftd.is_ref && inner >= 0 && inner != sym_id {
+                    let s2, f2 = unsupported_struct_field(db, inner, inc_i32(depth));
+                    if f2 >= 0 { return s2, f2; }
+                }
+                return sym_id, f;
+            }
+        }
+        f = db.nodes[f].next;
+    }
+    return -1, -1;
+}
+
+// A skip reason for a type hiss does not translate: `what` and the type as
+// written, and where a struct is why, the field and its type, which hiss
+// otherwise drops without a word: "parameter type const Outer&: field
+// Outer.next: Inner?".
+fn type_reason(db: const CompilerDb&, what: const u8[:], raw_ty: const u8[:], td: TypeDesc, buf: u8[..256]&) {
+    buf.clear();
+    reason_push(buf, what);
+    reason_push(buf, " ");
+    let _ = push_one_line(buf, trim_ascii_ws(raw_ty));
+    let sym = if td.kind == TyKind.Struct || td.elem_kind == TyKind.Struct { td.sym_id } else { -1 };
+    guard sym >= 0 && !struct_is_supported(db, sym, 0) else { return; }
+    let s, f = unsupported_struct_field(db, sym, 0);
+    guard f >= 0 else { return; }
+    reason_push(buf, ": field ");
+    reason_push(buf, strip_ns_prefix(trim_ascii_ws(text_of(db, db.symbols[s].name_span))));
+    reason_push(buf, ".");
+    reason_push(buf, trim_ascii_ws(text_of(db, db.nodes[f].span)));
+    reason_push(buf, ": ");
+    let _ = push_one_line(buf, trim_ascii_ws(text_of(db, db.nodes[f].aux_span)));
+}
+
+// Whether a name quoted from source is a name: `a`, `ns::a`, `T.v`. Not
+// text hiss took for one, such as `par for i in xs` or a block argument.
+fn is_name_text(s: const u8[:]) -> bool {
+    guard s.len > 0 else { return false; }
+    for b in s {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == ':' || b == '.';
+        if !ok { return false; }
     }
     return true;
 }
@@ -600,13 +666,15 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bo
         let part, tail, has_comma = split_top_type_comma(rest);
         let td = parse_type_desc(db, part, ret_sp.file_id);
         if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
+        var why: u8[..256] = [];
+        type_reason(db, "return type", part, td, why);
         if td.is_ref || (td.kind == TyKind.ByteBuf && !is_bounded_arr_kind(td.array_kind)) {
-            mark_skip(plan, "unsupported return type", ret_sp);
+            mark_skip(plan, why[..], ret_sp);
             return false;
         }
         if (td.kind == TyKind.ByteSlice || td.kind == TyKind.Slice) && td.array_kind == ArrayKind.Slice {
             if !td.is_const {
-                mark_skip(plan, "unsupported return type", ret_sp);
+                mark_skip(plan, why[..], ret_sp);
                 return false;
             }
             if has_mut_byte_buf && !slice_ret_avoids_mut_bufs(db, plan.fn_node) {
@@ -615,7 +683,7 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bo
             }
         }
         if !is_supported_value_ty(db, td, 0) {
-            mark_skip(plan, "unsupported return type", ret_sp);
+            mark_skip(plan, why[..], ret_sp);
             return false;
         }
         count = inc_i32(count);
@@ -664,7 +732,9 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
             let td = parse_type_desc(db, ty_text, db.nodes[child].aux_span.file_id);
             if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
             if !is_supported_param_ty(db, td) {
-                mark_skip(plan, "unsupported parameter type", db.nodes[child].span);
+                var why: u8[..256] = [];
+                type_reason(db, "parameter type", ty_text, td, why);
+                mark_skip(plan, why[..], db.nodes[child].span);
                 return false;
             }
             if is_mut_ref_param(td) {
@@ -1252,7 +1322,8 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
             }
             return;
         }
-        mark_skip_callee(st.plans[plan_idx], "call to unknown or stdlib fn ", name, sp);
+        let what = if is_name_text(name) { "call to unknown or stdlib fn " } else { "construct hiss does not parse: " };
+        mark_skip_callee(st.plans[plan_idx], what, name, sp);
         return;
     }
     if st.plans[callee_idx].mut_ref_count > 0 {
@@ -1338,7 +1409,7 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
             return true;
         }
         if (flags & FOR_FLAG_RANGE) == 0 && (flags & FOR_FLAG_ELEM) == 0 {
-            mark_skip(plan, "unsupported for loop target", sp);
+            mark_skip(plan, "for loop target", sp);
             return true;
         }
     }
@@ -1524,7 +1595,7 @@ fn check_match_arm_consts(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     for sp in names {
         let p = pat_const_name(text_of(db, sp));
         if !is_const_name(p) || find_symbol_in_file(db, sp.file_id, p) >= 0 { continue; }
-        if slice_find(p, "::") >= 0 { mark_skip(plan, "unresolved qualified symbol", sp); }
+        if slice_find(p, "::") >= 0 { mark_skip_callee(plan, "unresolved qualified symbol ", p, sp); }
         else { mark_skip_callee(plan, "unknown identifier ", p, sp); }
         return false;
     }
@@ -1968,7 +2039,9 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
         let td = parse_type_desc(db, ann, db.nodes[node_id].aux_span.file_id);
         if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
         if !is_supported_value_ty(db, td, 0) {
-            mark_skip(plan, "unsupported local type", sp);
+            var why: u8[..256] = [];
+            type_reason(db, "local type", ann, td, why);
+            mark_skip(plan, why[..], sp);
             return false;
         }
         record_used_type(db, st, td, 0);
@@ -1989,7 +2062,7 @@ fn check_op_constraint(db: const CompilerDb&, st: const AnalysisState&, plan: Fn
     if k == AstKind.CastExpr {
         let td = parse_type_desc(db, text_of(db, db.nodes[node_id].aux_span), db.nodes[node_id].aux_span.file_id);
         if !is_scalar_ty_kind(td.kind) {
-            mark_skip(plan, "unsupported cast target", sp);
+            mark_skip(plan, "cast target", sp);
             return false;
         }
         if st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs && !is_float_ty(td.kind) {
@@ -1997,12 +2070,12 @@ fn check_op_constraint(db: const CompilerDb&, st: const AnalysisState&, plan: Fn
         }
     } else if k == AstKind.BinaryExpr {
         let op = db.nodes[node_id].op_tok;
-        if !is_supported_bin_op(op) { mark_skip(plan, "unsupported binary operator", sp); return false; }
+        if !is_supported_bin_op(op) { mark_skip(plan, "binary operator", sp); return false; }
         if db.nodes[node_id].ty_kind == TyKind.Unsupported { mark_skip(plan, "incompatible binary operand types", sp); return false; }
         if (op == TOK_DIV || op == TOK_MOD) && !is_float_ty(db.nodes[node_id].ty_kind) { plan.may_abort = true; }
         if st.debug_mode && is_debug_checked_bin(op, db.nodes[node_id].ty_kind) { plan.may_abort = true; }
     } else if k == AstKind.UnaryExpr {
-        if db.nodes[node_id].ty_kind == TyKind.Unsupported { mark_skip(plan, "unsupported unary operand type", sp); return false; }
+        if db.nodes[node_id].ty_kind == TyKind.Unsupported { mark_skip(plan, "unary operand type", sp); return false; }
         if db.nodes[node_id].op_tok == TOK_MINUS && st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
             plan.may_abort = true;
         }
@@ -2017,7 +2090,7 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if slice_starts_with(txt, "default<") && slice_ends_with(txt, ">()") {
         let dt = db.nodes[node_id].ty_kind;
         if dt == TyKind.Unknown || dt == TyKind.Unsupported {
-            mark_skip(plan, "unsupported default<T>() type", sp);
+            mark_skip(plan, "default<T>() type", sp);
             return false;
         }
         let tsp = db.nodes[node_id].aux_span;
@@ -2029,7 +2102,7 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     }
     let sym = find_symbol_in_file(db, sp.file_id, txt);
     if sym < 0 && slice_find(txt, "::") >= 0 && slice_find(txt, ".") < 0 {
-        mark_skip(plan, "unresolved qualified symbol", sp);
+        mark_skip_callee(plan, "unresolved qualified symbol ", txt, sp);
         return false;
     }
     // A name that no scope, namespace or file resolves (the HIR pass left
@@ -2037,7 +2110,8 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     // the emitted Lean would not know either. Not in a monomorphized copy,
     // whose names the HIR pass did not see.
     if !plan.is_mono && sym < 0 && db.nodes[node_id].ref_sym < 0 && slice_find(txt, ".") < 0 {
-        mark_skip_callee(plan, "unknown identifier ", txt, sp);
+        let what = if is_name_text(txt) { "unknown identifier " } else { "construct hiss does not parse: " };
+        mark_skip_callee(plan, what, txt, sp);
         return false;
     }
     if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym {

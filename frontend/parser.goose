@@ -1878,7 +1878,6 @@ fn parse_top_item(db: CompilerDb&, file_id: i32, mod_id: i32, cur: i32, limit_to
     }
     let sync = find_stmt_semi_or_sync(db, cur, limit_tok);
     let haz_sp = span_of_range(db, cur, sync);
-    record_diag(db, haz_sp, "unrecognized top-level declaration");
     let haz = new_node(db, AstKind.UnresolvedHazard, haz_sp);
     db.nodes[haz].aux_span = put_text(db, "unrecognized top-level declaration");
     append_child(db, mod_id, haz);
