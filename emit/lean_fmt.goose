@@ -199,6 +199,14 @@ fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
     write_lean_raw_ident(out, strip_ns_prefix(name));
 }
 
+// Text in a `--` line comment, each line break a space: the comment must
+// not end before the text does.
+fn write_comment_text(out: u8[>..]&, s: const u8[:]) {
+    for b in s {
+        out.push(if b == '\n' || b == '\r' { ' ' } else { b });
+    }
+}
+
 // The names Lean declares in the namespace of a structure or inductive type
 // as hiss declares them (Lean v4.37.1: `S.mk`, `S.rec`, `E.ofNat`, ...), and
 // those of recursive types and older toolchains (`brecOn`, `toCtorIdx`). A

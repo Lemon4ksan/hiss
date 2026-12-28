@@ -6,6 +6,7 @@
 // CHECK: extern_skip_ok
 // CHECK: io_skip_ok
 // CHECK: unknown_skip_ok
+// CHECK: multiline_skip_reason_ok
 // CHECK: rec_skip_ok
 // CHECK: defer_skip_ok
 // CHECK: caller_skip_ok
@@ -84,6 +85,13 @@ fn main() {
         "-- hiss: skipped g: unsupported call to unknown or stdlib fn missing_fn",
         "call to unknown or stdlib fn missing_fn",
         "unknown_skip_ok",
+    );
+    // A reason quoting source over two lines stays one comment line.
+    check_skip(
+        "fn twice<F>(out: u8[>..]&) { out.append(F()); }\nfn slash(out: u8[>..]&) { out.push('/'); }\nfn build() -> i64 {\n    var fv: u8[>..] = [];\n    twice(fv) { \"ab\" }\n    slash(fv);\n    return fv.len;\n}\n",
+        "-- hiss: skipped build: unsupported call to unknown or stdlib fn twice(fv) { \"ab\" } slash (bad.goose:5:5)\nimport Hiss",
+        "call to unknown or stdlib fn twice(fv) { \"ab\" } slash (in build)",
+        "multiline_skip_reason_ok",
     );
     check_skip(
         "fn a() { b(); } fn b() { a(); }",

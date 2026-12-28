@@ -259,14 +259,29 @@ fn mark_skip(plan: FnPlan&, reason: const u8[:], sp: Span) {
     plan.skip_col = sp.col;
 }
 
+// Appends `name` with each run of whitespace, line breaks too, as one space:
+// a name quoted from source (a construct taken for a call, say) can span
+// lines, and a reason is one line. False if it did not fit.
+fn push_one_line(buf: u8[..256]&, name: const u8[:]) -> bool {
+    var gap = false;
+    for b in name {
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            gap = true;
+            continue;
+        }
+        if gap && buf.len < buf.cap { buf.push(' '); }
+        gap = false;
+        if buf.len >= buf.cap { return false; }
+        buf.push(b);
+    }
+    return true;
+}
+
 fn mark_skip_callee(plan: FnPlan&, prefix: const u8[:], name: const u8[:], sp: Span) {
     if plan.skipped { return; }
     var buf: u8[..256] = [];
     copy_bounded_str(buf, prefix);
-    for b in name {
-        if buf.len < buf.cap { buf.push(b); }
-    }
-    if prefix.len + name.len > buf.cap && buf.len >= 3 {
+    if !push_one_line(buf, name) && buf.len >= 3 {
         buf[sub_i64(buf.len, 3)] = '.';
         buf[sub_i64(buf.len, 2)] = '.';
         buf[sub_i64(buf.len, 1)] = '.';
