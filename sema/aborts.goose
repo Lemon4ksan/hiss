@@ -944,6 +944,12 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
         mark_skip(plan, "generic fn", sp);
         return false;
     }
+    // A coroutine's body yields (goose_spec.md §7.16); written as a function,
+    // it lost its `yield`s.
+    if (mflags & FN_MOD_CORO) != 0 {
+        mark_skip(plan, "coro fn", sp);
+        return false;
+    }
     if (flags & FN_FLAG_RECURSIVE) != 0 || (mflags & FN_MOD_RECURSIVE) != 0 {
         plan.is_recursive = true;
     }
@@ -1644,6 +1650,11 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
             return true;
         }
         return false;
+    }
+    // Statements write_stmt has no translation for, which it would drop.
+    if k == AstKind.YieldExpr || k == AstKind.ConstIf || k == AstKind.TrailingBlock {
+        mark_skip(plan, if k == AstKind.YieldExpr { "yield" } else if k == AstKind.ConstIf { "const if" } else { "block argument" }, sp);
+        return true;
     }
     if k == AstKind.UnresolvedHazard {
         var why: u8[..256] = [];
