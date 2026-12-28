@@ -578,23 +578,78 @@ fn prepare_and_analyze_db(
     return !config_has_overflow(cfg);
 }
 
-// What translating or checking a file found. has_errors: the source has an
-// error (a declaration hiss does not parse, say), which the CLI exits 1
-// on; a skipped function is none.
+// What translating or checking a file found. all_translated: nothing left
+// out, no function and no other declaration, which --strict requires.
+// has_errors: the source has an error (a declaration hiss does not parse,
+// say), which the CLI exits 1 on; a skipped function is none. The counts
+// are what the CLI's summary line says (write_run_summary).
 struct RunResult {
     io_ok:          bool = false,
     all_translated: bool = false,
     has_errors:     bool = false,
+    fns:            i32  = 0,
+    fns_translated: i32  = 0,
+    structs_left:   i32  = 0,
+    enums_left:     i32  = 0,
+    aliases_left:   i32  = 0,
+    consts_left:    i32  = 0,
+    globals_left:   i32  = 0,
 }
 
-// Returns (all translated, the source has errors).
+// Counts the functions selected and translated, and the declarations left
+// out by kind (collect_decl_skips), into `r`.
+fn tally_run(st: const AnalysisState&, decls: const DeclSkip[:], r: RunResult&) {
+    for i in st.plans.len {
+        guard st.plans[i].selected else { continue; }
+        r.fns = inc_i32(r.fns);
+        if !st.plans[i].skipped { r.fns_translated = inc_i32(r.fns_translated); }
+    }
+    for d in decls {
+        let k = d.kind[..];
+        if k == "struct" { r.structs_left = inc_i32(r.structs_left); }
+        else if k == "enum" { r.enums_left = inc_i32(r.enums_left); }
+        else if k == "type" { r.aliases_left = inc_i32(r.aliases_left); }
+        else if k == "var" { r.globals_left = inc_i32(r.globals_left); }
+        else { r.consts_left = inc_i32(r.consts_left); }
+    }
+}
+
+fn append_left_count(out: u8[>..]&, n: i32, one: const u8[:], many: const u8[:], parts: i32&) {
+    guard n > 0 else { return; }
+    out.append(if parts == 0 { "; left out " } else { ", " });
+    format_int(out, n);
+    out.append(" ");
+    out.append(if n == 1 { one } else { many });
+    parts = inc_i32(parts);
+}
+
+// The line the CLI writes last on stderr for `hiss lean` and `hiss check`:
+// "hiss: translated 3 of 8 functions; left out 5 functions, 1 struct, 1
+// type alias, 1 global", or "...; nothing left out".
+fn write_run_summary(r: const RunResult&, out: u8[>..]&) {
+    out.append("hiss: translated ");
+    format_int(out, r.fns_translated);
+    out.append(" of ");
+    format_int(out, r.fns);
+    out.append(if r.fns == 1 { " function" } else { " functions" });
+    var parts: i32 = 0;
+    append_left_count(out, sub_i32(r.fns, r.fns_translated), "function", "functions", parts);
+    append_left_count(out, r.structs_left, "struct", "structs", parts);
+    append_left_count(out, r.enums_left, "enum", "enums", parts);
+    append_left_count(out, r.aliases_left, "type alias", "type aliases", parts);
+    append_left_count(out, r.consts_left, "constant", "constants", parts);
+    append_left_count(out, r.globals_left, "global", "globals", parts);
+    if parts == 0 { out.append("; nothing left out"); }
+    out.append("\n");
+}
+
 fn run_pipeline_on_db(
     cdb:       CompilerDb&,
     opts:      const EmitOptions&,
     norm_path: const u8[:],
     out:       u8[>..]&,
     diags:     u8[>..]&,
-) -> bool, bool {
+) -> RunResult {
     var plans:       FnPlan[>..] = [];
     var callees:     i32[>..]    = [];
     var topo:        i32[>..]    = [];
@@ -615,10 +670,14 @@ fn run_pipeline_on_db(
         allow_io:      opts.allow_io,
     };
     let cfg_ok = prepare_and_analyze_db(cdb, opts, st);
-    let clean = emit_lean_module(cdb, st, VERSION, norm_path, opts.ns[..], out, diags);
+    var decls: DeclSkip[>..] = [];
+    collect_decl_skips(cdb, st, decls);
+    let clean = emit_lean_module(cdb, st, decls[..], VERSION, norm_path, opts.ns[..], out, diags);
     let has_fe_err = format_frontend_diags(cdb, diags);
     if !cfg_ok { diags.append("hiss: warning: config buffer overflow\n"); }
-    return clean && !has_fe_err && cfg_ok, has_fe_err;
+    var r = RunResult { io_ok: true, all_translated: clean && !has_fe_err && cfg_ok, has_errors: has_fe_err, .. };
+    tally_run(st, decls[..], r);
+    return r;
 }
 
 // Translates an in-memory Goose source string with explicit options.
@@ -650,8 +709,8 @@ fn lean_of_source_opts(
     var norm_path: u8[>..] = [];
     norm_slashes(path, norm_path);
     add_source_text(cdb, norm_path[..], src, true);
-    let clean, _ = run_pipeline_on_db(cdb, opts, norm_path[..], out, diags);
-    return clean;
+    let r = run_pipeline_on_db(cdb, opts, norm_path[..], out, diags);
+    return r.all_translated;
 }
 
 // Translates an in-memory Goose source string into a Lean 4 module (release mode).
@@ -854,8 +913,7 @@ fn lean_of_file_run(
         diags.append(": error: failed to read file\n");
         return RunResult { .. };
     }
-    let clean, has_err = run_pipeline_on_db(cdb, opts, norm_path[..], out, diags);
-    return RunResult { io_ok: true, all_translated: clean, has_errors: has_err };
+    return run_pipeline_on_db(cdb, opts, norm_path[..], out, diags);
 }
 
 // Translates a Goose source file on disk into a Lean 4 module (release mode).
@@ -882,8 +940,9 @@ fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&
     return r.io_ok, r.all_translated;
 }
 
-// Reports translatable and skipped functions: what check_file_opts
-// returns, and whether the source has errors.
+// Reports translatable and skipped functions, then the other declarations
+// left out: what check_file_opts returns, whether the source has errors,
+// and the counts.
 fn check_file_run(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&) -> RunResult {
     report.clear();
     var files:   SourceFile[>..]   = [];
@@ -955,7 +1014,32 @@ fn check_file_run(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&)
             report.append("\n");
         }
     }
-    return RunResult { io_ok: true, all_translated: all_ok, has_errors: has_err };
+    var decls: DeclSkip[>..] = [];
+    collect_decl_skips(cdb, st, decls);
+    write_check_decl_lines(cdb, decls[..], report);
+    var r = RunResult { io_ok: true, all_translated: all_ok && decls.len == 0, has_errors: has_err, .. };
+    tally_run(st, decls[..], r);
+    return r;
+}
+
+// `hiss check`'s line for each declaration left out, after the functions':
+// "skip struct Opt: unsupported field Opt.a: i64? (f.goose:1:15)".
+fn write_check_decl_lines(db: const CompilerDb&, decls: const DeclSkip[:], report: u8[>..]&) {
+    for d in decls {
+        report.append("skip ");
+        report.append(d.kind[..]);
+        report.append(" ");
+        report.append(trim_ascii_ws(text_of(db, d.name)));
+        report.append(": unsupported ");
+        report.append(d.reason[..]);
+        report.append(" (");
+        report.append(file_path_of(db, d.file_id));
+        report.append(":");
+        format_int(report, d.line);
+        report.append(":");
+        format_int(report, d.col);
+        report.append(")\n");
+    }
 }
 
 // Reports translatable and skipped functions for a Goose source file on disk.

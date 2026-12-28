@@ -146,19 +146,35 @@ modules surfaced two real integer-wrap edge cases:
    Reflected in the precondition of `decode_u32_le_short` in
    `lean/HissAnserProofs/WalProps.lean`.
 
-## Per-function skip policy
+## Skip policy
 
-`hiss` operates at function granularity:
+`hiss` translates every top-level declaration of the files it translates,
+or reports it:
 
-- Every emitted `def` is complete and well-typed.
+- Every emitted declaration (`def`, `structure`, `inductive`, `abbrev`) is
+  complete and well-typed.
 - Unsupported functions, and callers of skipped functions, are omitted from the
   generated module body and recorded as header comments:
   `-- hiss: skipped <name>: unsupported <reason> (<file>:<line>:<col>)`.
-- Matching diagnostics are written to stderr.
-- Exit code is `0` when every function is translated or skipped; a skip is
-  not an error. With `--strict`, any skipped function yields exit code `1`.
-  An error in the source (a declaration hiss does not parse) yields `1`
-  without it, and an unreadable input or unwritable output `2`.
+- Any other declaration hiss leaves out is recorded alike, after the
+  functions, with the keyword that declares it:
+  `-- hiss: skipped struct Opt: unsupported field Opt.a: i64? (f.goose:1:14)`.
+  These are structs and enums of a type hiss does not translate (the field
+  or variant why), type aliases of one, constants it cannot declare at their
+  type (an initializer a `def` cannot evaluate: a call, an operation that may
+  abort), and global variables. A function using one is skipped, naming it.
+- Matching diagnostics are written to stderr. `hiss check` lists a line per
+  function (`ok (pure) f`, `skip f: unsupported ...`), then one per other
+  declaration left out (`skip struct Opt: unsupported ...`). Both commands
+  end with a summary on stderr: `hiss: translated 4 of 8 functions; left out
+  4 functions, 1 struct, 1 global`.
+- Under `--fn`, the module holds the selected functions and what they use,
+  and only those functions are reported.
+- Exit code is `0` when everything is translated or reported; a skip is not
+  an error. With `--strict`, anything left out, a function or another
+  declaration, yields exit code `1`. An error in the source (a declaration
+  hiss does not parse) yields `1` without it, and an unreadable input or
+  unwritable output `2`.
 
 ## Parser divergence from upstream `goose2rfc`
 
