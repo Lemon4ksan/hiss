@@ -486,9 +486,9 @@ recursive fn unsupported_struct_field(db: const CompilerDb&, sym_id: i32, depth:
     return -1, -1;
 }
 
-// The type alias a type names at its base, past `const`, `&`, `?`,
-// parentheses and array suffixes (`const Name&`, `Name[4]`), or -1.
-fn alias_named_in(db: const CompilerDb&, raw: const u8[:], file_id: i32) -> i32 {
+// The name a type is of at its base, past `const`, `&`, `?`, parentheses
+// and array suffixes: `Name` of `const Name&` and of `Name[4]`.
+fn type_base_name(raw: const u8[:]) -> const u8[:] {
     var t = trim_ascii_ws(raw);
     for step in 16 {
         let no_ref, _ = strip_ref_suffix_v2(t);
@@ -500,8 +500,21 @@ fn alias_named_in(db: const CompilerDb&, raw: const u8[:], file_id: i32) -> i32 
         if lb > 0 { t = trim_ascii_ws(t[..lb]); continue; }
         break;
     }
-    let sym = find_symbol_in_file(db, file_id, t);
+    return t;
+}
+
+// The type alias a type names at its base (type_base_name), or -1.
+fn alias_named_in(db: const CompilerDb&, raw: const u8[:], file_id: i32) -> i32 {
+    let sym = find_symbol_in_file(db, file_id, type_base_name(raw));
     return if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.TypeAliasSym { sym } else { -1 };
+}
+
+// The name a type is of at its base when nothing declares it where it is
+// written (a type of a module not loaded: `Tpm`, `asn1::Tlv`), or "".
+fn unknown_type_named_in(db: const CompilerDb&, raw: const u8[:], file_id: i32) -> const u8[:] {
+    let t = type_base_name(raw);
+    guard is_const_name(t) && ty_kind_from_prim_name_v2(t) == TyKind.Unknown else { return ""; }
+    return if find_symbol_in_file(db, file_id, t) < 0 { t } else { "" };
 }
 
 // Why a type alias does not resolve (alias_target_desc): what it names,
@@ -527,6 +540,25 @@ fn type_reason(db: const CompilerDb&, what: const u8[:], raw_ty: const u8[:], fi
     if asym >= 0 {
         reason_push(buf, ": ");
         push_alias_reason(db, asym, buf);
+        return;
+    }
+    let unknown = if td.kind == TyKind.Unsupported { unknown_type_named_in(db, raw_ty, file_id) } else { "" };
+    if unknown.len > 0 {
+        reason_push(buf, ": unknown type ");
+        reason_push(buf, unknown);
+        return;
+    }
+    if td.kind == TyKind.Variant || td.elem_kind == TyKind.Variant {
+        reason_push(buf, ": variant type");
+        return;
+    }
+    let esym = if td.kind == TyKind.Enum || td.elem_kind == TyKind.Enum { td.sym_id } else { -1 };
+    if esym >= 0 && !enum_is_supported(db, esym, 0) {
+        let v, f = unsupported_enum_payload(db, esym);
+        if v >= 0 {
+            reason_push(buf, ": ");
+            push_variant_reason(db, esym, v, f, buf);
+        }
         return;
     }
     let sym = if td.kind == TyKind.Struct || td.elem_kind == TyKind.Struct { td.sym_id } else { -1 };
@@ -590,6 +622,19 @@ fn unsupported_enum_payload(db: const CompilerDb&, sym: i32) -> i32, i32 {
     return -1, -1;
 }
 
+// "variant E.V: field v: i64?": the variant of enum `sym` and the payload
+// field (unsupported_enum_payload) that keep it from translating.
+fn push_variant_reason(db: const CompilerDb&, sym: i32, v: i32, f: i32, why: u8[..256]&) {
+    reason_push(why, "variant ");
+    reason_push(why, strip_ns_prefix(trim_ascii_ws(text_of(db, db.symbols[sym].name_span))));
+    reason_push(why, ".");
+    reason_push(why, trim_ascii_ws(text_of(db, db.nodes[v].span)));
+    reason_push(why, ": field ");
+    reason_push(why, trim_ascii_ws(text_of(db, db.nodes[f].span)));
+    reason_push(why, ": ");
+    let _ = push_one_line(why, trim_ascii_ws(text_of(db, db.nodes[f].aux_span)));
+}
+
 // The first field of a struct whose type keeps it from translating, where
 // a report of the struct points; -1 if none.
 fn own_unsupported_field(db: const CompilerDb&, sym: i32) -> i32 {
@@ -636,14 +681,7 @@ fn type_decl_problem(db: const CompilerDb&, decl: i32, why: u8[..256]&) -> bool,
         guard !enum_is_supported(db, sym, 0) else { return false, -1; }
         let v, f = unsupported_enum_payload(db, sym);
         guard v >= 0 else { reason_push(why, "enum hiss does not translate"); return true, -1; }
-        reason_push(why, "variant ");
-        reason_push(why, strip_ns_prefix(trim_ascii_ws(text_of(db, db.symbols[sym].name_span))));
-        reason_push(why, ".");
-        reason_push(why, trim_ascii_ws(text_of(db, db.nodes[v].span)));
-        reason_push(why, ": field ");
-        reason_push(why, trim_ascii_ws(text_of(db, db.nodes[f].span)));
-        reason_push(why, ": ");
-        let _ = push_one_line(why, trim_ascii_ws(text_of(db, db.nodes[f].aux_span)));
+        push_variant_reason(db, sym, v, f, why);
         return true, f;
     }
     guard k == AstKind.TypeAlias && !alias_is_declared(db, sym) else { return false, -1; }
@@ -1563,6 +1601,18 @@ fn block_expr_is_written(db: const CompilerDb&, node_id: i32) -> bool {
     return inner >= 0 && inner < db.nodes.len && db.nodes[inner].next < 0 && !is_stmt_only_kind(db.nodes[inner].kind);
 }
 
+// An index or a slice of a value hiss does not take for an array: "index
+// of a value that is no array or slice: p", "... of a type hiss does not
+// infer: x".
+fn mark_skip_not_array(db: const CompilerDb&, plan: FnPlan&, what: const u8[:], base: i32, sp: Span) {
+    var why: u8[..256] = [];
+    reason_push(why, what);
+    let unknown = base < 0 || db.nodes[base].ty_kind == TyKind.Unknown;
+    reason_push(why, if unknown { "of a value of a type hiss does not infer: " } else { "of a value that is no array or slice: " });
+    if base >= 0 { push_quote(why, text_of(db, db.nodes[base].span)); }
+    mark_skip(plan, why[..], sp);
+}
+
 fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
@@ -1573,7 +1623,7 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
     if k == AstKind.SliceExpr {
         let base = db.nodes[node_id].first;
         if base < 0 || !is_slice_or_buf_ty(db.nodes[base].ty_kind) {
-            mark_skip(plan, "slice expression", sp);
+            mark_skip_not_array(db, plan, "slice ", base, sp);
             return true;
         }
         return false;
@@ -1585,7 +1635,13 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
         }
         return false;
     }
-    if k == AstKind.UnresolvedHazard { mark_skip(plan, "unrecognized syntax", sp); return true; }
+    if k == AstKind.UnresolvedHazard {
+        var why: u8[..256] = [];
+        reason_push(why, "construct hiss does not parse: ");
+        push_quote(why, text_of(db, sp));
+        mark_skip(plan, why[..], sp);
+        return true;
+    }
     if k == AstKind.ForStmt {
         let flags = db.nodes[node_id].flags;
         if (flags & FOR_FLAG_CONST) != 0 {
@@ -1605,11 +1661,30 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
     return false;
 }
 
+// The global variable an assignment the sema flagged (ASSIGN_FLAG_GLOBAL)
+// writes: the first of its targets' roots that names one.
+fn global_target_name(db: const CompilerDb&, lhs: const u8[:], file_id: i32) -> const u8[:] {
+    var rest = lhs;
+    for step in inc_i64(lhs.len) {
+        let part, tail, has_comma = split_at_str(rest, ",");
+        let root = place_root_name(part);
+        let sym = find_symbol_in_file(db, file_id, root);
+        if sym >= 0 && sym < db.symbols.len && db.symbols[sym].is_var { return root; }
+        if !has_comma { break; }
+        rest = tail;
+    }
+    return place_root_name(lhs);
+}
+
 fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let op = db.nodes[node_id].op_tok;
     let sp = db.nodes[node_id].span;
     if op == TOK_REBIND { mark_skip(plan, "reference rebind .=", sp); return false; }
     let lhs = trim_ascii_ws(text_of(db, sp));
+    if (db.nodes[node_id].flags & ASSIGN_FLAG_GLOBAL) != 0 {
+        mark_skip_callee(plan, "assignment to global mutable variable ", global_target_name(db, lhs, sp.file_id), sp);
+        return false;
+    }
     if (db.nodes[node_id].flags & ASSIGN_FLAG_IMMUT) != 0 {
         mark_skip(plan, "assignment to immutable or loop binding", sp);
         return false;
@@ -1726,17 +1801,47 @@ fn push_left_out_field(db: const CompilerDb&, lit: i32, lf: i32, buf: u8[..256]&
     let _ = push_one_line(buf, trim_ascii_ws(text_of(db, db.nodes[lf].aux_span)));
 }
 
+// Why hiss does not write a struct or variant literal, in `why`: a struct
+// it does not translate ("struct literal Opt: field Opt.a: i64?"), a
+// variant of an enum it does not ("struct literal E.V: variant E.W: field
+// w: i64?"), a type alias of a struct, a name of no struct. False if it
+// writes it (lit_left_out_field aside).
+fn struct_lit_problem(db: const CompilerDb&, lit: i32, why: u8[..256]&) -> bool {
+    let sp = db.nodes[lit].span;
+    let name = trim_ascii_ws(text_of(db, sp));
+    let sym = find_symbol_in_file(db, sp.file_id, name);
+    let vsym = variant_lit_sym(db, lit);
+    let esym = if vsym >= 0 { db.symbols[vsym].ty_sym } else { -1 };
+    let enum_ok = vsym < 0 || enum_is_supported(db, esym, 0);
+    guard sym < 0 || !struct_is_supported(db, sym, 0) || !enum_ok else { return false; }
+    reason_push(why, "struct literal ");
+    let _ = push_one_line(why, name);
+    if sym < 0 {
+        reason_push(why, ": unknown type");
+    } else if db.symbols[sym].kind == SymKind.TypeAliasSym {
+        reason_push(why, ": type alias of ");
+        let _ = push_one_line(why, trim_ascii_ws(text_of(db, db.symbols[sym].type_span)));
+    } else if db.symbols[sym].kind == SymKind.StructSym || (vsym >= 0 && !struct_is_supported(db, sym, 0)) {
+        push_struct_drop(db, sym, why);
+    } else if esym >= 0 {
+        let v, f = unsupported_enum_payload(db, esym);
+        if v >= 0 {
+            reason_push(why, ": ");
+            push_variant_reason(db, esym, v, f, why);
+        }
+    }
+    return true;
+}
+
 // A struct or variant literal in a constant's initializer: of a struct or
 // enum hiss declares, leaving Lean no field to fill wrongly
 // (lit_left_out_field); -1, or the node, with why not.
 fn const_lit_problem(db: const CompilerDb&, node: i32, why: u8[..256]&) -> i32 {
-    let sp = db.nodes[node].span;
-    let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
-    let vsym = variant_lit_sym(db, node);
-    let enum_ok = vsym < 0 || enum_is_supported(db, db.symbols[vsym].ty_sym, 0);
-    if sym < 0 || !struct_is_supported(db, sym, 0) || !enum_ok {
-        let _ = init_reason(db, why, "struct literal ", node, "");
-        if sym >= 0 && db.symbols[sym].kind == SymKind.StructSym { push_struct_drop(db, sym, why); }
+    var lit_why: u8[..256] = [];
+    if struct_lit_problem(db, node, lit_why) {
+        why.clear();
+        reason_push(why, "initializer: ");
+        reason_push(why, lit_why[..]);
         return node;
     }
     let lf = lit_left_out_field(db, node);
@@ -2431,8 +2536,12 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
     // Without a written type, a variant literal makes a local of its variant type.
     let rhs = db.nodes[node_id].first;
     let variant_local = ann.len == 0 && rhs >= 0 && db.nodes[rhs].kind == AstKind.StructLit && variant_lit_sym(db, rhs) >= 0;
-    if db.nodes[node_id].ty_kind == TyKind.Unsupported || variant_local {
-        mark_skip(plan, "unsupported local type", sp);
+    if variant_local {
+        mark_skip_callee(plan, "local of a variant type: ", text_of(db, db.nodes[rhs].span), sp);
+        return false;
+    }
+    if db.nodes[node_id].ty_kind == TyKind.Unsupported {
+        mark_skip_callee(plan, "local of a type hiss does not translate: ", text_of(db, sp), sp);
         return false;
     }
     return check_reference_binding(db, st, plan, node_id);
@@ -2583,7 +2692,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if k == AstKind.IndexExpr || k == AstKind.SliceExpr {
         let base = db.nodes[node_id].first;
         if base < 0 || !is_slice_or_buf_ty(db.nodes[base].ty_kind) {
-            mark_skip(plan, if k == AstKind.SliceExpr { "slice expression" } else { "non-byte indexing" }, sp);
+            mark_skip_not_array(db, plan, if k == AstKind.SliceExpr { "slice " } else { "index " }, base, sp);
             return false;
         }
         plan.may_abort = true;
@@ -2602,11 +2711,12 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
 // field to fill wrongly (lit_left_out_field).
 fn check_struct_lit_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let sp = db.nodes[node_id].span;
-    let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
-    if sym < 0 || !struct_is_supported(db, sym, 0) {
-        mark_skip(plan, "unsupported struct literal", sp);
+    var why: u8[..256] = [];
+    if struct_lit_problem(db, node_id, why) {
+        mark_skip(plan, why[..], sp);
         return false;
     }
+    let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
     let lf = lit_left_out_field(db, node_id);
     if lf >= 0 {
         var why: u8[..256] = [];

@@ -187,8 +187,8 @@ fn check_characters() {
 fn check_type_args() {
     // goose: accepted. hiss declares no instance of a generic struct, and
     // skips the literal.
-    check_accepted("struct S<T> { a: T }\nfn f() -> i64 { let s = S<i64> { a: 1 }; return 2; }", "struct literal (good.goose:2:", "type_args_struct_literal_ok");
-    check_accepted("enum E<T> { A { x: T }, B }\nfn f() -> i64 { let e = E<i64>.A { x: 3 }; return 1; }", "struct literal (good.goose:2:", "type_args_variant_literal_ok");
+    check_accepted("struct S<T> { a: T }\nfn f() -> i64 { let s = S<i64> { a: 1 }; return 2; }", "struct literal S<i64>: unknown type (good.goose:2:", "type_args_struct_literal_ok");
+    check_accepted("enum E<T> { A { x: T }, B }\nfn f() -> i64 { let e = E<i64>.A { x: 3 }; return 1; }", "struct literal E<i64>.A: unknown type (good.goose:2:", "type_args_variant_literal_ok");
     // goose: accepted, 4.
     check_accepted("fn pick<A, B>(a: A, b: B) -> A { return a; }\nfn add(x: i64, y: i64) -> i64 { return x + y; }\nfn f() -> i64 { return add(pick<i64, u8>(1, 2), 3); }", "return add (pick__i64_u8 1 2) 3", "type_args_in_argument_list_ok");
     // goose: accepted, 12.

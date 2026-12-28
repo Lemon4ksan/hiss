@@ -41,6 +41,15 @@
 // CHECK: mirror_unused_decls_ok
 // CHECK: mirror_fn_filter_ok
 // CHECK: mirror_follow_deps_ok
+// CHECK: global_assign_reason_ok
+// CHECK: global_field_assign_reason_ok
+// CHECK: struct_lit_reason_ok
+// CHECK: struct_lit_alias_reason_ok
+// CHECK: struct_lit_enum_reason_ok
+// CHECK: local_variant_reason_ok
+// CHECK: unknown_type_reason_ok
+// CHECK: variant_type_reason_ok
+// CHECK: enum_type_reason_ok
 
 import std;
 import os;
@@ -386,4 +395,61 @@ fn main() {
         exit(1);
     }
     print("mirror_follow_deps_ok");
+    // Reasons name the cause: a write to a global variable is no write to an immutable binding.
+    check_skip(
+        "var counter = 0; fn bump() -> i64 { counter += 1; return counter; }",
+        "-- hiss: skipped bump: unsupported assignment to global mutable variable counter (inline.goose:1:37)",
+        "hiss: unsupported assignment to global mutable variable counter (in bump)",
+        "global_assign_reason_ok",
+    );
+    check_skip(
+        "struct P { x: i64, y: i64 } var gp: P = P { x: 1, y: 2 }; fn set_gp() { gp.x = 3; }",
+        "-- hiss: skipped set_gp: unsupported assignment to global mutable variable gp (",
+        "hiss: unsupported assignment to global mutable variable gp (in set_gp)",
+        "global_field_assign_reason_ok",
+    );
+    // A struct literal says why hiss does not write it.
+    check_skip(
+        "struct Opt { a: i64? } fn mk() -> i64 { let b = Opt { a: 1 }; return 0; }",
+        "-- hiss: skipped mk: unsupported struct literal Opt: field Opt.a: i64? (",
+        "hiss: unsupported struct literal Opt: field Opt.a: i64? (in mk)",
+        "struct_lit_reason_ok",
+    );
+    check_skip(
+        "struct P { x: i64 } type Q = P; fn f() -> i64 { let q = Q { x: 1 }; return q.x; }",
+        "-- hiss: skipped f: unsupported struct literal Q: type alias of P (",
+        "hiss: unsupported struct literal Q: type alias of P (in f)",
+        "struct_lit_alias_reason_ok",
+    );
+    check_skip(
+        "enum T { Num { v: i64 }, Opt { o: i64? } } fn f() -> bool { return T.Num { v: 1 } == T.Num { v: 1 }; }",
+        "-- hiss: skipped f: unsupported struct literal T.Num: variant T.Opt: field o: i64? (",
+        "hiss: unsupported struct literal T.Num: variant T.Opt: field o: i64? (in f)",
+        "struct_lit_enum_reason_ok",
+    );
+    check_skip(
+        "enum Shape { Circle { r: i64 }, Dot } fn f() -> i64 { let c = Shape.Circle { r: 1 }; return 0; }",
+        "-- hiss: skipped f: unsupported local of a variant type: Shape.Circle (",
+        "hiss: unsupported local of a variant type: Shape.Circle (in f)",
+        "local_variant_reason_ok",
+    );
+    // A type says why: unknown where it is written, a variant type, an enum hiss does not translate.
+    check_skip(
+        "fn f(t: const Tpm&) -> i64 { return 0; }",
+        "-- hiss: skipped f: unsupported parameter type const Tpm&: unknown type Tpm (",
+        "hiss: unsupported parameter type const Tpm&: unknown type Tpm (in f)",
+        "unknown_type_reason_ok",
+    );
+    check_skip(
+        "enum Shape { Circle { r: i64 }, Dot } fn f(c: Shape.Circle) -> i64 { return 0; }",
+        "-- hiss: skipped f: unsupported parameter type Shape.Circle: variant type (",
+        "hiss: unsupported parameter type Shape.Circle: variant type (in f)",
+        "variant_type_reason_ok",
+    );
+    check_skip(
+        "enum E { V { v: i64? }, W } fn f(e: E) -> i64 { return 0; }",
+        "-- hiss: skipped f: unsupported parameter type E: variant E.V: field v: i64? (",
+        "hiss: unsupported parameter type E: variant E.V: field v: i64? (in f)",
+        "enum_type_reason_ok",
+    );
 }

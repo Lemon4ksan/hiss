@@ -340,6 +340,7 @@ const ASSIGN_FLAG_FIELD:      u8  = 1;
 const ASSIGN_FLAG_INDEX:      u8  = 2;
 const ASSIGN_FLAG_IMMUT:      u8  = 4;
 const ASSIGN_FLAG_MULTI:      u8  = 8;
+const ASSIGN_FLAG_GLOBAL:     u8  = 16; // A target is a global variable (`counter += 1`, `gp.x = 3`).
 const IDENT_FLAG_IMMUT:       u8  = 1;
 const IDENT_FLAG_BUF:         u8  = 2;
 const IDENT_FLAG_GLOBAL_QUAL: u8  = 4;
