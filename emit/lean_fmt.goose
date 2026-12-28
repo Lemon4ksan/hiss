@@ -199,6 +199,35 @@ fn write_lean_ident(out: u8[>..]&, name: const u8[:]) {
     write_lean_raw_ident(out, strip_ns_prefix(name));
 }
 
+// The names Lean declares in the namespace of a structure or inductive type
+// as hiss declares them (Lean v4.37.1: `S.mk`, `S.rec`, `E.ofNat`, ...), and
+// those of recursive types and older toolchains (`brecOn`, `toCtorIdx`). A
+// field or variant of one of these names would be declared twice.
+let LEAN_TYPE_MEMBERS = [
+    "_sizeOf_1", "_sizeOf_inst", "below", "binductionOn", "brecOn", "casesOn", "ctorElim",
+    "ctorElimType", "ctorIdx", "ibelow", "mk", "noConfusion", "noConfusionType", "ofNat",
+    "ofNat_ctorIdx", "rec", "recOn", "toCtorIdx",
+];
+
+fn is_lean_type_member(s: const u8[:]) -> bool {
+    for k in LEAN_TYPE_MEMBERS {
+        if k == s { return true; }
+    }
+    return false;
+}
+
+// A struct field or enum variant: a keyword quoted, and a name Lean gives a
+// declaration of the type's own primed (`rec'`), which no Goose name can be.
+fn write_lean_member_ident(out: u8[>..]&, name: const u8[:]) {
+    let t = strip_ns_prefix(name);
+    if is_lean_type_member(t) {
+        out.append(t);
+        out.append("'");
+        return;
+    }
+    write_lean_raw_ident(out, t);
+}
+
 fn sym_kind_group(k: SymKind) -> u8 {
     if k == SymKind.FnSym { return 1; }
     if k == SymKind.StructSym || k == SymKind.EnumSym { return 2; }
@@ -638,7 +667,7 @@ fn write_lean_const_struct_lit(raw: const u8[:], out: u8[>..]&) -> bool {
             let fname = trim_ascii_ws(p[..col]);
             let fval = trim_ascii_ws(p[inc_i64(col)..]);
             if !first { out.append(", "); }
-            write_lean_ident(out, fname);
+            write_lean_member_ident(out, fname);
             out.append(" := ");
             if !write_lean_array_elem_checked(fval, out) { return false; }
             first = false;
@@ -704,7 +733,7 @@ recursive fn write_lean_array_elem_checked(raw: const u8[:], out: u8[>..]&) -> b
     if dot > 0 && inc_i64(dot) < clean.len {
         write_lean_ident(out, trim_ascii_ws(clean[..dot]));
         out.append(".");
-        write_lean_ident(out, trim_ascii_ws(clean[inc_i64(dot)..]));
+        write_lean_member_ident(out, trim_ascii_ws(clean[inc_i64(dot)..]));
         return true;
     }
     write_lean_ident(out, clean);

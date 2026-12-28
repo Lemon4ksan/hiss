@@ -42,4 +42,58 @@ run_cmd do
     throwError "keywords missing from LEAN_KEYWORDS (emit/lean_fmt.goose) and kw_params \
       (tests/fixtures/lean_names.goose): {missing}"
 
+open HissTests.Gen.LeanNames in
+-- Fields and variants named as what Lean declares in a type's namespace, primed (goose run:
+-- `members 2 7 70 86`, `tags 1 2 3 0 true false 2`).
+#guard
+  let b := bump_rec { rec' := 1, mk' := 5 }
+  (b.rec', b.mk', b.casesOn', members_sum (set_ctor_idx b 7)) == (2, 7, 70, 86)
+
+open HissTests.Gen.LeanNames in
+#guard [Tags.rec', .casesOn', .ofNat', .below'].map tag_code == [1, 2, 3, 0]
+  && is_rec .rec' && !is_rec .mk' && third_tag_code == .ok 2
+
+-- Types declared as hiss declares them, a structure and an enum, a variant with a payload and
+-- one with a float.
+structure ProbeStruct where
+  x : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+structure ProbeFloat where
+  f : Float
+  deriving BEq, Repr, Inhabited
+
+inductive ProbeEnum where
+  | a
+  | b
+  deriving DecidableEq, Repr, Inhabited
+
+inductive ProbeAdt where
+  | c (v : Int64)
+  | d
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The names Lean declared directly in a type's namespace but its fields or constructors. -/
+def declaredMembers (env : Lean.Environment) (ty : Lean.Name) (own : List String) : List String :=
+  env.constants.map₂.toList.filterMap fun (n, _) => match n with
+    | .str p s => if p == ty && !own.contains s then some s else none
+    | _ => none
+
+-- Each name Lean declares in a structure's or an inductive type's namespace is primed as a
+-- field of `Members` and as a variant of `Tags`, which name every entry of
+-- LEAN_TYPE_MEMBERS. On a toolchain that declares a name hiss does not know, this fails.
+run_cmd do
+  let env ← Lean.getEnv
+  let pre := `HissTests.LeanNamesProps
+  let declared := declaredMembers env (pre ++ `ProbeStruct) ["x"]
+    ++ declaredMembers env (pre ++ `ProbeFloat) ["f"]
+    ++ declaredMembers env (pre ++ `ProbeEnum) ["a", "b"]
+    ++ declaredMembers env (pre ++ `ProbeAdt) ["c", "d"]
+  let primed (ty : Lean.Name) (m : String) : Bool :=
+    env.contains (`HissTests.Gen.LeanNames ++ ty ++ Lean.Name.mkSimple (m ++ "'"))
+  let missing := declared.eraseDups.filter fun m => !(primed `Members m && primed `Tags m)
+  unless missing.isEmpty do
+    throwError "names missing from LEAN_TYPE_MEMBERS (emit/lean_fmt.goose) and from Members and \
+      Tags (tests/fixtures/lean_names.goose): {missing}"
+
 end HissTests.LeanNamesProps

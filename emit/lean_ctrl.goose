@@ -178,7 +178,7 @@ fn write_one_match_pat(
         if slice_find(p, ".") < 0 && slice_find(p, "::") < 0 && enum_has_variant(db, scrut_sym, p) {
             write_lean_sym_ident(db, scrut_sym, sym_has_emitted_ns_collision(db, st, scrut_sym), out);
             out.append(".");
-            write_lean_ident(out, p);
+            write_lean_member_ident(out, p);
             return;
         }
     }
@@ -443,7 +443,7 @@ fn write_struct_lit_inline(
         guard cur >= 0 && cur < db.nodes.len else { break; }
         if db.nodes[cur].kind == AstKind.FieldDecl {
             if !first { out.append(", "); }
-            write_lean_ident(out, text_of(db, db.nodes[cur].span));
+            write_lean_member_ident(out, text_of(db, db.nodes[cur].span));
             out.append(" := ");
             write_inline_expr(db, st, db.nodes[cur].first, out, false);
             first = false;
@@ -469,7 +469,7 @@ fn write_field_inline(
         if esym >= 0 { write_lean_sym_ident(db, esym, sym_has_emitted_ns_collision(db, st, esym), out); }
         else { write_lean_ident(out, text_of(db, db.nodes[base].span)); }
         out.append(".");
-        write_lean_ident(out, fname);
+        write_lean_member_ident(out, fname);
         return;
     }
     if base >= 0 && is_slice_or_buf_ty(db.nodes[base].ty_kind) && fname == "len" {
@@ -481,7 +481,7 @@ fn write_field_inline(
     }
     write_inline_expr(db, st, base, out, true);
     out.append(".");
-    write_lean_ident(out, fname);
+    write_lean_member_ident(out, fname);
 }
 
 fn write_cast_inline(

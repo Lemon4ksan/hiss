@@ -6,6 +6,10 @@
 // CHECK: kw_include_param_ok
 // CHECK: kw_local_ok
 // CHECK: kw_field_const_fn_ok
+// CHECK: field_rec_primed_ok
+// CHECK: field_assign_primed_ok
+// CHECK: variant_primed_ok
+// CHECK: variant_use_primed_ok
 
 import std;
 import hiss from "../..";
@@ -53,5 +57,26 @@ fn main() {
         "struct Opts { include: bool, nofun: i64 } let unseal: i64 = 3; fn omit(o: Opts) -> i64 { if o.include { return o.nofun + unseal; } return 0; }",
         "def «omit» (o : Opts) : Int64 := Id.run do\n  if o.«include» then\n    return o.«nofun» + «unseal»",
         "kw_field_const_fn_ok",
+    );
+    // A field or variant named as what Lean declares in the type's namespace is primed.
+    check_emit(
+        "struct Writer { rec: i64, n: i64 } fn bump(w: Writer) -> Writer { return Writer { rec: w.rec + 1, n: w.n }; }",
+        "structure Writer where\n  rec' : Int64\n  n : Int64\n  deriving DecidableEq, Repr, Inhabited\n\ndef bump (w : Writer) : Writer := Id.run do\n  return ({ rec' := w.rec' + 1, n := w.n } : Writer)",
+        "field_rec_primed_ok",
+    );
+    check_emit(
+        "struct P { mk: i64 = 0, casesOn: i64 = 0, } fn f(p: P) -> P { var q = p; q.mk = 5; q.casesOn += 1; return q; }",
+        "  q := { q with mk' := 5 }\n  q := { q with casesOn' := q.casesOn' + (1) }",
+        "field_assign_primed_ok",
+    );
+    check_emit(
+        "enum Tag { rec, ofNat, Plain } fn code(t: Tag) -> i64 { match t { rec => { return 1; }, ofNat => { return 2; }, Plain => { return 3; }, } } fn is_rec(t: Tag) -> bool { return t == Tag.rec; }",
+        "inductive Tag where\n  | rec'\n  | ofNat'\n  | Plain",
+        "variant_primed_ok",
+    );
+    check_emit(
+        "enum Tag { rec, ofNat, Plain } fn code(t: Tag) -> i64 { match t { rec => { return 1; }, ofNat => { return 2; }, Plain => { return 3; }, } } fn is_rec(t: Tag) -> bool { return t == Tag.rec; }",
+        "  if (_h0 == Tag.rec') then\n    return 1\n  else if (_h0 == Tag.ofNat') then",
+        "variant_use_primed_ok",
     );
 }
