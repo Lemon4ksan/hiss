@@ -321,7 +321,7 @@ fn write_lean_member_ident(out: u8[>..]&, name: const u8[:]) {
 
 fn sym_kind_group(k: SymKind) -> u8 {
     if k == SymKind.FnSym { return 1; }
-    if k == SymKind.StructSym || k == SymKind.EnumSym { return 2; }
+    if k == SymKind.StructSym || k == SymKind.EnumSym || k == SymKind.TypeAliasSym { return 2; }
     if k == SymKind.ConstSym { return 3; }
     return 0;
 }

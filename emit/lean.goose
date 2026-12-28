@@ -2377,12 +2377,24 @@ fn type_str_has_float(raw: const u8[:]) -> bool {
     return t == "f32" || t == "f64" || slice_find(t, "f32") >= 0 || slice_find(t, "f64") >= 0;
 }
 
-recursive fn decl_has_float(db: const CompilerDb&, node_id: i32) -> bool {
+// Whether a struct or enum holds a float, in a field or a payload, also
+// through a type alias or the structs and enums it holds: Lean derives no
+// DecidableEq for one (`struct C4 { re: D4 }` with `D4`'s fields f64).
+recursive fn decl_has_float(db: const CompilerDb&, node_id: i32, depth: i32 = 0) -> bool {
+    guard depth < 16 else { return false; }
     var f = db.nodes[node_id].first;
     for step in db.nodes.len {
         guard f >= 0 && f < db.nodes.len else { break; }
-        if type_str_has_float(text_of(db, db.nodes[f].aux_span)) { return true; }
-        if decl_has_float(db, f) { return true; }
+        let fsp = db.nodes[f].aux_span;
+        if type_str_has_float(text_of(db, fsp)) { return true; }
+        if db.nodes[f].kind == AstKind.FieldDecl && fsp.len > 0 {
+            let td = parse_type_desc(db, text_of(db, fsp), fsp.file_id);
+            if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { return true; }
+            let named = td.kind == TyKind.Struct || td.kind == TyKind.Enum || td.elem_kind == TyKind.Struct || td.elem_kind == TyKind.Enum;
+            let dn = if named && td.sym_id >= 0 && td.sym_id < db.symbols.len { db.symbols[td.sym_id].decl_node } else { -1 };
+            if dn >= 0 && dn < db.nodes.len && dn != node_id && decl_has_float(db, dn, inc_i32(depth)) { return true; }
+        }
+        if decl_has_float(db, f, inc_i32(depth)) { return true; }
         f = db.nodes[f].next;
     }
     return false;
@@ -2399,6 +2411,16 @@ fn write_type_decl(
     let sym = db.symbols[sym_id];
     let node_id = sym.decl_node;
     guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    // A type alias, for proofs to name (goose_spec.md §3.2); hiss's own
+    // output writes the type it names instead.
+    if sym.kind == SymKind.TypeAliasSym {
+        out.append("abbrev ");
+        write_lean_sym_ident(db, sym_id, sym_list_has_ns_collision(db, all_ty, sym_id), out);
+        out.append(" := ");
+        write_lean_type_sym(db, st, sym.type_span.file_id, text_of(db, sym.type_span), out);
+        out.append("\n\n");
+        return;
+    }
     let has_flt = decl_has_float(db, node_id);
     if sym.kind == SymKind.EnumSym {
         out.append("inductive ");
@@ -2726,6 +2748,28 @@ fn gather_all_deps(
     }
 }
 
+// The type aliases of the files translated (not --fn's selection), each
+// after the types it names: hiss writes a use of an alias as that type, so
+// only proofs name one.
+fn declare_target_aliases(db: const CompilerDb&, all_ty: i32[>..]&) {
+    for fi in db.files.len {
+        guard db.files[fi].is_target else { continue; }
+        let mod_id = db.files[fi].root_node;
+        guard mod_id >= 0 && mod_id < db.nodes.len else { continue; }
+        var cur = db.nodes[mod_id].first;
+        for step in db.nodes.len {
+            guard cur >= 0 && cur < db.nodes.len else { break; }
+            let sym = db.nodes[cur].ref_sym;
+            if db.nodes[cur].kind == AstKind.TypeAlias && alias_is_declared(db, sym) {
+                let tsp = db.symbols[sym].type_span;
+                collect_type_deps_from_str(db, text_of(db, tsp), tsp.file_id, all_ty, 0);
+                emit_push_unique_i32(all_ty, sym);
+            }
+            cur = db.nodes[cur].next;
+        }
+    }
+}
+
 fn write_skip_entry(db: const CompilerDb&, plan: const FnPlan, out: u8[>..]&, diags: u8[>..]&) {
     let fname = trim_ascii_ws(text_of(db, db.nodes[plan.fn_node].span));
     let fpath = file_path_of(db, plan.file_id);
@@ -2833,6 +2877,7 @@ fn emit_lean_module(
     var all_ty:  i32[>..] = [];
     var all_cst: i32[>..] = [];
     gather_all_deps(db, st, all_ty, all_cst);
+    if !st.fn_filtered { declare_target_aliases(db, all_ty); }
     // What the module declares is what every use consults, so that a name
     // mangled for a namespace collision (sym_has_emitted_ns_collision) is
     // mangled alike in its declaration and its uses.

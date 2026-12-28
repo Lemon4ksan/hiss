@@ -126,6 +126,20 @@ fn lookup_variant_sym(db: const CompilerDb&, file_id: i32, raw: const u8[:]) -> 
     return -1, false;
 }
 
+// The type an alias names (`type Meters = i64;`, goose_spec.md §3.2), read
+// where the alias is declared, when it is a scalar, a struct or an enum.
+// Any other type (an array, a slice, an optional, a reference) the emitter
+// reads from its text, which a use of the alias does not show: such a use
+// is Unsupported.
+recursive fn alias_target_desc(db: const CompilerDb&, sym: i32, depth: i32) -> TypeDesc {
+    let tsp = db.symbols[sym].type_span;
+    let atd = parse_type_desc_depth(db, text_of(db, tsp), tsp.file_id, inc_i32(depth));
+    let named = atd.kind == TyKind.Bool || is_int_ty(atd.kind) || is_float_ty(atd.kind)
+        || atd.kind == TyKind.Struct || atd.kind == TyKind.Enum;
+    guard named && !atd.is_ref && atd.array_kind == ArrayKind.None else { return TypeDesc { kind: TyKind.Unsupported, .. }; }
+    return atd;
+}
+
 fn parse_array_elem_ty(db: const CompilerDb&, raw: const u8[:], file_id: i32, depth: i32) -> TypeDesc {
     guard depth < 16 else { return TypeDesc { kind: TyKind.Unsupported, .. }; }
     let e = trim_ascii_ws(raw);
@@ -163,7 +177,7 @@ fn parse_array_elem_ty(db: const CompilerDb&, raw: const u8[:], file_id: i32, de
             return TypeDesc { kind: TyKind.Enum, sym_id: sym, is_const: is_c, .. };
         }
         if sk == SymKind.TypeAliasSym {
-            var aliased = parse_type_desc_depth(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id, inc_i32(depth));
+            var aliased = alias_target_desc(db, sym, depth);
             if is_c { aliased.is_const = true; }
             return aliased;
         }
@@ -279,7 +293,8 @@ recursive fn parse_type_desc_depth(db: const CompilerDb&, raw: const u8[:], file
             return TypeDesc { kind: TyKind.Enum, sym_id: sym, is_ref: is_ref, is_const: is_const, .. };
         }
         if sk == SymKind.TypeAliasSym {
-            var atd = parse_type_desc_depth(db, text_of(db, db.symbols[sym].type_span), db.symbols[sym].type_span.file_id, inc_i32(depth));
+            var atd = alias_target_desc(db, sym, depth);
+            if atd.kind == TyKind.Unsupported { return atd; }
             if is_ref { atd.is_ref = true; }
             if is_const { atd.is_const = true; }
             return atd;
