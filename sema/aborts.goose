@@ -2845,6 +2845,14 @@ fn analyze_functions_mono(
     mark_overloads(db, st);
     var cyc_stack: i32[>..<] = [];
     for i in st.plans.len { dfs_cycle(db, st, i as i32, cyc_stack); }
+    finish_analysis(db, st);
+}
+
+// After the plans' own skips: skips reach callers and abort effects
+// callees' callers, then the types and constants the rest use, and the
+// order to write them in. Run again when the emitter skips more
+// (settle_emit_skips).
+fn finish_analysis(db: const CompilerDb&, st: AnalysisState&) {
     let max_rounds = add_i32(st.plans.len as i32, 2);
     for round in max_rounds {
         if !propagate_one_round(db, st) { break; }
@@ -2867,7 +2875,11 @@ fn analyze_functions_mono(
         }
     }
     fill_node_abort_cache(db, st);
-    for i in st.plans.len { st.plans[i].visit_state = 0; }
+    st.topo.clear();
+    for i in st.plans.len {
+        st.plans[i].visit_state = 0;
+        st.plans[i].topo_order = -1;
+    }
     for i in st.plans.len { dfs_topo(st, i as i32); }
 }
 

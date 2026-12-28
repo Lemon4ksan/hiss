@@ -573,6 +573,7 @@ fn prepare_and_analyze_db(
     monomorphize_generics(cdb, mono_templates, mono_nodes);
     type_check_all_functions(cdb);
     analyze_functions_mono(cdb, st, opts.fn_filter[..], mono_templates[..], mono_nodes[..]);
+    settle_emit_skips(cdb, st);
     return !config_has_overflow(cfg);
 }
 

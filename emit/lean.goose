@@ -2763,6 +2763,30 @@ fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: co
     return !fn_has_emitted_ns_collision(db, st, plan.fn_sym);
 }
 
+// Skips decided while writing a function (ec_set_err: an assignment target,
+// `return ... from`, an expression too long to lower) are decided before
+// anything is written, so that they reach the function's callers, as any
+// other skip does, and `hiss check`, which writes nothing, reports them.
+// Repeats while that skips more.
+fn settle_emit_skips(db: const CompilerDb&, st: AnalysisState&) {
+    var buf: u8[>..] = [];
+    var err: u8[>..] = [];
+    for round in inc_i64(st.plans.len) {
+        var changed = false;
+        for ti in st.topo.len {
+            let idx = st.topo[ti];
+            buf.clear();
+            err.clear();
+            if !write_fn_def(db, st, st.plans[idx], buf, err) {
+                mark_skip(st.plans[idx], err[..], db.nodes[st.plans[idx].fn_node].span);
+                changed = true;
+            }
+        }
+        if !changed { return; }
+        finish_analysis(db, st);
+    }
+}
+
 fn emit_lean_module(
     db:          const CompilerDb&,
     st:          AnalysisState&,
