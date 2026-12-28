@@ -35,6 +35,8 @@
 // CHECK: overload_widening_ambiguous_skip_ok
 // CHECK: overload_missing_arg_match_skip_ok
 // CHECK: bounded_unknown_cap_skip_ok
+// CHECK: match_unres_qual_skip_ok
+// CHECK: match_unknown_const_skip_ok
 
 import std;
 import hiss from "../..";
@@ -258,5 +260,17 @@ fn main() {
         "-- hiss: skipped f: unsupported growing a bounded buffer of unknown capacity",
         "growing a bounded buffer of unknown capacity",
         "bounded_unknown_cap_skip_ok",
+    );
+    check_skip(
+        "fn f(e: i64) -> i64 { match e { other::ERR_X => 1, _ => 0, } }",
+        "-- hiss: skipped f: unsupported unresolved qualified symbol",
+        "unresolved qualified symbol",
+        "match_unres_qual_skip_ok",
+    );
+    check_skip(
+        "fn f(e: i64) -> i64 { return match e { RED, -GREEN..0 => 1, _ => 0, }; }",
+        "-- hiss: skipped f: unsupported unknown identifier RED",
+        "unknown identifier RED",
+        "match_unknown_const_skip_ok",
     );
 }

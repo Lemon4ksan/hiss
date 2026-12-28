@@ -117,6 +117,11 @@
 // CHECK: neg_named_const_ok
 // CHECK: shift_named_const_ok
 // CHECK: u64_named_const_ok
+// CHECK: match_qual_const_ok
+// CHECK: match_qual_list_ok
+// CHECK: match_neg_qual_const_ok
+// CHECK: match_neg_qual_range_ok
+// CHECK: match_pat_const_decl_ok
 
 import std;
 import hiss from "../..";
@@ -852,4 +857,10 @@ fn main() {
         "u64_named_const_ok",
         rel,
     );
+    let qual_src = "namespace codes; let A: i64 = -1; let B: i64 = -2; let LIM: i64 = 5; let HI: i64 = 20; fn code(e: i64) -> i64 { match e { codes::A => 1, codes::B => 2, _ => 0, } } fn many(e: i64) -> i64 { return match e { codes::A, codes::B => 1, -codes::LIM => 2, -codes::HI..-codes::LIM => 3, _ => 0, }; }";
+    check_emit(qual_src, "if (_h0 == A) then\n    return 1\n  else if (_h0 == B) then", "match_qual_const_ok", rel);
+    check_emit(qual_src, "(if (e == A) || (e == B) then 1", "match_qual_list_ok", rel);
+    check_emit(qual_src, "else if (e == (-LIM)) then 2", "match_neg_qual_const_ok", rel);
+    check_emit(qual_src, "else if ((e >= (-HI)) && (e < (-LIM))) then 3", "match_neg_qual_range_ok", rel);
+    check_emit(qual_src, "def HI : Int64 := 20", "match_pat_const_decl_ok", rel);
 }

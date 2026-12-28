@@ -1169,15 +1169,71 @@ fn record_ident_const(db: const CompilerDb&, st: AnalysisState&, file_id: i32, t
     }
 }
 
-fn record_match_arm_consts(db: const CompilerDb&, st: AnalysisState&, sp: Span) {
-    let raw = trim_ascii_ws(text_of(db, sp));
-    var rest = raw;
-    for step in inc_i64(raw.len) {
-        let part, tail, has_comma = split_match_pat(rest);
-        record_ident_const(db, st, sp.file_id, part);
-        if !has_comma { break; }
-        rest = tail;
+// The names in a match pattern that may be constants (goose_spec.md §8.1):
+// each item of a list, a variant or a constant (`-LIMIT` too), both bounds
+// of a range.
+recursive fn collect_pat_names(db: const CompilerDb&, pat_id: i32, out: Span[>..]&) {
+    guard pat_id >= 0 && pat_id < db.nodes.len else { return; }
+    let pk = db.nodes[pat_id].kind;
+    if pk == AstKind.PatVariant && db.nodes[pat_id].aux_span.len == 0 {
+        out.push(db.nodes[pat_id].span);
+        return;
     }
+    guard pk == AstKind.PatOr || pk == AstKind.PatRange else { return; }
+    var child = db.nodes[pat_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if pk == AstKind.PatOr { collect_pat_names(db, child, out); }
+        else { out.push(db.nodes[child].span); }
+        child = db.nodes[child].next;
+    }
+}
+
+// A pattern name without its sign, or "" for a literal or `_`.
+fn pat_const_name(raw: const u8[:]) -> const u8[:] {
+    var p = trim_ascii_ws(raw);
+    if p.len > 1 && p[0] == '-' { p = trim_ascii_ws(p[1..]); }
+    guard p.len > 0 && p != "_" && p[0] != '\'' && (p[0] < '0' || p[0] > '9') else { return ""; }
+    return p;
+}
+
+fn record_match_arm_consts(db: const CompilerDb&, st: AnalysisState&, arm_id: i32) {
+    guard db.nodes[arm_id].extra_count > 0 else { return; }
+    var names: Span[>..] = [];
+    collect_pat_names(db, db.nodes[arm_id].extra_start, names);
+    for sp in names {
+        let p = pat_const_name(text_of(db, sp));
+        if p.len > 0 { record_ident_const(db, st, sp.file_id, p); }
+    }
+}
+
+fn is_const_name(p: const u8[:]) -> bool {
+    for b in p {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == ':';
+        if !ok { return false; }
+    }
+    return p.len > 0;
+}
+
+// Over an integer, the names in a match pattern are constants (goose_spec.md
+// §8.1). One that nothing resolves, a constant of a module that was not
+// loaded, say, skips the function, as it does in an expression.
+fn check_match_arm_consts(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, arm_id: i32) -> bool {
+    record_match_arm_consts(db, st, arm_id);
+    let m = db.nodes[arm_id].parent;
+    let scrut = if m >= 0 && m < db.nodes.len { db.nodes[m].first } else { -1 };
+    guard !plan.is_mono && db.nodes[arm_id].extra_count > 0 && scrut >= 0 && scrut < db.nodes.len else { return true; }
+    guard is_int_or_lit(db.nodes[scrut].ty_kind) else { return true; }
+    var names: Span[>..] = [];
+    collect_pat_names(db, db.nodes[arm_id].extra_start, names);
+    for sp in names {
+        let p = pat_const_name(text_of(db, sp));
+        if !is_const_name(p) || find_symbol_in_file(db, sp.file_id, p) >= 0 { continue; }
+        if slice_find(p, "::") >= 0 { mark_skip(plan, "unresolved qualified symbol", sp); }
+        else { mark_skip_callee(plan, "unknown identifier ", p, sp); }
+        return false;
+    }
+    return true;
 }
 
 recursive fn collect_expr_consts(db: const CompilerDb&, st: AnalysisState&, node_id: i32) {
@@ -1190,7 +1246,7 @@ recursive fn collect_expr_consts(db: const CompilerDb&, st: AnalysisState&, node
     } else if k == AstKind.StructLit && db.nodes[node_id].ty_sym >= 0 {
         record_used_type(db, st, TypeDesc { kind: TyKind.Struct, sym_id: db.nodes[node_id].ty_sym, .. }, 0);
     } else if k == AstKind.MatchArm {
-        record_match_arm_consts(db, st, db.nodes[node_id].span);
+        record_match_arm_consts(db, st, node_id);
     }
     var child = db.nodes[node_id].first;
     for step in db.nodes.len {
@@ -1408,7 +1464,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if k == AstKind.CastExpr || k == AstKind.BinaryExpr || k == AstKind.UnaryExpr {
         return check_op_constraint(db, st, plan, node_id);
     }
-    if k == AstKind.MatchArm { record_match_arm_consts(db, st, sp); return true; }
+    if k == AstKind.MatchArm { return check_match_arm_consts(db, st, plan, node_id); }
     if k == AstKind.Ident { return check_ident_constraint(db, st, plan, node_id); }
     if k == AstKind.StructLit {
         let sym = find_symbol_in_file(db, sp.file_id, trim_ascii_ws(text_of(db, sp)));
