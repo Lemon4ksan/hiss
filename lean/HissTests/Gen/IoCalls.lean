@@ -11,7 +11,12 @@ local instance : MonadLift Res (ExceptT Abort IO) where
 
 def «show» (n : Int64) : IO Int64 := do
   let _ioRes ← (show ExceptT Abort IO Int64 from do
-    IO.println ((_ioFmtBytes ((#[110, 32, 61, 32] : Array UInt8))) ++ (toString (n)))
+    let mut out : Array UInt8 := (#[] : Array UInt8)
+    out := out ++ ((#[110, 32, 61, 32] : Array UInt8)) ++ (toString (n)).toUTF8.data ++ ((#[44, 32, 111, 107, 32, 61, 32] : Array UInt8)) ++ (toString ((n > 0 : Bool))).toUTF8.data ++ ((#[44, 32, 99, 32, 61, 32] : Array UInt8)) ++ (toString (97)).toUTF8.data
+    IO.println ((_ioFmtBytes (out)))
+    IO.println ((_ioFmtBytes (((toString (n)).toUTF8.data ++ ((#[33] : Array UInt8))))) ++ (_ioFmtBytes ((#[32] : Array UInt8))) ++ (_ioFmtBytes ((#[] : Array UInt8))))
+    if n < 0 then
+      IO.Process.exit (Hiss.cast (2 : Int64) : UInt8)
     return n * 2
   ).run
   match _ioRes with
@@ -26,9 +31,19 @@ def twice (n : Int64) : IO Int64 := do
   | .ok _v => pure _v
   | .error _e => throw (IO.userError (reprStr _e))
 
+def label (b : Array UInt8) (v : Int64) : Array UInt8 := Id.run do
+  let mut b := b
+  b := b ++ ((#[60] : Array UInt8)) ++ (toString (v)).toUTF8.data ++ ((#[62] : Array UInt8))
+  return b
+
 def main : IO Unit := do
   let _ioRes ← (show ExceptT Abort IO Unit from do
-    IO.println ((_ioFmtBytes ((#[116, 119, 105, 99, 101, 32] : Array UInt8))) ++ (toString ((← twice 3))))
+    let t := (← twice 3)
+    let mut b : Array UInt8 := (#[] : Array UInt8)
+    let _h0 := label b t
+    b := _h0
+    let u : UInt8 := 200
+    IO.println ((_ioFmtBytes (b)) ++ (_ioFmtBytes ((#[32] : Array UInt8))) ++ (toString ((true : Bool))) ++ (_ioFmtBytes ((#[32] : Array UInt8))) ++ (toString (-5)) ++ (_ioFmtBytes ((#[32] : Array UInt8))) ++ (toString (u)))
     pure ()
   ).run
   match _ioRes with

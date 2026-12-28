@@ -843,9 +843,66 @@ fn is_extra_pure_builtin(name: const u8[:]) -> bool {
     return false;
 }
 
+// The builtins hiss lean --io translates (and plain hiss lean skips):
+// print and exit, which need `IO`, and format and str, which render values
+// as print does into bytes.
 fn is_io_builtin(name: const u8[:]) -> bool {
     let base = strip_ns_prefix(name);
-    return base == "print" || base == "format" || base == "str";
+    return base == "print" || base == "format" || base == "str" || base == "exit";
+}
+
+fn io_builtin_needs_io(name: const u8[:]) -> bool {
+    let base = strip_ns_prefix(name);
+    return base == "print" || base == "exit";
+}
+
+// Whether print, format and str render a value as Goose does: a byte string
+// as its bytes, anything else through Lean's toString, which writes
+// integers and bools as Goose does. Not a value of a type Goose writes
+// otherwise: a float (Goose writes the shortest decimal that reads back,
+// `0.1`; toString another), an array of another element (`[1, 2]`, not
+// `#[1, 2]`), a struct, an enum, an optional. A value whose type the sema
+// did not infer keeps toString, as print did.
+fn is_rendered_arg(db: const CompilerDb&, node_id: i32) -> bool {
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.StringLit || k == AstKind.CharLit || k == AstKind.IntLit || k == AstKind.BoolLit { return true; }
+    let tk = db.nodes[node_id].ty_kind;
+    if tk == TyKind.ByteSlice || tk == TyKind.ByteBuf { return true; }
+    if is_float_ty(tk) || tk == TyKind.Struct || is_enum_or_variant_ty(tk) || tk == TyKind.Optional { return false; }
+    return tk != TyKind.Slice && tk != TyKind.FixedArray && tk != TyKind.BoundedVec
+        && tk != TyKind.GrowVec && tk != TyKind.GrowShrinkVec && tk != TyKind.Varint;
+}
+
+// Why hiss lean --io cannot translate a call of an I/O builtin, or "": an
+// argument it does not render, format into something other than a growable
+// byte buffer variable or field, exit without one integer.
+fn io_builtin_call_problem(db: const CompilerDb&, node_id: i32) -> const u8[:], i32 {
+    let base = strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+    var a = db.nodes[node_id].first;
+    if base == "exit" {
+        let ok = a >= 0 && db.nodes[a].next < 0
+            && (is_int_ty(db.nodes[a].ty_kind) || db.nodes[a].ty_kind == TyKind.IntLit || db.nodes[a].kind == AstKind.IntLit);
+        return if ok { "" } else { "io builtin exit without one integer code" }, node_id;
+    }
+    if base == "format" {
+        var root = a;
+        for step in db.nodes.len {
+            guard root >= 0 && db.nodes[root].kind == AstKind.FieldExpr else { break; }
+            root = db.nodes[root].first;
+        }
+        let grows = a >= 0 && db.nodes[a].ty_kind == TyKind.ByteBuf
+            && (db.nodes[a].array_kind == ArrayKind.Grow || db.nodes[a].array_kind == ArrayKind.GrowShrink);
+        guard root >= 0 && db.nodes[root].kind == AstKind.Ident && grows else {
+            return "io builtin format into a value that is not a growable byte buffer", node_id;
+        }
+        a = db.nodes[a].next;
+    }
+    for step in db.nodes.len {
+        guard a >= 0 && a < db.nodes.len else { break; }
+        if !is_rendered_arg(db, a) { return "io builtin argument hiss does not render as Goose does: ", a; }
+        a = db.nodes[a].next;
+    }
+    return "", -1;
 }
 
 fn check_minmax_builtin(db: const CompilerDb&, node_id: i32) -> bool {
@@ -1172,12 +1229,20 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
     }
     if callee_idx < 0 {
         if is_io_builtin(name) && db.nodes[node_id].kind == AstKind.CallExpr {
-            if st.allow_io {
-                st.plans[plan_idx].may_abort = true;
-                st.plans[plan_idx].uses_io = true;
+            guard st.allow_io else {
+                mark_skip_callee(st.plans[plan_idx], "io builtin (use --io) ", name, sp);
                 return;
             }
-            mark_skip_callee(st.plans[plan_idx], "io builtin (use --io) ", name, sp);
+            let problem, at = io_builtin_call_problem(db, node_id);
+            if problem.len > 0 {
+                let quote = if at != node_id { trim_ascii_ws(text_of(db, db.nodes[at].span)) } else { "" };
+                mark_skip_callee(st.plans[plan_idx], problem, quote, db.nodes[at].span);
+                return;
+            }
+            if io_builtin_needs_io(name) {
+                st.plans[plan_idx].may_abort = true;
+                st.plans[plan_idx].uses_io = true;
+            }
             return;
         }
         if check_scalar_builtin_call(db, node_id) {
@@ -2644,8 +2709,8 @@ fn call_node_may_abort(db: const CompilerDb&, st: const AnalysisState&, plan_fn:
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let base = strip_ns_prefix(name);
     if k == AstKind.CallExpr {
-        if name == "assert" || is_io_builtin(name) { return true; }
-        if base == "div_euclid" || base == "rem" || base == "abort" || base == "panic" || base == "exit" {
+        if name == "assert" || io_builtin_needs_io(name) { return true; }
+        if base == "div_euclid" || base == "rem" || base == "abort" || base == "panic" {
             return true;
         }
     }

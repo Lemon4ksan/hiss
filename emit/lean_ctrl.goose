@@ -406,6 +406,129 @@ fn write_empty_array_atom(db: const CompilerDb&, node_id: i32, out: u8[>..]&) {
     }
 }
 
+// str or exit (hiss lean --io) where an argument needs lowering.
+recursive fn lower_io_builtin_call(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    val:     u8[..4096]&,
+) {
+    let is_exit = strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == "exit";
+    var parts: u8[..4096] = [];
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        var av: u8[..4096] = [];
+        lower_expr_buf(db, st, ec, child, depth, out, av);
+        if is_exit {
+            bapp(ec, parts, exit_call_prefix());
+            bapp(ec, parts, av[..]);
+            bapp(ec, parts, exit_call_suffix(db, node_id));
+        } else {
+            if parts.len > 0 { bapp(ec, parts, " ++ "); }
+            bapp(ec, parts, rendered_prefix(db, child));
+            bapp(ec, parts, av[..]);
+            bapp(ec, parts, rendered_suffix(db, child));
+        }
+        child = db.nodes[child].next;
+    }
+    if is_exit {
+        finish_lowered(out, ec, depth, parts[..], val);
+        return;
+    }
+    val.clear();
+    if parts.len == 0 {
+        bapp(ec, val, "(#[] : Array UInt8)");
+        return;
+    }
+    bapp(ec, val, "(");
+    bapp(ec, val, parts[..]);
+    bapp(ec, val, ")");
+}
+
+// `abort(msg)` or `panic(msg)`, the builtins: Hiss.abort takes no message,
+// so the call is written without its argument.
+fn is_abort_builtin_call(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, pidx: i32) -> bool {
+    guard db.nodes[node_id].kind == AstKind.CallExpr else { return false; }
+    let is_ext = pidx >= 0 && pidx < st.plans.len
+        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
+    guard pidx < 0 || is_ext else { return false; }
+    return lean_scalar_builtin_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == "Hiss.abort";
+}
+
+// A call of the I/O builtin `base` (hiss lean --io): not a function of the
+// program of that name.
+fn is_io_builtin_call(db: const CompilerDb&, node_id: i32, pidx: i32, base: const u8[:]) -> bool {
+    guard pidx < 0 && db.nodes[node_id].kind == AstKind.CallExpr else { return false; }
+    return strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == base;
+}
+
+fn renders_as_bytes(db: const CompilerDb&, node_id: i32) -> bool {
+    let tk = db.nodes[node_id].ty_kind;
+    return tk == TyKind.ByteSlice || tk == TyKind.ByteBuf || db.nodes[node_id].kind == AstKind.StringLit;
+}
+
+// One argument of print, format or str as the bytes Goose writes for it
+// (the sema allows integers, bools and byte strings), around the argument:
+// a byte string as it is, another value through Lean's toString, which
+// writes integers and bools as Goose does.
+// A comparison is a Prop in Lean, which toString does not take: a bool is
+// ascribed `Bool` first.
+fn rendered_prefix(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    if renders_as_bytes(db, node_id) { return "("; }
+    return if db.nodes[node_id].ty_kind == TyKind.Bool { "(toString ((" } else { "(toString (" };
+}
+
+fn rendered_suffix(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    if renders_as_bytes(db, node_id) { return ")"; }
+    return if db.nodes[node_id].ty_kind == TyKind.Bool { " : Bool))).toUTF8.data" } else { ")).toUTF8.data" };
+}
+
+// The same for print, as a String.
+fn printed_prefix(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    if renders_as_bytes(db, node_id) { return "(_ioFmtBytes ("; }
+    return if db.nodes[node_id].ty_kind == TyKind.Bool { "(toString ((" } else { "(toString (" };
+}
+
+fn printed_suffix(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    return if !renders_as_bytes(db, node_id) && db.nodes[node_id].ty_kind == TyKind.Bool { " : Bool)))" } else { "))" };
+}
+
+// `exit(code)` (hiss lean --io): IO.Process.exit with the code's low byte,
+// the status a process gets; around the code.
+fn exit_call_prefix() -> const u8[:] {
+    return "IO.Process.exit (Hiss.cast (";
+}
+
+fn exit_call_suffix(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    let a = db.nodes[node_id].first;
+    return if a >= 0 && is_int_ty(db.nodes[a].ty_kind) { ") : UInt8)" } else { " : Int64) : UInt8)" };
+}
+
+// `str(a, b, ...)`: the bytes of each argument, rendered, in order.
+recursive fn write_str_inline(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, out: u8[>..]&) {
+    var child = db.nodes[node_id].first;
+    if child < 0 {
+        out.append("(#[] : Array UInt8)");
+        return;
+    }
+    out.append("(");
+    var first = true;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if !first { out.append(" ++ "); }
+        out.append(rendered_prefix(db, child));
+        write_inline_expr(db, st, child, out, false);
+        out.append(rendered_suffix(db, child));
+        first = false;
+        child = db.nodes[child].next;
+    }
+    out.append(")");
+}
+
 fn write_expr_atom(db: const CompilerDb&, node_id: i32, out: u8[>..]&) {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
@@ -998,16 +1121,6 @@ fn copy_builtin_arg(db: const CompilerDb&, st: const AnalysisState&, node_id: i3
     return arg;
 }
 
-// `abort(msg)` or `panic(msg)`, the builtins: Hiss.abort takes no message,
-// so the call is written without its argument.
-fn is_abort_builtin_call(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, pidx: i32) -> bool {
-    guard db.nodes[node_id].kind == AstKind.CallExpr else { return false; }
-    let is_ext = pidx >= 0 && pidx < st.plans.len
-        && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
-    guard pidx < 0 || is_ext else { return false; }
-    return lean_scalar_builtin_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == "Hiss.abort";
-}
-
 fn write_call_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1023,6 +1136,18 @@ fn write_call_inline(
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let is_assert = name == "assert" && db.nodes[node_id].kind == AstKind.CallExpr;
     let pidx = find_plan_by_node(db, st, node_id);
+    if is_io_builtin_call(db, node_id, pidx, "str") {
+        write_str_inline(db, st, node_id, out);
+        return;
+    }
+    if is_io_builtin_call(db, node_id, pidx, "exit") {
+        out.append("(← ");
+        out.append(exit_call_prefix());
+        write_inline_expr(db, st, db.nodes[node_id].first, out, false);
+        out.append(exit_call_suffix(db, node_id));
+        out.append(")");
+        return;
+    }
     let is_ext = pidx >= 0 && pidx < st.plans.len
         && (db.nodes[st.plans[pidx].fn_node].flags & FN_FLAG_EXTERN) != 0;
     let bname = if db.nodes[node_id].kind == AstKind.CallExpr && (pidx < 0 || is_ext) {
@@ -2062,6 +2187,10 @@ recursive fn lower_call_expr(
         return;
     }
     let pidx = find_plan_by_node(db, st, node_id);
+    if is_io_builtin_call(db, node_id, pidx, "str") || is_io_builtin_call(db, node_id, pidx, "exit") {
+        lower_io_builtin_call(db, st, ec, node_id, depth, out, val);
+        return;
+    }
     var call_buf: u8[..4096] = [];
     write_call_target_buf(db, st, ec, node_id, pidx, call_buf);
     var child = if is_abort_builtin_call(db, st, node_id, pidx) { -1 } else { db.nodes[node_id].first };
