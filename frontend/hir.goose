@@ -263,10 +263,13 @@ fn register_type_decl_top(db: CompilerDb&, ns: const u8[:], node_id: i32, sk: Sy
     let eff_ns = effective_decl_ns(db, ns, node_id);
     let name_sp = db.nodes[node_id].span;
     let qual_sp = make_qualified_span(db, eff_ns, name_sp);
+    // A type alias's symbol holds the type it names (`type Meters = i64;`),
+    // which parse_type_desc reads through it.
     let sym_id = add_symbol(db, Symbol {
         kind:      sk,
         name_span: name_sp,
         qual_span: qual_sp,
+        type_span: if sk == SymKind.TypeAliasSym { db.nodes[node_id].aux_span } else { Span { .. } },
         decl_node: node_id,
         val_type:  vt,
         span:      name_sp,

@@ -57,6 +57,8 @@ struct AnalysisState {
     bounded_loops:  bool = false,
     record_callees: bool = true,
     allow_io:       bool = false,
+    // hiss lean --fn: only the selected functions and what they use.
+    fn_filtered: bool = false,
 }
 
 fn is_scalar_ty_kind(k: TyKind) -> bool {
@@ -146,8 +148,12 @@ recursive fn is_supported_value_ty(db: const CompilerDb&, td: TypeDesc, depth: i
     return false;
 }
 
+// A struct, or a variant's payload, whose fields hiss translates. Not
+// another symbol a literal's name finds (a type alias of a struct).
 recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32) -> bool {
     guard depth < 16 && sym_id >= 0 && sym_id < db.symbols.len else { return false; }
+    let sk = db.symbols[sym_id].kind;
+    guard sk == SymKind.StructSym || sk == SymKind.VariantSym else { return false; }
     let node_id = db.symbols[sym_id].decl_node;
     guard node_id >= 0 && node_id < db.nodes.len else { return false; }
     var f = db.nodes[node_id].first;
@@ -166,6 +172,16 @@ recursive fn struct_is_supported(db: const CompilerDb&, sym_id: i32, depth: i32)
         f = db.nodes[f].next;
     }
     return true;
+}
+
+// Whether hiss declares a type alias, as an `abbrev` of what it names: a
+// type hiss translates, not a reference. A use of it may still be
+// unsupported (alias_target_desc).
+fn alias_is_declared(db: const CompilerDb&, sym: i32) -> bool {
+    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.TypeAliasSym else { return false; }
+    let tsp = db.symbols[sym].type_span;
+    let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
+    return !td.is_ref && is_supported_value_ty(db, td, 0);
 }
 
 // The variant a literal builds (`Shape.Circle { r: 1 }`), or -1.
@@ -477,15 +493,49 @@ recursive fn unsupported_struct_field(db: const CompilerDb&, sym_id: i32, depth:
     return -1, -1;
 }
 
+// The type alias a type names at its base, past `const`, `&`, `?`,
+// parentheses and array suffixes (`const Name&`, `Name[4]`), or -1.
+fn alias_named_in(db: const CompilerDb&, raw: const u8[:], file_id: i32) -> i32 {
+    var t = trim_ascii_ws(raw);
+    for step in 16 {
+        let no_ref, _ = strip_ref_suffix_v2(t);
+        t = trim_ascii_ws(no_ref);
+        if slice_ends_with(t, "?") && t.len > 1 { t = trim_ascii_ws(t[..dec_i64(t.len)]); continue; }
+        if slice_starts_with(t, "const ") { t = trim_ascii_ws(t[6..]); continue; }
+        if t.len >= 2 && t[0] == '(' && t[dec_i64(t.len)] == ')' { t = trim_ascii_ws(t[1..dec_i64(t.len)]); continue; }
+        let lb = if slice_ends_with(t, "]") { find_outer_bracket(t) } else { -1 };
+        if lb > 0 { t = trim_ascii_ws(t[..lb]); continue; }
+        break;
+    }
+    let sym = find_symbol_in_file(db, file_id, t);
+    return if sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.TypeAliasSym { sym } else { -1 };
+}
+
+// Why a type alias does not resolve (alias_target_desc): what it names,
+// "alias of an array type u8[..255]", "alias of u32 in nodes".
+fn push_alias_reason(db: const CompilerDb&, asym: i32, buf: u8[..256]&) {
+    let tsp = db.symbols[asym].type_span;
+    let target = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
+    let is_array = target.array_kind != ArrayKind.None || is_slice_or_buf_ty(target.kind);
+    reason_push(buf, if target.is_ref { "alias of a reference type " } else if is_array { "alias of an array type " } else { "alias of " });
+    let _ = push_one_line(buf, trim_ascii_ws(text_of(db, tsp)));
+}
+
 // A skip reason for a type hiss does not translate: `what` and the type as
 // written, and where a struct is why, the field and its type, which hiss
 // otherwise drops without a word: "parameter type const Outer&: field
-// Outer.next: Inner?".
-fn type_reason(db: const CompilerDb&, what: const u8[:], raw_ty: const u8[:], td: TypeDesc, buf: u8[..256]&) {
+// Outer.next: Inner?"; where an alias is why, what it names.
+fn type_reason(db: const CompilerDb&, what: const u8[:], raw_ty: const u8[:], file_id: i32, td: TypeDesc, buf: u8[..256]&) {
     buf.clear();
     reason_push(buf, what);
     reason_push(buf, " ");
     let _ = push_one_line(buf, trim_ascii_ws(raw_ty));
+    let asym = if td.kind == TyKind.Unsupported { alias_named_in(db, raw_ty, file_id) } else { -1 };
+    if asym >= 0 {
+        reason_push(buf, ": ");
+        push_alias_reason(db, asym, buf);
+        return;
+    }
     let sym = if td.kind == TyKind.Struct || td.elem_kind == TyKind.Struct { td.sym_id } else { -1 };
     guard sym >= 0 && !struct_is_supported(db, sym, 0) else { return; }
     let s, f = unsupported_struct_field(db, sym, 0);
@@ -667,7 +717,7 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bo
         let td = parse_type_desc(db, part, ret_sp.file_id);
         if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
         var why: u8[..256] = [];
-        type_reason(db, "return type", part, td, why);
+        type_reason(db, "return type", part, ret_sp.file_id, td, why);
         if td.is_ref || (td.kind == TyKind.ByteBuf && !is_bounded_arr_kind(td.array_kind)) {
             mark_skip(plan, why[..], ret_sp);
             return false;
@@ -733,7 +783,7 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
             if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
             if !is_supported_param_ty(db, td) {
                 var why: u8[..256] = [];
-                type_reason(db, "parameter type", ty_text, td, why);
+                type_reason(db, "parameter type", ty_text, db.nodes[child].aux_span.file_id, td, why);
                 mark_skip(plan, why[..], db.nodes[child].span);
                 return false;
             }
@@ -2040,7 +2090,7 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
         if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
         if !is_supported_value_ty(db, td, 0) {
             var why: u8[..256] = [];
-            type_reason(db, "local type", ann, td, why);
+            type_reason(db, "local type", ann, db.nodes[node_id].aux_span.file_id, td, why);
             mark_skip(plan, why[..], sp);
             return false;
         }
@@ -2902,6 +2952,7 @@ fn analyze_functions_mono(
 ) {
     collect_target_fns(db, st, mono_nodes);
     let has_filter = trim_ascii_ws(filter_csv).len > 0 && trim_ascii_ws(filter_csv) != "*";
+    st.fn_filtered = has_filter;
     for i in st.plans.len {
         if i32_in_slice(mono_templates, st.plans[i].fn_node) {
             st.plans[i].selected = false;

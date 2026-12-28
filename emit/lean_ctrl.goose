@@ -608,9 +608,14 @@ recursive fn write_lean_type_sym(
         out.append(lean_ty_kind_name(pk));
         return;
     }
+    // A type alias is written as the type it names (alias_target_desc).
     let td = parse_type_desc(db, t, file_id);
     if (td.kind == TyKind.Struct || td.kind == TyKind.Enum) && td.sym_id >= 0 && td.sym_id < db.symbols.len {
         write_lean_sym_ident(db, td.sym_id, sym_has_emitted_ns_collision(db, st, td.sym_id), out);
+        return;
+    }
+    if is_scalar_ty_kind(td.kind) {
+        out.append(lean_ty_kind_name(td.kind));
         return;
     }
     write_lean_raw_ident(out, strip_ns_prefix(t));
@@ -928,6 +933,13 @@ fn cast_operand_ascribed(db: const CompilerDb&, lhs: i32, src_ty: TyKind) -> boo
     return is_float_ty(src_ty) || (is_int_ty(src_ty) && !int_expr_types_itself(db, lhs));
 }
 
+// The Lean type a cast's target is written as: the scalar the sema took it
+// for, an alias's too (alias_target_desc), else as written.
+fn cast_target_name(db: const CompilerDb&, node_id: i32) -> const u8[:] {
+    let dst = db.nodes[node_id].ty_kind;
+    return if is_scalar_ty_kind(dst) { lean_ty_kind_name(dst) } else { lean_scalar_type(text_of(db, db.nodes[node_id].aux_span)) };
+}
+
 fn write_cast_inline(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -935,7 +947,7 @@ fn write_cast_inline(
     out:     u8[>..]&,
 ) {
     let lhs = db.nodes[node_id].first;
-    let target_name = lean_scalar_type(text_of(db, db.nodes[node_id].aux_span));
+    let target_name = cast_target_name(db, node_id);
     let dst = db.nodes[node_id].ty_kind;
     let lk = if lhs >= 0 { db.nodes[lhs].kind } else { AstKind.Ident };
     // A literal is written at the target type: a number nearest its value
@@ -2455,7 +2467,7 @@ recursive fn lower_cast_expr(
     raw:     u8[..4096]&,
 ) {
     let lhs = db.nodes[node_id].first;
-    let tname = lean_scalar_type(text_of(db, db.nodes[node_id].aux_span));
+    let tname = cast_target_name(db, node_id);
     var lv: u8[..4096] = [];
     lower_expr_buf(db, st, ec, lhs, depth, out, lv);
     // An untyped literal expression is an i64 in Goose.
