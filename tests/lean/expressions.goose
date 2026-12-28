@@ -6,6 +6,10 @@
 // CHECK: tail_if_len_ok
 // CHECK: tail_if_let_ok
 // CHECK: tail_if_index_ok
+// CHECK: unsigned_index_ok
+// CHECK: unsigned_set_ok
+// CHECK: unsigned_slice_ok
+// CHECK: unsigned_count_ok
 
 import std;
 import hiss from "../..";
@@ -63,6 +67,32 @@ fn main() {
         "fn at(s: const u8[:], i: u32) -> u8 { if i < 3 { s[i] } else if s.len > 0 { s[0] } else { 0 } }",
         "    return (← Hiss.get s (Hiss.cast i : Int64))\n  else\n    if (Hiss.len s) > 0 then",
         "tail_if_index_ok",
+        rel,
+    );
+    // An index, a slice bound or a count of any integer type is an Int64
+    // to Hiss; a u64 above i64.max is a negative one, out of bounds.
+    check_emit(
+        "fn hex_digit(v: u64) -> u8 { let digits = \"0123456789ABCDEF\"; let d = v & 15; return digits[d]; }",
+        "  return (← Hiss.get digits (Hiss.cast d : Int64))",
+        "unsigned_index_ok",
+        rel,
+    );
+    check_emit(
+        "fn put(b: u8[>..]&, i: u64, v: u8) { b[i] = v; }",
+        "  b := (← Hiss.set b ((Hiss.cast i : Int64)) (v))",
+        "unsigned_set_ok",
+        rel,
+    );
+    check_emit(
+        "fn mid(s: const u8[:], lo: u64, hi: u32) -> i64 { let t = s[lo..hi]; return t.len; }",
+        "  let t := (← Hiss.slice s (Hiss.cast lo : Int64) (Hiss.cast hi : Int64))",
+        "unsigned_slice_ok",
+        rel,
+    );
+    check_emit(
+        "fn trim(b: u8[>..]&, n: u64, k: u64) { b.resize(n); b.pop_n(k); }",
+        "  b := (← Hiss.resizeShrink b ((Hiss.cast n : Int64)))\n  b := (← Hiss.popN b ((Hiss.cast k : Int64)))",
+        "unsigned_count_ok",
         rel,
     );
 }

@@ -4,6 +4,7 @@
 // RUN: goose build -O2 -o %t.exe %s
 // RUN: %t.exe
 // CHECK: tail 98 0 true 121 0
+// CHECK: index 65 9 3
 
 // Expressions, literals and casts; translated to lean/HissTests/Gen/Expressions.lean.
 fn second(m: const u8[:]) -> u8 { return m[1]; }
@@ -25,6 +26,29 @@ fn tail_index(s: const u8[:], i: u32) -> u8 {
     if i < 3 { s[i] } else { 0 }
 }
 
+// An index, a slice bound or a count of an unsigned type, as it is; above
+// i64.max it is out of bounds (`far` aborts).
+fn hex_digit(v: u64) -> u8 {
+    let digits = "0123456789ABCDEF";
+    let d = v & 15;
+    return digits[d];
+}
+
+fn put_at(b: u8[>..]&, i: u64, v: u8) { b[i] = v; }
+
+fn mid_len(s: const u8[:], lo: u64, hi: u32) -> i64 {
+    let t = s[lo..hi];
+    return t.len;
+}
+
+fn far(s: const u8[:]) -> u8 {
+    let i: u64 = 18446744073709551615;
+    return s[i];
+}
+
 fn main() {
     print("tail ", second_or_zero("ab"), " ", second_or_zero("a"), " ", tail_wraps(true), " ", tail_index("xyz", 1), " ", tail_index("xyz", 7));
+    var b: u8[>..] = [1, 2, 3];
+    put_at(b, 1, 9);
+    print("index ", hex_digit(26), " ", b[1], " ", mid_len("abcdef", 1, 4));
 }
