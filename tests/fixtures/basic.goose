@@ -27,6 +27,7 @@
 // CHECK: big_end_at 255 256 259
 // CHECK: kw_struct_val 47
 // CHECK: fill4 4
+// CHECK: untyped_consts true true true true true
 
 // Phase 0 scalar fixture translated to lean/HissTests/Gen/Basic.lean.
 import std;
@@ -233,6 +234,38 @@ fn fill4(n: i64) -> i64 {
     return d.len;
 }
 
+// Untyped integer constants are i64, or u64 above i64.max, and wrap as such.
+let NEG_ONE = -1;
+let TOP_BIT = 1 << 63;
+
+fn wraps_to_zero() -> bool {
+    var x = -1;
+    x = x * 4611686018427387904;
+    x = x * 4;
+    return x == 0;
+}
+
+fn below_zero() -> bool {
+    let x = 1 - 2;
+    return x < 0;
+}
+
+fn u64_max_positive() -> bool {
+    let m = 18446744073709551615;
+    return m > 0;
+}
+
+fn neg_consts_below_zero() -> bool {
+    return NEG_ONE < 0 && TOP_BIT < 0;
+}
+
+fn wraps_after_if(c: bool) -> bool {
+    var x = if c { return false; } else { -1 };
+    x = x * 4611686018427387904;
+    x = x * 4;
+    return x == 0;
+}
+
 fn main() {
     print("emod ", emod(-7, 3));
     print("tdiv ", tdiv(-7, 3));
@@ -261,4 +294,5 @@ fn main() {
     print("big_end_at ", big_end_at(255), " ", big_end_at(256), " ", big_end_at(259));
     print("kw_struct_val ", kw_struct_val(42));
     print("fill4 ", fill4(4));
+    print("untyped_consts ", wraps_to_zero(), " ", below_zero(), " ", u64_max_positive(), " ", neg_consts_below_zero(), " ", wraps_after_if(false));
 }
