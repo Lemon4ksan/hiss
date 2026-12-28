@@ -2270,8 +2270,10 @@ fn write_type_decl(
                 out.append(" : ");
                 let fsp = db.nodes[f].aux_span;
                 write_lean_type_sym(db, st, fsp.file_id, text_of(db, fsp), out);
+                // A default hiss cannot write here is left to the literals,
+                // which skip their function if they leave its field out.
                 let def_n = db.nodes[f].first;
-                if def_n >= 0 {
+                if def_n >= 0 && default_in_structure(db, def_n, 0) {
                     out.append(" := ");
                     write_inline_expr(db, st, def_n, out, false);
                 }

@@ -10,9 +10,11 @@
 // CHECK: reader 1 0 0
 // CHECK: outer 14
 // CHECK: car 5
+// CHECK: keep 118
+// CHECK: drop 7 10
 
-// Struct literals: positional and ending in `..`; translated to
-// lean/HissTests/Gen/Structs.lean.
+// Struct literals: positional, ending in `..`, and leaving out field
+// defaults; translated to lean/HissTests/Gen/Structs.lean.
 
 struct Pair { a: i64, b: bool }
 
@@ -29,6 +31,20 @@ struct Outer { inner: Inner, n: i64, buf: u8[4], ok: bool, xs: i64[3], name: u8[
 enum Gear { Low, High }
 
 struct Car { gear: Gear, wheels: i64 = 4, n: i64 }
+
+let BASE: i64 = 10;
+
+let DIV: i64 = 2;
+
+let TABLE: i64[3] = [4, 5, 6];
+
+enum Speed { Quick, Steady }
+
+// Defaults the structure declares.
+struct Keep { a: i64 = BASE + 1, s: Speed = Speed.Steady, buf: u8[4] = [0; 4], n: i64 }
+
+// Defaults it cannot: a literal that leaves them out is skipped (drop_omit).
+struct Drop { half: i64 = BASE / DIV, first: i64 = TABLE[0], n: i64 }
 
 let LAYOUT: Pair[2] = [Pair { 1, false }, Pair { 2, true }];
 
@@ -57,6 +73,21 @@ fn car_code() -> i64 {
     return 0;
 }
 
+fn keep() -> Keep { return Keep { n: 3 }; }
+
+fn keep_sum() -> i64 {
+    let k = keep();
+    var t = k.a + k.buf.len + k.n;
+    if k.s == Speed.Steady { t += 100; }
+    return t;
+}
+
+fn drop_full() -> Drop { return Drop { half: 1, first: 2, n: 4 }; }
+
+fn drop_sum(d: Drop) -> i64 { return d.half + d.first + d.n; }
+
+fn drop_omit() -> Drop { return Drop { n: 1 }; }
+
 fn main() {
     let p = make_pair(3);
     print("pair ", p.a, " ", p.b);
@@ -69,4 +100,6 @@ fn main() {
     print("reader ", r.state, " ", r.err, " ", r.pos);
     print("outer ", outer_sum());
     print("car ", car_code());
+    print("keep ", keep_sum());
+    print("drop ", drop_sum(drop_full()), " ", drop_sum(drop_omit()));
 }
