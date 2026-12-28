@@ -21,4 +21,10 @@ open HissTests.Gen.Structs
 #guard car_code == 5 && car.gear == Gear.Low
 #guard outer.inner.v == 5 && outer.buf == #[0, 0, 0, 0] && outer.xs == #[0, 0, 0] && outer.name == #[]
 
+-- Field defaults the structure declares, and a literal giving every field of a
+-- struct whose other defaults it cannot declare (goose run: `keep 118`, `drop 7 10`;
+-- drop_omit, which leaves those fields out, is skipped).
+#guard keep_sum == 118 && keep.a == 11 && keep.s == Speed.Steady
+#guard drop_sum drop_full == 7
+
 end HissTests.StructsProps

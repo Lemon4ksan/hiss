@@ -196,10 +196,75 @@ fn rest_field_is_filled(db: const CompilerDb&, lit: i32, f: i32) -> bool {
     return db.nodes[f].first < 0 && !lit_names_field(db, lit, trim_ascii_ws(text_of(db, db.nodes[f].span)));
 }
 
+// A name in a field default that hiss writes in the structure declaration:
+// a string, `default<T>()` of a type whose default value Lean gets right, or
+// a scalar or string constant, which the module declares before its types
+// (array constants and functions come after them).
+fn ident_default_in_structure(db: const CompilerDb&, node_id: i32, depth: i32) -> bool {
+    let sp = db.nodes[node_id].span;
+    let txt = trim_ascii_ws(text_of(db, sp));
+    guard txt.len > 0 else { return false; }
+    if txt[0] == '"' { return true; }
+    if slice_starts_with(txt, "default<") {
+        let tsp = db.nodes[node_id].aux_span;
+        let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
+        return td.kind != TyKind.Unknown && td.kind != TyKind.Unsupported && default_value_is_exact(db, td, inc_i32(depth));
+    }
+    let sym = find_symbol_in_file(db, sp.file_id, txt);
+    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return false; }
+    let decl = db.symbols[sym].decl_node;
+    guard decl >= 0 && decl < db.nodes.len && !(db.nodes[decl].kind == AstKind.LetDecl && db.nodes[decl].op_tok == TOK_VAR) else { return false; }
+    let rhs = db.nodes[decl].first;
+    guard rhs < 0 || db.nodes[rhs].kind != AstKind.ArrayLit else { return false; }
+    let tsp = db.symbols[sym].type_span;
+    let td = parse_type_desc(db, text_of(db, tsp), tsp.file_id);
+    return is_scalar_ty_kind(td.kind) || td.kind == TyKind.Void || td.kind == TyKind.ByteSlice;
+}
+
+// A literal: an integer, character, bool, float or string.
+fn is_literal_kind(k: AstKind) -> bool {
+    return k == AstKind.IntLit || k == AstKind.CharLit || k == AstKind.BoolLit || k == AstKind.FloatLit || k == AstKind.StringLit;
+}
+
+// `E.V` of an enum's variant.
+fn is_enum_variant_expr(db: const CompilerDb&, node_id: i32) -> bool {
+    let a = db.nodes[node_id].first;
+    guard a >= 0 && a < db.nodes.len && db.nodes[a].kind == AstKind.Ident else { return false; }
+    let esym = find_symbol_in_file(db, db.nodes[a].span.file_id, trim_ascii_ws(text_of(db, db.nodes[a].span)));
+    return esym >= 0 && esym < db.symbols.len && db.symbols[esym].kind == SymKind.EnumSym;
+}
+
+// Whether hiss writes a field's default in the structure declaration
+// (goose_spec.md §3.2). Lean evaluates it there, outside `do`, after the
+// scalar constants and before array constants and functions: literals,
+// such names (ident_default_in_structure), enum variants, and operators,
+// casts, array and struct literals over them that cannot abort. Any other
+// default is left out of the declaration: a literal that leaves its field
+// out, and a default value of its struct, skip their function.
+recursive fn default_in_structure(db: const CompilerDb&, node_id: i32, depth: i32) -> bool {
+    guard depth < 16 && node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if is_literal_kind(k) { return true; }
+    if k == AstKind.Ident { return ident_default_in_structure(db, node_id, depth); }
+    if k == AstKind.FieldExpr { return is_enum_variant_expr(db, node_id); }
+    let op = db.nodes[node_id].op_tok;
+    let is_op = k == AstKind.UnaryExpr || k == AstKind.CastExpr || (k == AstKind.BinaryExpr && op != TOK_DIV && op != TOK_MOD);
+    guard is_op || k == AstKind.ArrayLit || k == AstKind.StructLit || k == AstKind.FieldDecl else { return false; }
+    // A struct literal in a default leaves Lean nothing to fill wrongly either.
+    if k == AstKind.StructLit && lit_left_out_field(db, node_id, inc_i32(depth)) >= 0 { return false; }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if !default_in_structure(db, child, inc_i32(depth)) { return false; }
+        child = db.nodes[child].next;
+    }
+    return true;
+}
+
 // Whether Lean's `default` of a type is its Goose default value
-// (goose_spec.md §4.2). A structure has the struct's declared field
-// defaults, but an enum's first variant gets `default` for every payload
-// field, whatever default the payload declares.
+// (goose_spec.md §4.2). A structure has the field defaults its declaration
+// has (default_in_structure), but an enum's first variant gets `default`
+// for every payload field, whatever default the payload declares.
 recursive fn default_value_is_exact(db: const CompilerDb&, td: TypeDesc, depth: i32) -> bool {
     guard depth < 16 else { return false; }
     if td.kind == TyKind.Slice {
@@ -215,9 +280,11 @@ recursive fn default_value_is_exact(db: const CompilerDb&, td: TypeDesc, depth: 
     for step in db.nodes.len {
         guard f >= 0 && f < db.nodes.len else { break; }
         if db.nodes[f].kind == AstKind.FieldDecl && (db.nodes[f].extra_flags & PARAM_FLAG_PAD_FIELD) == 0 {
-            if db.nodes[f].first >= 0 && td.kind == TyKind.Enum { return false; }
+            let def_n = db.nodes[f].first;
             let fsp = db.nodes[f].aux_span;
-            if db.nodes[f].first < 0 && !default_value_is_exact(db, parse_type_desc(db, text_of(db, fsp), fsp.file_id), inc_i32(depth)) {
+            if def_n >= 0 {
+                if td.kind == TyKind.Enum || !default_in_structure(db, def_n, inc_i32(depth)) { return false; }
+            } else if !default_value_is_exact(db, parse_type_desc(db, text_of(db, fsp), fsp.file_id), inc_i32(depth)) {
                 return false;
             }
         }
@@ -226,21 +293,25 @@ recursive fn default_value_is_exact(db: const CompilerDb&, td: TypeDesc, depth: 
     return true;
 }
 
-// The fields a `..` literal fills must take what Goose gives them.
-fn rest_fields_are_exact(db: const CompilerDb&, lit: i32) -> bool {
-    guard (db.nodes[lit].flags & STRUCT_LIT_HAS_REST) != 0 else { return true; }
+// The first field a literal leaves Lean to fill wrongly, or -1: a `..`
+// field whose type's default value Lean gets wrong, or a field left out
+// whose default the structure does not declare. Both skip the function.
+recursive fn lit_left_out_field(db: const CompilerDb&, lit: i32, depth: i32 = 0) -> i32 {
     let decl = struct_lit_decl(db, lit);
-    guard decl >= 0 else { return true; }
+    guard decl >= 0 else { return -1; }
     var f = db.nodes[decl].first;
     for step in db.nodes.len {
         guard f >= 0 && f < db.nodes.len else { break; }
-        if rest_field_is_filled(db, lit, f) {
-            let fsp = db.nodes[f].aux_span;
-            if !default_value_is_exact(db, parse_type_desc(db, text_of(db, fsp), fsp.file_id), 0) { return false; }
+        let fsp = db.nodes[f].aux_span;
+        if rest_field_is_filled(db, lit, f) && !default_value_is_exact(db, parse_type_desc(db, text_of(db, fsp), fsp.file_id), depth) {
+            return f;
         }
+        let def_n = db.nodes[f].first;
+        let named = lit_names_field(db, lit, trim_ascii_ws(text_of(db, db.nodes[f].span)));
+        if db.nodes[f].kind == AstKind.FieldDecl && def_n >= 0 && !named && !default_in_structure(db, def_n, depth) { return f; }
         f = db.nodes[f].next;
     }
-    return true;
+    return -1;
 }
 
 fn is_supported_param_ty(db: const CompilerDb&, td: TypeDesc) -> bool {
@@ -1225,6 +1296,26 @@ fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, n
     return true;
 }
 
+// A constant's initializer leaves Lean no field to fill wrongly: no struct
+// literal with a lit_left_out_field, no `default<T>()` of a type whose
+// default value Lean gets wrong.
+recursive fn init_fills_exactly(db: const CompilerDb&, node_id: i32, depth: i32) -> bool {
+    guard depth < 64 && node_id >= 0 && node_id < db.nodes.len else { return depth < 64; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.StructLit && lit_left_out_field(db, node_id) >= 0 { return false; }
+    if k == AstKind.Ident && slice_starts_with(trim_ascii_ws(text_of(db, db.nodes[node_id].span)), "default<") {
+        let tsp = db.nodes[node_id].aux_span;
+        if !default_value_is_exact(db, parse_type_desc(db, text_of(db, tsp), tsp.file_id), 0) { return false; }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if !init_fills_exactly(db, child, inc_i32(depth)) { return false; }
+        child = db.nodes[child].next;
+    }
+    return true;
+}
+
 fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
     guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].kind == SymKind.ConstSym else { return false; }
     let decl_n = db.symbols[sym].decl_node;
@@ -1239,6 +1330,7 @@ fn is_const_array_sym(db: const CompilerDb&, sym: i32) -> bool {
     if td.elem_kind == TyKind.Struct && !struct_is_supported(db, td.sym_id, 0) {
         return false;
     }
+    if !init_fills_exactly(db, rhs, 0) { return false; }
     if is_enum_or_variant_ty(td.elem_kind) && !enum_is_supported(db, td.sym_id, 0) {
         return false;
     }
@@ -1415,7 +1507,7 @@ fn close_and_sort_consts(db: const CompilerDb&, st: AnalysisState&) -> bool {
         var f = db.nodes[snode].first;
         for step in db.nodes.len {
             guard f >= 0 && f < db.nodes.len else { break; }
-            if db.nodes[f].kind == AstKind.FieldDecl && db.nodes[f].first >= 0 {
+            if db.nodes[f].kind == AstKind.FieldDecl && default_in_structure(db, db.nodes[f].first, 0) {
                 collect_expr_consts(db, st, db.nodes[f].first);
             }
             f = db.nodes[f].next;
@@ -1507,6 +1599,11 @@ fn check_ident_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
             mark_skip(plan, "unsupported default<T>() type", sp);
             return false;
         }
+        let tsp = db.nodes[node_id].aux_span;
+        if !default_value_is_exact(db, parse_type_desc(db, text_of(db, tsp), tsp.file_id), 0) {
+            mark_skip_callee(plan, "default value of ", trim_ascii_ws(text_of(db, tsp)), sp);
+            return false;
+        }
         return true;
     }
     let sym = find_symbol_in_file(db, sp.file_id, txt);
@@ -1569,8 +1666,17 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
             mark_skip(plan, "unsupported struct literal", sp);
             return false;
         }
-        if !rest_fields_are_exact(db, node_id) {
-            mark_skip(plan, "`..` field of an enum whose first variant declares defaults", sp);
+        let lf = lit_left_out_field(db, node_id);
+        if lf >= 0 {
+            if db.nodes[lf].first >= 0 {
+                var qn: u8[>..] = [];
+                qn.append(strip_ns_prefix(trim_ascii_ws(text_of(db, sp))));
+                qn.append(".");
+                qn.append(trim_ascii_ws(text_of(db, db.nodes[lf].span)));
+                mark_skip_callee(plan, "field default ", qn[..], sp);
+            } else {
+                mark_skip_callee(plan, "default value of ", trim_ascii_ws(text_of(db, db.nodes[lf].aux_span)), sp);
+            }
             return false;
         }
         record_used_type(db, st, TypeDesc { kind: TyKind.Struct, sym_id: sym, .. }, 0);
@@ -1656,9 +1762,7 @@ fn default_op_is_pure(db: const CompilerDb&, st: const AnalysisState&, node_id: 
 recursive fn left_out_default_is_simple(db: const CompilerDb&, st: const AnalysisState&, caller: i32, node_id: i32) -> bool {
     guard node_id >= 0 && node_id < db.nodes.len else { return false; }
     let k = db.nodes[node_id].kind;
-    if k == AstKind.IntLit || k == AstKind.CharLit || k == AstKind.BoolLit || k == AstKind.FloatLit || k == AstKind.StringLit {
-        return true;
-    }
+    if is_literal_kind(k) { return true; }
     if k == AstKind.Ident || k == AstKind.FieldExpr { return default_name_is_free(db, caller, node_id); }
     guard default_op_is_pure(db, st, node_id) else { return false; }
     let a = db.nodes[node_id].first;
