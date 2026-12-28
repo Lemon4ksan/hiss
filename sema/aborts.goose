@@ -1617,6 +1617,61 @@ fn block_expr_is_written(db: const CompilerDb&, node_id: i32) -> bool {
     return inner >= 0 && inner < db.nodes.len && db.nodes[inner].next < 0 && !is_stmt_only_kind(db.nodes[inner].kind);
 }
 
+fn match_has_arm(db: const CompilerDb&, match_id: i32) -> bool {
+    var c = db.nodes[match_id].first;
+    for step in db.nodes.len {
+        guard c >= 0 && c < db.nodes.len else { break; }
+        if db.nodes[c].kind == AstKind.MatchArm { return true; }
+        c = db.nodes[c].next;
+    }
+    return false;
+}
+
+// Whether a `break`'s innermost construct it leaves is a `block { ... }`
+// expression (goose_spec.md §6.4), not a loop.
+fn breaks_out_of_block_expr(db: const CompilerDb&, node_id: i32) -> bool {
+    var p = db.nodes[node_id].parent;
+    for step in db.nodes.len {
+        guard p >= 0 && p < db.nodes.len else { return false; }
+        let k = db.nodes[p].kind;
+        if k == AstKind.ForStmt || k == AstKind.WhileStmt || k == AstKind.LoopStmt || k == AstKind.FnDecl { return false; }
+        if k == AstKind.BlockExpr && slice_starts_with(trim_ascii_ws(text_of(db, db.nodes[p].span)), "block") { return true; }
+        p = db.nodes[p].parent;
+    }
+    return false;
+}
+
+// A match arm whose pattern is a `const for` or `const if` (goose_spec.md
+// §8.1), which the emitter would paste into Lean as Goose source.
+recursive fn pattern_is_const_construct(db: const CompilerDb&, pat: i32, depth: i32) -> const u8[:] {
+    guard pat >= 0 && pat < db.nodes.len && depth < 32 else { return ""; }
+    let t = trim_ascii_ws(text_of(db, db.nodes[pat].span));
+    if slice_starts_with(t, "const for") { return "const for arm"; }
+    if slice_starts_with(t, "const if") { return "const if arm"; }
+    var c = db.nodes[pat].first;
+    for step in db.nodes.len {
+        guard c >= 0 && c < db.nodes.len else { break; }
+        let w = pattern_is_const_construct(db, c, inc_i32(depth));
+        if w.len > 0 { return w; }
+        c = db.nodes[c].next;
+    }
+    return "";
+}
+
+fn check_arm_const_construct(db: const CompilerDb&, plan: FnPlan&, arm: i32) -> bool {
+    var pat = db.nodes[arm].extra_start;
+    for step in db.nodes[arm].extra_count {
+        guard pat >= 0 && pat < db.nodes.len else { break; }
+        let w = pattern_is_const_construct(db, pat, 0);
+        if w.len > 0 {
+            mark_skip(plan, w, db.nodes[pat].span);
+            return false;
+        }
+        pat = db.nodes[pat].next;
+    }
+    return true;
+}
+
 // An index or a slice of a value hiss does not take for an array: "index
 // of a value that is no array or slice: p", "... of a type hiss does not
 // infer: x".
@@ -1650,6 +1705,18 @@ fn check_unsupported_kind(db: const CompilerDb&, plan: FnPlan&, node_id: i32) ->
             return true;
         }
         return false;
+    }
+    // A break with a value lost it (`break 1`); one out of a `block`
+    // expression, which Lean has not, breaks the loop around it or none.
+    if k == AstKind.BreakStmt && (db.nodes[node_id].first >= 0 || breaks_out_of_block_expr(db, node_id)) {
+        mark_skip(plan, if db.nodes[node_id].first >= 0 { "break with a value" } else { "break out of a block expression" }, sp);
+        return true;
+    }
+    // A match whose arms the parser took none of (a `const for` around them
+    // all) was written as its scrutinee alone.
+    if k == AstKind.MatchStmt && !match_has_arm(db, node_id) {
+        mark_skip(plan, "match whose arms hiss does not parse", sp);
+        return true;
     }
     // Statements write_stmt has no translation for, which it would drop.
     if k == AstKind.YieldExpr || k == AstKind.ConstIf || k == AstKind.TrailingBlock {
@@ -2828,7 +2895,9 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if k == AstKind.CastExpr || k == AstKind.BinaryExpr || k == AstKind.UnaryExpr {
         return check_op_constraint(db, st, plan, node_id);
     }
-    if k == AstKind.MatchArm { return check_arm_binder(db, plan, node_id) && check_match_arm_consts(db, st, plan, node_id); }
+    if k == AstKind.MatchArm {
+        return check_arm_const_construct(db, plan, node_id) && check_arm_binder(db, plan, node_id) && check_match_arm_consts(db, st, plan, node_id);
+    }
     if k == AstKind.Ident { return check_ident_constraint(db, st, plan, node_id); }
     if k == AstKind.StructLit { return check_struct_lit_constraint(db, st, plan, node_id); }
     return true;
