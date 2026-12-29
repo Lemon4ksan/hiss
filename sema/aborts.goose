@@ -904,14 +904,13 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bo
         if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
         var why: u8[..256] = [];
         type_reason(db, "return type", part, ret_sp.file_id, td, why);
-        // A growable byte array result (`u8[>..]`, `u8[>..<]`) is a value
-        // the caller owns, as a `T[>..]` result is: built in its
-        // destination, a returned local moved, storage reaching it only
-        // through `copy` (goose_spec.md §4.1, §7.3). Nothing aliases it, so
-        // it is the `Array UInt8` a builder is, with nothing to write back.
-        // Only a function's sole result, so far.
-        let grows = td.kind == TyKind.ByteBuf && !is_bounded_arr_kind(td.array_kind);
-        if td.is_ref || (grows && (has_comma || count > 0)) {
+        // A reference result is not translated. A growable array result
+        // (`u8[>..]`, `u8[>..<]`, `T[>..]`), alone or among several, is: a
+        // value the caller owns, built in its destination, a returned local
+        // moved, storage reaching it only through `copy` (goose_spec.md
+        // §4.1, §7.3). Nothing aliases it, so it is the `Array` a builder
+        // is, with nothing to write back.
+        if td.is_ref {
             mark_skip(plan, why[..], ret_sp);
             return false;
         }
@@ -1566,9 +1565,56 @@ fn check_buf_ufcs_node(db: const CompilerDb&, plan: FnPlan&, node_id: i32, name:
     return true;
 }
 
+// How many results a function declares: `-> A, B` is 2.
+fn decl_result_count(db: const CompilerDb&, fn_node: i32) -> i32 {
+    if db.nodes[fn_node].ret_count > 0 { return db.nodes[fn_node].ret_count; }
+    let raw = trim_ascii_ws(text_of(db, db.nodes[fn_node].aux_span));
+    if raw.len == 0 || raw == "void" { return 0; }
+    var rest = raw;
+    var n: i32 = 0;
+    for step in inc_i64(raw.len) {
+        let _, tail, has_comma = split_top_type_comma(rest);
+        n = inc_i32(n);
+        if !has_comma { break; }
+        rest = tail;
+    }
+    return n;
+}
+
+// Whether an expression's value is used, followed up through what passes
+// it on: a block it ends, an `if` or `match` branch, a `{ }` block. A
+// statement before another drops it, as do a loop's or a `defer`'s body,
+// and `let _ =`; a function body passes it to the function's result (the
+// emitter returns the last statement of a function with results).
+// Anything else uses it: an operand, an argument, a binding, a condition.
+fn value_is_used(db: const CompilerDb&, node_id: i32) -> bool {
+    var cur = node_id;
+    for step in db.nodes.len {
+        let p = db.nodes[cur].parent;
+        guard p >= 0 && p < db.nodes.len else { return false; }
+        let pk = db.nodes[p].kind;
+        let is_block = db.nodes[cur].kind == AstKind.Block;
+        if pk == AstKind.FnDecl { return decl_result_count(db, p) > 0; }
+        if pk == AstKind.Block {
+            guard db.nodes[cur].next < 0 else { return false; }
+        } else if pk == AstKind.ForStmt || pk == AstKind.WhileStmt || pk == AstKind.LoopStmt || pk == AstKind.DeferStmt
+            || pk == AstKind.GuardStmt {
+            return !is_block;
+        } else if pk == AstKind.LetDecl {
+            return trim_ascii_ws(text_of(db, db.nodes[p].span)) != "_";
+        } else if pk == AstKind.IfStmt || pk == AstKind.IfExpr || pk == AstKind.MatchStmt {
+            guard db.nodes[p].first != cur else { return true; }
+        } else if pk != AstKind.MatchArm && pk != AstKind.BlockExpr {
+            return true;
+        }
+        cur = p;
+    }
+    return false;
+}
+
 // Whether a call gives all its results: to `let a, b = f()` or `a, b =
-// f()`, or to `return f()` (goose_spec.md §7.1). Anywhere else its value
-// is used, it is the first.
+// f()`, to `return f()`, or to nothing (goose_spec.md §7.1). Anywhere else
+// its value is used, it is the first.
 fn call_gives_all_results(db: const CompilerDb&, node_id: i32) -> bool {
     let p = db.nodes[node_id].parent;
     guard p >= 0 && p < db.nodes.len else { return false; }
@@ -1577,7 +1623,7 @@ fn call_gives_all_results(db: const CompilerDb&, node_id: i32) -> bool {
     if pk == AstKind.ReturnStmt && db.nodes[p].first == node_id && db.nodes[node_id].next < 0 { return true; }
     if pk == AstKind.LetDecl && ((db.nodes[p].extra_flags & LET_FLAG_MULTI) != 0 || slice_find(lhs, ",") >= 0) { return true; }
     if pk == AstKind.AssignStmt && ((db.nodes[p].flags & ASSIGN_FLAG_MULTI) != 0 || slice_find(lhs, ",") >= 0) { return true; }
-    return false;
+    return !value_is_used(db, node_id);
 }
 
 fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32) {
@@ -1631,6 +1677,12 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         let unwritten = base == "abs" || base == "clamp";
         let what = if unwritten { "builtin hiss does not translate: " } else if is_name_text(name) { "call to unknown or stdlib fn " } else { "construct hiss does not parse: " };
         mark_skip_callee(st.plans[plan_idx], what, name, sp);
+        return;
+    }
+    // Where one value goes, Goose takes the call's first result; hiss would
+    // write the call as all of them.
+    if decl_result_count(db, st.plans[callee_idx].fn_node) > 1 && !call_gives_all_results(db, node_id) {
+        mark_skip_callee(st.plans[plan_idx], "call with several results as a value: ", name, sp);
         return;
     }
     if st.plans[callee_idx].mut_ref_count > 0 {

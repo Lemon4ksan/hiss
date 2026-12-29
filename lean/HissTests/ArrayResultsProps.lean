@@ -33,9 +33,22 @@ private def bytes (s : String) : Array UInt8 := s.toUTF8.data
 #guard sum_of 3 == 294
 #guard with_digits (bytes "a4b2") == bytes "42ab"
 
+-- Several results, a growable byte array among them, received, assigned, forwarded
+-- and dropped (goose run: `split ab cd true [cd:ab] []`, `swapped [yzx] []`,
+-- `digit_count 3 122 304`, `after_eq xy true 2 -1`, `words one|two three 3`).
+#guard split_at (bytes "ab=cd") 61 == (bytes "ab", bytes "cd", true)
+#guard key_value (bytes "ab=cd") == bytes "cd:ab" && key_value (bytes "abcd") == #[]
+#guard swapped (bytes "x,yz") == bytes "yzx" && swapped (bytes "xyz") == #[]
+#guard digit_count (bytes "a1b22") == (3, bytes "122") && digits_marked (bytes "a1b22") == 304
+#guard after_eq (bytes "=xy") == .ok (bytes "xy", true) && after_eq (bytes "xy") == .ok (#[], false)
+#guard after_eq_len (bytes "=xy") == .ok 2 && after_eq_len (bytes "xy") == .ok (-1)
+#guard take_word #[] (bytes "one two") == .ok (bytes "two", 3, bytes "one")
+#guard words (bytes "one two three") == .ok (bytes "one|two three") && dropped (bytes "a=b") == 3
+
 -- The result is a plain value: a caller's use of it unfolds to the callee's.
 example : greeting = #[104, 101, 108, 108, 111] := rfl
 example (n : Int64) : letters_len n = Hiss.len (letters 97 n) := rfl
 example (s : Array UInt8) : is_greeting s = (greeting == s) := rfl
+example (s : Array UInt8) : dropped s = Hiss.len s := rfl
 
 end HissTests.ArrayResultsProps
