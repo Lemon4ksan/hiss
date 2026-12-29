@@ -12,12 +12,26 @@
 // CHECK: caller_uses_ok
 // CHECK: caller_builder_ok
 // CHECK: caller_index_ok
+// CHECK: several_results_ok
+// CHECK: array_second_ok
+// CHECK: builder_and_results_ok
+// CHECK: several_received_ok
+// CHECK: several_assigned_ok
+// CHECK: several_grown_ok
+// CHECK: several_forwarded_ok
+// CHECK: several_dropped_ok
+// CHECK: first_result_let_skip_ok
+// CHECK: first_result_scalar_skip_ok
+// CHECK: first_result_arg_skip_ok
+// CHECK: first_result_tail_skip_ok
 // CHECK: ref_result_skip_ok
-// CHECK: several_results_skip_ok
 // CHECK: report_ok
+// CHECK: first_result_report_ok
 
-// Functions returning a growable byte array (`u8[>..]`, `u8[>..<]`): the
-// `Array UInt8` value the caller owns, as a `T[>..]` result is already.
+// Functions returning a growable byte array (`u8[>..]`, `u8[>..<]`), alone
+// or among several results: the `Array UInt8` value the caller owns, as a
+// `T[>..]` result is already. A call with several results where one value
+// goes, which Goose takes as its first result, is skipped.
 
 import std;
 import os;
@@ -185,23 +199,100 @@ fn caller_cases() {
     expect_emit(index[..], ["def first_of (n : Int64) : Res UInt8 := do\n  return (← Hiss.get (letters 109 n) 0)\n"], "caller_index_ok");
 }
 
+let PAIR = "fn pair(a: u8) -> u8[>..], bool { var out: u8[>..] = []; out.push(a); return out, a > 3; }\n";
+
+// Prefixed with PAIR.
+fn with_pair(src: const u8[:], out: u8[>..]&) {
+    out.append(PAIR);
+    out.append(src);
+}
+
+fn several_cases() {
+    expect_emit(PAIR, ["def pair (a : UInt8) : Array UInt8 × Bool := Id.run do\n", "  return (out, a > 3)\n"], "several_results_ok");
+    expect_emit(
+        "fn counted(a: u8) -> i64, u8[>..] { var out: u8[>..] = []; out.push(a); return out.len, out; }\n",
+        ["def counted (a : UInt8) : Int64 × Array UInt8 := Id.run do\n", "  return (Hiss.len out, out)\n"],
+        "array_second_ok",
+    );
+    // The results first, then the builder; the caller takes the builder back.
+    expect_emit(
+        "fn split_digits(dst: u8[>..]&, s: const u8[:]) -> u8[>..], i64 { var rest: u8[>..] = []; var n: i64 = 0; for c in s { if c >= '0' && c <= '9' { dst.push(c); n += 1; } else { rest.push(c); } } return rest, n; }\nfn digits(s: const u8[:]) -> i64 { var d: u8[>..] = []; let rest, n = split_digits(d, s); return d.len + rest.len + n; }\n",
+        [
+            "def split_digits (dst : Array UInt8) (s : Array UInt8) : Array UInt8 × Int64 × Array UInt8 := Id.run do\n",
+            "  return (rest, n, dst)\n",
+            "  let (rest, n, _h0) := split_digits d s\n  d := _h0\n",
+        ],
+        "builder_and_results_ok",
+    );
+    var src: u8[>..] = [];
+    with_pair("fn received(a: u8) -> i64 { let b, ok = pair(a); if ok { return b.len; } return 0; }\n", src);
+    expect_emit(src[..], ["  let (b, ok) := pair a\n  if ok then\n    return Hiss.len b\n"], "several_received_ok");
+    src.clear();
+    with_pair("fn assigned(a: u8) -> i64 { var b: u8[>..] = []; var ok = false; b, ok = pair(a); return b.len; }\n", src);
+    expect_emit(src[..], ["  let (_h0, _h1) := pair a\n  b := _h0\n  ok := _h1\n"], "several_assigned_ok");
+    src.clear();
+    with_pair("fn grown(a: u8) -> i64 { var b, ok = pair(a); b.push(1); return b.len; }\n", src);
+    expect_emit(src[..], ["  let mut (b, ok) := pair a\n  b := b.push (1)\n"], "several_grown_ok");
+    src.clear();
+    with_pair("fn forwarded(a: u8) -> u8[>..], bool { return pair(a); }\n", src);
+    expect_emit(src[..], ["def forwarded (a : UInt8) : Array UInt8 × Bool := Id.run do\n  return pair a\n"], "several_forwarded_ok");
+    // Standing alone, or bound to `_` through an `if`, the results go unused.
+    src.clear();
+    with_pair("fn dropped(a: u8, c: bool) -> i64 { pair(a); let _ = if c { pair(a) } else { pair(a + 1) }; return 1; }\n", src);
+    expect_emit(src[..], ["  let _ := pair a\n  let _ := (if c then pair a else pair (a + 1))\n"], "several_dropped_ok");
+}
+
+// Goose takes the first result where one value goes (goose_spec.md §7.1);
+// hiss would write the tuple, which Lean rejects there.
+fn first_result_cases() {
+    var src: u8[>..] = [];
+    with_pair("fn first(a: u8) -> i64 { let b = pair(a); return b.len; }\n", src);
+    expect_skip(
+        src[..],
+        ["-- hiss: skipped first: unsupported call with several results as a value: pair (inline.goose:2:"],
+        "first_result_let_skip_ok",
+    );
+    expect_skip(
+        "fn ipair(a: i64) -> i64, bool { return a * 2, a > 3; }\nfn twice(a: i64) -> i64 { let x = ipair(a); return x; }\n",
+        ["-- hiss: skipped twice: unsupported call with several results as a value: ipair ("],
+        "first_result_scalar_skip_ok",
+    );
+    src.clear();
+    with_pair("fn count_of(s: const u8[:]) -> i64 { return s.len; }\nfn arg(a: u8) -> i64 { return count_of(pair(a)); }\nfn app(a: u8) -> i64 { var out: u8[>..] = []; out.append(pair(a)); return out.len; }\n", src);
+    expect_skip(
+        src[..],
+        [
+            "-- hiss: skipped arg: unsupported call with several results as a value: pair (",
+            "-- hiss: skipped app: unsupported call with several results as a value: pair (",
+        ],
+        "first_result_arg_skip_ok",
+    );
+    // A body's final value is one value, whatever the callee gives.
+    src.clear();
+    with_pair("fn tail(a: u8) -> u8[>..] { pair(a) }\n", src);
+    expect_skip(src[..], ["-- hiss: skipped tail: unsupported call with several results as a value: pair ("], "first_result_tail_skip_ok");
+}
+
 fn main() {
     callee_cases();
     caller_cases();
+    several_cases();
+    first_result_cases();
     // A reference result is still left out.
     expect_skip(
         "fn refd(b: u8[>..]&) -> u8[>..]& { return b; }\n",
         ["-- hiss: skipped refd: unsupported return type u8[>..]& ("],
         "ref_result_skip_ok",
     );
-    // Among several results, a growable byte array is still left out.
-    expect_skip(
-        "fn pair(a: u8) -> u8[>..], bool { var out: u8[>..] = []; out.push(a); return out, true; }\n",
-        ["-- hiss: skipped pair: unsupported return type u8[>..] ("],
-        "several_results_skip_ok",
-    );
     var both: u8[>..] = [];
     both.append(LETTERS);
     both.append("fn middle(s: const u8[:], lo: i64, hi: i64) -> u8[>..] { return s[lo..hi]; }\n");
     expect_report(both[..], ["ok (pure) letters\n", "ok (abort) middle\n"], "report_ok");
+    var first: u8[>..] = [];
+    with_pair("fn first(a: u8) -> i64 { let b = pair(a); return b.len; }\n", first);
+    expect_report(
+        first[..],
+        ["ok (pure) pair\n", "skip first: unsupported call with several results as a value: pair ("],
+        "first_result_report_ok",
+    );
 }

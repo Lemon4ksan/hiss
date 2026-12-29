@@ -46,8 +46,8 @@
 - [x] Read-only byte slices (`const u8[:]`), mutable byte builders (`u8[>..]&`),
   bounds-checked `Hiss.get` / `Hiss.len`, and mutable scalar ref params (`T&`)
   with tuple rebinding.
-- [x] Growable byte array results (`u8[>..]`, `u8[>..<]`, a function's only
-  result) as `Array UInt8` values, as `T[>..]` results already were.
+- [x] Growable byte array results (`u8[>..]`, `u8[>..<]`), alone or among
+  several, as `Array UInt8` values, as `T[>..]` results already were.
 - [x] Real-world verification suite (`lean/HissAnserProofs/` 6-module showcase,
   `lean/HissIcuProofs/`, `lean/HissTests/Gen/Hex.lean`). Repo-specific suites
   (`goose-wing/lean/WingProofs`, `anser/lean/AnserWebProofs`) live inside their

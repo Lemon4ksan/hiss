@@ -36,7 +36,7 @@ helpers for `--mode debug`:
   `u8[>..]&` lower to `Array UInt8`. `Hiss.len` returns `Int64.ofNat a.size`,
   `Hiss.get` returns `.error .outOfBounds` when `i < 0` or `i >= a.size`, and
   `u8[>..]&` parameters return updated arrays via tuple rebinding at call sites.
-  A function's only result, when a `u8[>..]` or `u8[>..<]`, is an `Array UInt8`
+  A `u8[>..]` or `u8[>..<]` result, alone or among several, is an `Array UInt8`
   too, as a `T[>..]` result is an `Array T`: a value the caller owns, built in
   its destination (§4.1, §7.3), which nothing aliases and nothing writes back.
   1-arg `.resize(n)` emits `Hiss.resizeShrink` (shrink-only); 2-arg
@@ -44,6 +44,12 @@ helpers for `--mode debug`:
   checks equal lengths and preserves `src` (`Hiss.moveFrom`). Negative slice
   bounds (`val[^k..]`) emit `(Hiss.len base) - k`. `buf.cap` on growable buffers
   is skipped because `Array UInt8` has no static capacity.
+- **Several results (§7.1):** a tuple (`A × B`), which `let a, b = f()` and
+  `a, b = f()` receive, `return f()` forwards, and a call standing alone drops.
+  Anywhere else one value goes (`let a = f()`, an argument, an operand, a
+  body's final expression), Goose takes the first result; hiss would write the
+  tuple, so such a call skips its function ("call with several results as a
+  value").
 - **Limited arrays `T[..k]` (§4.2, §4.4, §5.3):** also an `Array`. Growing one,
   a variable or a field, emits `Hiss.pushBounded`, `Hiss.appendBounded` or
   `Hiss.resizeFillBounded` with its capacity `k`. A value of another kind that
