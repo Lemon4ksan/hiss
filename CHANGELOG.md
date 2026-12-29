@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.3](https://github.com/Lemon4ksan/hiss/compare/v0.7.2...v0.7.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **emit,sema:** write through for &x binders, var parameters and copies ([1c23133](https://github.com/Lemon4ksan/hiss/commit/1c23133a7f15ded46d0a5ef188ab57bb686203bc))
+* **emit:** lower an aborting `if` inside a literal or a field access ([6866ae6](https://github.com/Lemon4ksan/hiss/commit/6866ae6634f2ec21fead7fbc76844cae5cc5648f))
+* **emit:** prime Goose names that Lean or hiss's output reads otherwise ([fa9f278](https://github.com/Lemon4ksan/hiss/commit/fa9f2781ac5e42fe255978a5b6d2fa9e8ba22600))
+* **emit:** translate Goose's `copy` builtin ([44bfe90](https://github.com/Lemon4ksan/hiss/commit/44bfe906df031529063661f62a79e062caff816f))
+* **emit:** write a named constant at the type its use adapts it to ([5571e6b](https://github.com/Lemon4ksan/hiss/commit/5571e6b5980db0885adf96a83a07cac5b121a514))
+* **sema,emit,lean:** convert between integers and floats as Goose does ([2fe25fb](https://github.com/Lemon4ksan/hiss/commit/2fe25fb7e4b109b1eccae5cb771103fe83ea767d))
+* **sema,emit:** type an array literal no destination types by its elements ([58744c7](https://github.com/Lemon4ksan/hiss/commit/58744c77f39c8e6074b420cc58cb58e960a109c7))
+* **sema:** pass an index of any integer type to Hiss as an Int64 ([16683cd](https://github.com/Lemon4ksan/hiss/commit/16683cd63e5660378562b88b9dc51a3bb3d8550b))
+* **sema:** skip an `if` whose branch returns inside an expression ([0c71d66](https://github.com/Lemon4ksan/hiss/commit/0c71d660bf9a4522fa146e4e6279a6518290f1d6))
+* **sema:** skip move_from into a slice and a block with statements as a value ([debcc0e](https://github.com/Lemon4ksan/hiss/commit/debcc0e2ce4d4fdb4fdcd6b9ddba5e0d2387e4bc))
+* **sema:** type a call's arguments against the overload they pick ([0d13400](https://github.com/Lemon4ksan/hiss/commit/0d13400817fd490fa9ad8e45ecff225d1852a427))
+* **sema:** type an `if` that ends a function body ([b5992ea](https://github.com/Lemon4ksan/hiss/commit/b5992eaa513217985de1c3711f82db94970729d8))
+
 ## [0.7.2](https://github.com/Lemon4ksan/hiss/compare/v0.7.1...v0.7.2) (2026-12-28)
 
 
