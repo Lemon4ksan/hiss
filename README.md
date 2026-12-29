@@ -73,7 +73,7 @@ Run `lake update && lake build`. Download prebuilt `linux-x64`, `macos-arm64`, o
 <details>
 <summary>Supported Goose subset and skipped constructs</summary>
 
-- Types: `bool`, `i8..i64`, `u8..u64`, `void`, multi-returns, value-field `struct`, plain `enum`, scalar `const`, `const u8[:]`, `u8[>..]&`, mutable scalar `T&`.
+- Types: `bool`, `i8..i64`, `u8..u64`, `void`, multi-returns, value-field `struct`, plain `enum`, scalar `const`, `const u8[:]`, `u8[>..]&`, `u8[>..]` and `u8[>..<]` results, mutable scalar `T&`.
 - Statements: `let`, `var`, assignments, `++`/`--`, `if`/`else`, `guard c;` and `guard c else { ... }` (the rest of the block inside the `if`), `for`, `while`, `loop`, `break`, `continue`, `match`, `return`, `assert(c)`.
 - Expressions: integer/hex/char/bool literals, unary/binary ops, implicit widening (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`, calls, UFCS.
 - `extern fn`: opaque declarations without axioms, `extern pure fn` as noncomputable functions and the others as `IO` actions under `--io`.

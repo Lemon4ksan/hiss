@@ -904,7 +904,14 @@ fn check_return_types(db: const CompilerDb&, plan: FnPlan&, has_mut_byte_buf: bo
         if is_float_ty(td.kind) || is_float_ty(td.elem_kind) { plan.has_float = true; }
         var why: u8[..256] = [];
         type_reason(db, "return type", part, ret_sp.file_id, td, why);
-        if td.is_ref || (td.kind == TyKind.ByteBuf && !is_bounded_arr_kind(td.array_kind)) {
+        // A growable byte array result (`u8[>..]`, `u8[>..<]`) is a value
+        // the caller owns, as a `T[>..]` result is: built in its
+        // destination, a returned local moved, storage reaching it only
+        // through `copy` (goose_spec.md §4.1, §7.3). Nothing aliases it, so
+        // it is the `Array UInt8` a builder is, with nothing to write back.
+        // Only a function's sole result, so far.
+        let grows = td.kind == TyKind.ByteBuf && !is_bounded_arr_kind(td.array_kind);
+        if td.is_ref || (grows && (has_comma || count > 0)) {
             mark_skip(plan, why[..], ret_sp);
             return false;
         }
