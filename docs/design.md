@@ -36,6 +36,9 @@ helpers for `--mode debug`:
   `u8[>..]&` lower to `Array UInt8`. `Hiss.len` returns `Int64.ofNat a.size`,
   `Hiss.get` returns `.error .outOfBounds` when `i < 0` or `i >= a.size`, and
   `u8[>..]&` parameters return updated arrays via tuple rebinding at call sites.
+  A function's only result, when a `u8[>..]` or `u8[>..<]`, is an `Array UInt8`
+  too, as a `T[>..]` result is an `Array T`: a value the caller owns, built in
+  its destination (§4.1, §7.3), which nothing aliases and nothing writes back.
   1-arg `.resize(n)` emits `Hiss.resizeShrink` (shrink-only); 2-arg
   `.resize(n, v)` emits `Hiss.resizeFill`; `pop_n` emits `Hiss.popN`; `move_from`
   checks equal lengths and preserves `src` (`Hiss.moveFrom`). Negative slice
@@ -90,7 +93,7 @@ helpers for `--mode debug`:
 | Implicit widening & `--mode debug` | `Hiss.cast`, `Hiss.*Checked` | Done |
 | Value `struct`, plain `enum`, scalar `const` | `structure`, `inductive`, `def` | Done |
 | `for`, `match`, aborting `&&`/`||`/`if` | `Hiss.rangeCount`, `match`, monadic lowering | Done |
-| `const u8[:]`, `u8[>..]&`, scalar `T&`, `const u8[:][:]` | `Array`, `Hiss.{len,get,resizeShrink,resizeFill}`, tuple rebind | Done |
+| `const u8[:]`, `u8[>..]&`, `u8[>..]` results, scalar `T&`, `const u8[:][:]` | `Array`, `Hiss.{len,get,resizeShrink,resizeFill}`, tuple rebind | Done |
 | `simd`/`inline`, generic fns, `default<T>()`, `StringLit` | Monomorphized `def` (`f__u8_128`), `Array.replicate`, byte `#[...]` | Done |
 | Recursion, overloads, tagged `enum`, tail `match` | `partial def`, param-type mangling, `inductive` fields | Done |
 | Block-scoped `defer`, recursive lvalues, `f32`/`f64` | Watermarked LIFO defer, nested updates, `Float32`/`Float` | Done |

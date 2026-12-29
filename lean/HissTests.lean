@@ -45,3 +45,5 @@ import HissTests.Gen.LoopBreaks
 import HissTests.LoopBreaksProps
 import HissTests.Gen.Externs
 import HissTests.ExternsProps
+import HissTests.Gen.ArrayResults
+import HissTests.ArrayResultsProps
