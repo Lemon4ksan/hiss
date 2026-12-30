@@ -92,7 +92,8 @@ helpers for `--mode debug`:
   `for` binders. A function's own parameters are taken to be apart, which
   the checks of its callers make true; a write through a holder reaches no
   `const` slice it holds; and a slice a translated function returns views
-  no growable buffer it writes (slice_ret_avoids_mut_bufs).
+  no growable buffer it writes (slice_ret_avoids_mut_bufs). A whole slice
+  `a[..]` given to a mutable slice parameter is `a`.
 - **Assertions and built-ins:** `assert(c)` lowers to `Hiss.assert c : Res Unit`,
   returning `.error .assertFailed` when `c` is false. `min`, `max`, `div_euclid`,
   `rem`, `abort`, and `panic` map to `Hiss` helpers. `print` stays skipped by

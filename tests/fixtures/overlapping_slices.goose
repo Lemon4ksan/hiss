@@ -3,16 +3,16 @@
 
 // RUN: goose build -O2 -o %t.exe %s
 // RUN: %t.exe
-// CHECK: apart 97345 102345 25 4567
-// CHECK: overlapping 99345 99345 99345 99345 9239 9239 99345 100345 99345 99347 9
+// CHECK: apart 97345 102345 97345 973 916 25 4567
+// CHECK: overlapping 99345 99345 99345 99345 9239 9239 99345 100345 99345 99347 9 94345
 
 // Goose has no exclusivity rule (goose_spec.md §9.1): where a callee writes
 // one argument, another argument viewing the same storage reads the write.
 // hiss passes each argument as a value of its own, so a call that may hand a
 // callee writing one argument another reaching the same storage skips the
-// function; what is apart is translated. The overlapping calls below are
-// skipped, what goose run prints for them being what a value translation
-// misses.
+// function; what is apart is translated, a whole slice `a[..]` given to a
+// mutable slice parameter as `a`. The overlapping calls below are skipped,
+// what goose run prints for them being what a value translation misses.
 // Translated to lean/HissTests/Gen/OverlappingSlices.lean.
 
 struct P { data: u8[5], other: u8[5] }
@@ -91,6 +91,25 @@ fn caller_params() -> i64 {
     var c:   u8[5] = [0, 0, 0, 0, 0];
     pass_on(buf, c);
     return digits(buf) + digits(c);
+}
+
+fn whole_slice() -> i64 {
+    var buf:   u8[5] = [1, 2, 3, 4, 5];
+    var other: u8[2] = [7, 8];
+    put(buf[..], other);
+    return digits(buf);
+}
+
+fn whole_growable() -> i64 {
+    var b:     u8[>..] = [1, 2, 3];
+    var other: u8[2]   = [7, 8];
+    put(b[..], other[..]);
+    return digits(b);
+}
+
+fn whole_param(a: u8[:], o: const u8[:]) -> i64 {
+    put(a[..], o);
+    return digits(a);
 }
 
 // A write through `out` reaches no `const` slice it holds.
@@ -198,13 +217,22 @@ fn callee_holder() -> u8 {
     return first_after_write(out, buf);
 }
 
+fn whole_overlap() -> i64 {
+    var buf: u8[5] = [1, 2, 3, 4, 5];
+    put(buf[..], buf[3..]);
+    return digits(buf);
+}
+
 fn main() {
+    var x: u8[3] = [4, 5, 6];
+    let y: u8[2] = [1, 1];
     print(
-        "apart ", other_array(), " ", caller_params(), " ", const_holder(), " ", slice_result(),
+        "apart ", other_array(), " ", caller_params(), " ", whole_slice(), " ", whole_growable(), " ",
+        whole_param(x, y), " ", const_holder(), " ", slice_result(),
     );
     print(
         "overlapping ", annotated(), " ", rebound(), " ", param_slice(), " ", field_view(), " ",
         growable_view(), " ", reference(), " ", reference_field(), " ", holder(), " ", holder_copy(), " ",
-        results(), " ", callee_holder(),
+        results(), " ", callee_holder(), " ", whole_overlap(),
     );
 }

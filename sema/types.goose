@@ -923,6 +923,26 @@ recursive fn pick_call_overload(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fi
     return if exact_n == 0 && widen_n == 1 { widen } else { first };
 }
 
+// A whole slice `a[..]` of a variable, passed to a mutable slice
+// parameter, is the variable itself, which a slice parameter views whole
+// (goose_spec.md §3.10): the call takes the variable in its place, so that
+// what the callee writes goes back to it as for `a`. Returns the argument.
+fn whole_slice_arg_as_var(db: CompilerDb&, call: i32, arg_n: i32, p_ty: TypeDesc) -> i32 {
+    guard p_ty.array_kind == ArrayKind.Slice && !p_ty.is_ref && !p_ty.is_const else { return arg_n; }
+    let flags = db.nodes[arg_n].flags;
+    guard db.nodes[arg_n].kind == AstKind.SliceExpr && (flags & (SLICE_FLAG_HAS_LO | SLICE_FLAG_HAS_HI | SLICE_FLAG_COLON)) == 0 else { return arg_n; }
+    let base = db.nodes[arg_n].first;
+    guard base >= 0 && db.nodes[base].kind == AstKind.Ident else { return arg_n; }
+    let prev = db.nodes[arg_n].prev;
+    let next = db.nodes[arg_n].next;
+    db.nodes[base].parent = call;
+    db.nodes[base].prev = prev;
+    db.nodes[base].next = next;
+    if prev >= 0 { db.nodes[prev].next = base; } else { db.nodes[call].first = base; }
+    if next >= 0 { db.nodes[next].prev = base; } else { db.nodes[call].last = base; }
+    return base;
+}
+
 fn infer_call_args(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fn_node: i32) {
     var arg_n = db.nodes[node_id].first;
     var param_n = if fn_node >= 0 { db.nodes[fn_node].first } else { -1 };
@@ -933,6 +953,7 @@ fn infer_call_args(db: CompilerDb&, ctx: TypeCtx&, node_id: i32, fn_node: i32) {
             p_ty = parse_type_desc(db, text_of(db, db.nodes[param_n].aux_span), db.nodes[param_n].aux_span.file_id);
             param_n = db.nodes[param_n].next;
         }
+        arg_n = whole_slice_arg_as_var(db, node_id, arg_n, p_ty);
         let at = infer_expr(db, ctx, arg_n, p_ty);
         if (is_int_ty(p_ty.kind) && is_int_or_lit(at.kind)) || (is_float_ty(p_ty.kind) && (is_int_or_lit(at.kind) || is_float_ty(at.kind))) {
             mark_coercion(db, arg_n, p_ty.kind);

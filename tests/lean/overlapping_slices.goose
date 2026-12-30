@@ -14,11 +14,14 @@
 // CHECK: holder_copy_skip_ok
 // CHECK: results_skip_ok
 // CHECK: callee_holder_skip_ok
+// CHECK: whole_slice_overlap_skip_ok
 // CHECK: other_array_kept_ok
 // CHECK: caller_params_kept_ok
 // CHECK: reads_only_kept_ok
 // CHECK: const_holder_kept_ok
 // CHECK: slice_result_kept_ok
+// CHECK: whole_slice_arg_ok
+// CHECK: whole_slice_growable_ok
 
 // Goose has no exclusivity rule (goose_spec.md §9.1): a callee that writes
 // one argument changes what another reads where the two overlap. hiss
@@ -29,6 +32,7 @@
 // reference locals, locals holding slices (copied, or stored in by a
 // callee), names bound together to one call's results and `for` binders.
 // A function's own parameters are apart: its callers are checked in turn.
+// A whole slice `a[..]` given to a mutable slice parameter is `a`.
 
 import std;
 import hiss from "../..";
@@ -118,6 +122,8 @@ fn main() {
         "arguments that may overlap, one written by the callee: buf and out (in f)",
         "callee_holder_skip_ok",
     );
+    src.clear(); src.append(put); src.append("fn f() -> u8 { var buf: u8[5] = [1, 2, 3, 4, 5]; put(buf[..], buf[3..]); return buf[1]; }");
+    check_skip(src[..], "-- hiss: skipped f:", "arguments that may overlap, one written by the callee: buf and buf[3..] (in f)", "whole_slice_overlap_skip_ok");
 
     // Apart: two arrays; the caller's own parameters, whose callers are
     // checked; arguments only read; a local holding `const` slices of the
@@ -142,4 +148,10 @@ fn main() {
         "  let (_h3, _h2) ← rest out s\n  out := _h2\n  s := _h3\n",
         "slice_result_kept_ok",
     );
+
+    // A whole slice `a[..]` given to a mutable slice parameter is `a`.
+    src.clear(); src.append(put); src.append("fn f() -> u8 { var buf: u8[5] = [1, 2, 3, 4, 5]; var other: u8[2] = [7, 8]; put(buf[..], other); return buf[1]; }");
+    check_emit(src[..], "  let _h0 ← put buf other\n  buf := _h0\n", "whole_slice_arg_ok");
+    src.clear(); src.append(put); src.append("fn f() -> i64 { var b: u8[>..] = [1, 2, 3]; var other: u8[2] = [7, 8]; put(b[..], other[..]); return b.len; }");
+    check_emit(src[..], "  let _h0 ← put b (← Hiss.slice other 0 (Hiss.len other))\n  b := _h0\n", "whole_slice_growable_ok");
 }
