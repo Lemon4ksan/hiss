@@ -3,10 +3,12 @@
 
 -- Handwritten checks over `HissTests.Gen.TerminatingLoops`: `#guard`s of
 -- what `goose run` prints for tests/fixtures/terminating_loops.goose, and
--- proofs that look inside the loops hiss now writes as terminating
--- definitions: a counted `while` written as a recursion, through its
--- equation and induction principle; one written as a `for` over its trips,
--- through `Hiss.forIn_range_inv`.
+-- proofs that look inside the loops and recursive functions hiss now writes
+-- as terminating definitions: a counted `while` written as a recursion,
+-- through its equation and induction principle; one written as a `for`
+-- over its trips, through `Hiss.forIn_range_inv`; two recursive functions,
+-- through theirs. Before, the functions were `partial def`s, opaque to
+-- Lean's kernel.
 import HissTests.Gen.TerminatingLoops
 
 namespace HissTests.TerminatingLoopsProps
@@ -37,8 +39,7 @@ private def bytes (s : String) : Array UInt8 := s.toUTF8.data
 -- Left as they were (goose run: `left 51005 7 3 2`).
 #guard left_as_is 9 == 51005 && gcd_loop 21 14 == .ok 7 && call_bound 7 == .ok 3 && sign_bytes 300 == 2
 
--- Recursive functions, `partial def`s (goose run: `functions 120 6 6 5 10 3
--- 15 10 8 2 55 12`).
+-- Recursive functions (goose run: `functions 120 6 6 5 10 3 15 10 8 2 55 12`).
 #guard fact 5 == 120 && gcd 12 18 == .ok 6 && gcd_signed (-12) 18 == .ok 6 && depth 5 == 5
 #guard tri 4 == 10 && both_pos 3 1 == 3 && guarded 4 == 15 && in_range 4 == 10
 #guard doubling 2 == 8 && not_recursive 1 == 2 && fib 10 == 55 && joined 7 == 12
@@ -145,5 +146,39 @@ theorem count_down_eq (n : UInt32) : count_down n = 2 * n := by
   have hn : UInt32.ofNat (trips 0 n) = n := by simp [Hiss.trips]
   rw [hn] at h
   exact h.2
+
+-- ---------------------------------------------------------------------------
+-- Recursive functions with `termination_by`: their equations and induction.
+-- ---------------------------------------------------------------------------
+
+/-- `guarded` counts its argument down to zero by `guard n != 0`. -/
+theorem guarded_eq (n : UInt16) : guarded n = 2 * n + 7 := by
+  induction n using guarded.induct with
+  | case1 x ih =>
+    rw [guarded.eq_1]
+    by_cases hx : x = 0
+    · subst hx; rfl
+    · have h : ¬(!x != 0) = true := by simpa using hx
+      rw [ite_eq_right h]
+      simp only [Id.run, pure]
+      rw [ih h]
+      grind
+
+/-- `gcd` never divides by zero: the remainder it recurses on is taken by a
+`b` other than zero. -/
+theorem gcd_ok (a b : UInt64) : ∃ g, gcd a b = .ok g := by
+  induction a, b using gcd.induct with
+  | case1 a b hb =>
+    rw [gcd.eq_1, ite_eq_left hb]
+    exact ⟨a, rfl⟩
+  | case2 a b hb ih =>
+    rw [gcd.eq_1, ite_eq_right hb]
+    cases he : Hiss.emod a b with
+    | error e =>
+      have hb' : b.toNat ≠ 0 := by intro h; apply hb; simp [← UInt64.toNat_inj, h]
+      simp [Hiss.emod, hb'] at he
+    | ok r =>
+      obtain ⟨g, hg⟩ := ih r he
+      exact ⟨g, by simp [bind, Except.bind, hg]⟩
 
 end HissTests.TerminatingLoopsProps

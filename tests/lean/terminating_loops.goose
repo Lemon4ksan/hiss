@@ -31,14 +31,31 @@
 // CHECK: joined_step_range_ok
 // CHECK: guard_else_falls_kept_ok
 // CHECK: guard_no_else_kept_ok
+// CHECK: self_call_in_loop_kept_ok
+// CHECK: rec_to_zero_ok
+// CHECK: rec_remainder_ok
+// CHECK: rec_down_guard_ok
+// CHECK: rec_up_else_ok
+// CHECK: rec_guard_stmt_ok
+// CHECK: rec_or_guard_ok
+// CHECK: not_recursive_def_ok
+// CHECK: two_calls_partial_ok
+// CHECK: mutual_partial_ok
+// CHECK: written_param_partial_ok
+// CHECK: unguarded_partial_ok
+// CHECK: rec_across_join_ok
+// CHECK: rec_guard_no_else_partial_ok
 // CHECK: loop_name_primed_ok
 
-// Counted `while` loops (goose_spec.md §6.4). A loop whose counter steps
-// once toward a fixed bound on every path round it is a `for` over its
-// `Hiss.trips` where it is exactly a counted range (no `break`, `continue`
-// or `return`, and the comparison its whole condition), else a `let rec`
-// whose `termination_by` is the trips. Every other loop is written as
-// before.
+// Counted `while` loops and decreasing recursion (goose_spec.md §6.4,
+// §7.8). A loop whose counter steps once toward a fixed bound on every
+// path round it is a `for` over its `Hiss.trips` where it is exactly a
+// counted range (no `break`, `continue` or `return`, and the comparison
+// its whole condition), else a `let rec` whose `termination_by` is the
+// trips. A recursive function whose argument goes down by one under a
+// guard, up by one under one, or is replaced by a remainder by it is a
+// `def` with `termination_by` it. Every other loop and recursion is
+// written as before.
 
 import std;
 import hiss from "../..";
@@ -248,6 +265,81 @@ fn main() {
         "  while i < n do\n",
         "guard_no_else_kept_ok",
     );
+    check_emit(
+        "recursive fn f(n: i64) -> i64 { if n <= 0 { return 0; } var i: i64 = 0; var t: i64 = 0; while i < 2 { if t > 9 { break; } t += f(n - 1); i += 1; } return t; }",
+        "  while i < 2 do\n",
+        "self_call_in_loop_kept_ok",
+    );
+
+    // Recursive functions.
+    check_emit(
+        "recursive fn fact(n: u64) -> u64 { if n == 0 { return 1; } return n * fact(n - 1); }",
+        "def fact (n : UInt64) : UInt64 := Id.run do\n  if n == 0 then\n    return 1\n  return n * (fact (n - 1))\ntermination_by Hiss.bits n\ndecreasing_by all_goals hiss_to_zero\n",
+        "rec_to_zero_ok",
+    );
+    check_emit(
+        "recursive fn gcd(a: u64, b: u64) -> u64 { if b == 0 { return a; } return gcd(b, a % b); }",
+        "  return (← gcd b (← Hiss.emod a b))\ntermination_by Hiss.bits b\ndecreasing_by all_goals hiss_remainder\n",
+        "rec_remainder_ok",
+    );
+    check_emit(
+        "recursive fn tri(n: i64) -> i64 { if n <= 0 { return 0; } return n + tri(n - 1); }",
+        "termination_by Hiss.trips 0 n\ndecreasing_by all_goals hiss_down\n",
+        "rec_down_guard_ok",
+    );
+    check_emit(
+        "recursive fn dbl(n: i64) -> i64 { if n >= 5 { return 1; } else { return dbl(n + 1) * 2; } }",
+        "termination_by Hiss.trips n 5\ndecreasing_by all_goals hiss_up\n",
+        "rec_up_else_ok",
+    );
+    check_emit(
+        "recursive fn g(n: u16) -> u16 { guard n != 0 else { return 7; } return g(n - 1) + 2; }",
+        "termination_by Hiss.bits n\ndecreasing_by all_goals hiss_to_zero\n",
+        "rec_guard_stmt_ok",
+    );
+    check_emit(
+        "recursive fn g(n: i32) -> i32 { if n < 1 || n > 1000 { return 0; } return n + g(n - 1); }",
+        "termination_by Hiss.trips 0 n\n",
+        "rec_or_guard_ok",
+    );
+    check_emit(
+        "recursive fn g(n: i64) -> i64 { return n + 1; }",
+        "\ndef g (n : Int64) : Int64 := Id.run do\n  return n + 1\n\n",
+        "not_recursive_def_ok",
+    );
+    check_emit(
+        "recursive fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }",
+        "partial def fib",
+        "two_calls_partial_ok",
+    );
+    check_emit(
+        "recursive fn even(n: u32) -> bool { if n == 0 { return true; } return odd(n - 1); } fn odd(n: u32) -> bool { if n == 0 { return false; } return even(n - 1); }",
+        "partial def even",
+        "mutual_partial_ok",
+    );
+    check_emit(
+        "recursive fn g(var n: i64) -> i64 { if n <= 0 { return 0; } n = n - 1; return g(n - 1); }",
+        "partial def g",
+        "written_param_partial_ok",
+    );
+    check_emit(
+        "recursive fn g(n: i64, c: bool) -> i64 { if c { return 0; } return g(n - 1, true); }",
+        "partial def g",
+        "unguarded_partial_ok",
+    );
+    check_emit(
+        "recursive fn g(n: i64) -> i64 { var t: i64 = 0; if n <= 0 { return 0; } if n > 5 { t = 1; } else { t = 2; } return t + g(n - 1); }",
+        "termination_by Hiss.trips 0 n\ndecreasing_by all_goals hiss_down\n",
+        "rec_across_join_ok",
+    );
+    // A `guard` without an else: hiss writes the call after it to run
+    // whether it holds or not, so it is no guard of the call.
+    check_emit(
+        "recursive fn g(n: i64) { guard n > 0; g(n - 1); }",
+        "partial def g",
+        "rec_guard_no_else_partial_ok",
+    );
+
     // A Goose name spelled like a loop's `let rec` is primed.
     check_emit(
         "fn f(n: i64) -> i64 { var _loop0: i64 = 0; var i: i64 = 0; while i < n { if i > 5 { break; } _loop0 += i; i += 1; } return _loop0; }",

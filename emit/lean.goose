@@ -2300,10 +2300,15 @@ fn write_range_while(
 }
 
 // Whether a `while` may be written as a `let rec` here: the function is
-// neither `partial`, nor under `--io`, nor holds a `defer` (rec_ok), and no
-// `for &x` loop around it writes its element back.
-fn rec_loops_allowed(ec: const EmitCtx&) -> bool {
-    return ec.rec_ok && ec.wb_nodes.len == 0;
+// neither `partial`, nor under `--io`, nor holds a `defer` (rec_ok); no
+// `for &x` loop around it writes its element back; and nothing in it calls
+// the function, whose own termination proof could not compare its measure
+// with the loop's.
+fn rec_loops_allowed(db: const CompilerDb&, st: const AnalysisState&, ec: const EmitCtx&, loop_n: i32) -> bool {
+    guard ec.rec_ok && ec.wb_nodes.len == 0 else { return false; }
+    var calls: i32[>..] = [];
+    collect_self_calls(db, st, loop_n, ec.plan_idx, calls);
+    return calls.len == 0;
 }
 
 // Whether control can reach the end of a block: its last statement is not
@@ -2553,7 +2558,7 @@ fn write_while_stmt(
             return;
         }
     }
-    let cl = counted_while(db, st, node_id, rec_loops_allowed(ec));
+    let cl = counted_while(db, st, node_id, rec_loops_allowed(db, st, ec, node_id));
     if cl.shape == LOOP_RANGE {
         write_range_while(db, st, ec, cl, body_n, depth, out);
         return;
@@ -2833,12 +2838,62 @@ fn write_param_rebinds(db: const CompilerDb&, ec: const EmitCtx&, plan: const Fn
     }
 }
 
+// How a recursive function is written (fn_rec_measure): `partial def`
+// where hiss sees no measure, or under `--io` with calls back into itself;
+// else `def`, with `termination_by` its measure where it calls itself.
+fn rec_def_kind(db: const CompilerDb&, st: const AnalysisState&, plan: const FnPlan, plan_idx: i32, use_io: bool) -> RecMeasure {
+    var m = RecMeasure {};
+    let is_rec = plan.is_recursive
+        || (db.nodes[plan.fn_node].mod_flags & FN_MOD_RECURSIVE) != 0
+        || (db.nodes[plan.fn_node].flags & FN_FLAG_RECURSIVE) != 0;
+    guard is_rec else {
+        m.kind = REC_PLAIN;
+        return m;
+    }
+    let rm = fn_rec_measure(db, st, plan_idx);
+    guard rm.kind == REC_PLAIN || !use_io else { return m; }
+    return rm;
+}
+
+// The termination clauses of a function written by well-founded
+// recursion: its measure, and the proof that each call back into it is
+// made with less (Hiss.Step).
+fn write_rec_clauses(db: const CompilerDb&, rm: const RecMeasure, out: u8[>..]&) {
+    guard rm.kind >= REC_DOWN && rm.param >= 0 else { return; }
+    var p: u8[>..] = [];
+    write_lean_ident(p, trim_ascii_ws(text_of(db, db.nodes[rm.param].span)));
+    out.append("termination_by ");
+    if rm.kind == REC_DOWN {
+        out.append("Hiss.trips ");
+        write_lean_int_lit(out, rm.lit);
+        out.append(" ");
+        out.append(p[..]);
+    } else if rm.kind == REC_UP {
+        out.append("Hiss.trips ");
+        out.append(p[..]);
+        out.append(" ");
+        write_lean_int_lit(out, rm.lit);
+    } else {
+        out.append("Hiss.bits ");
+        out.append(p[..]);
+    }
+    out.append("\ndecreasing_by all_goals ");
+    out.append(match rm.kind {
+        REC_DOWN => "hiss_down",
+        REC_UP => "hiss_up",
+        REC_ZERO => "hiss_to_zero",
+        _ => "hiss_remainder",
+    });
+    out.append("\n");
+}
+
 fn write_fn_def(
-    db:      const CompilerDb&,
-    st:      const AnalysisState&,
-    plan:    const FnPlan,
-    out:     u8[>..]&,
-    err_out: u8[>..]&,
+    db:       const CompilerDb&,
+    st:       const AnalysisState&,
+    plan:     const FnPlan,
+    plan_idx: i32,
+    out:      u8[>..]&,
+    err_out:  u8[>..]&,
 ) -> bool {
     var written:  u8[..64][>..] = [];
     var wb_nodes: i32[>..]      = [];
@@ -2860,6 +2915,7 @@ fn write_fn_def(
     var rec_lens:         i32[>..]  = [];
     var ret_ty:           u8[>..]   = [];
     let use_io = st.allow_io && fn_uses_io(db, plan.body_node);
+    let rm = rec_def_kind(db, st, plan, plan_idx, use_io);
     var ec = EmitCtx {
         tmp_counter:      0,
         ret_is_void:      plan.ret_is_void,
@@ -2886,13 +2942,11 @@ fn write_fn_def(
         rec_offs:         rec_offs,
         rec_lens:         rec_lens,
         ret_ty:           ret_ty,
+        plan_idx:         plan_idx,
     };
-    let is_rec = plan.is_recursive
-        || (db.nodes[plan.fn_node].mod_flags & FN_MOD_RECURSIVE) != 0
-        || (db.nodes[plan.fn_node].flags & FN_FLAG_RECURSIVE) != 0;
-    // A `let rec` in a `partial def` is partial too.
-    ec.rec_ok = !use_io && !is_rec && !subtree_has_kind(db, plan.body_node, AstKind.DeferStmt);
-    out.append(if is_rec { "partial def " } else { "def " });
+    let is_partial = rm.kind == REC_PARTIAL;
+    ec.rec_ok = !use_io && !is_partial && !subtree_has_kind(db, plan.body_node, AstKind.DeferStmt);
+    out.append(if is_partial { "partial def " } else { "def " });
     let ns_col = fn_has_emitted_ns_collision(db, st, plan.fn_sym);
     write_mangled_fn_ident(db, plan.fn_node, plan.fn_sym, plan.mangle_arity, plan.mangle_types, ns_col, out);
     var child = db.nodes[plan.fn_node].first;
@@ -3022,6 +3076,7 @@ fn write_fn_def(
             }
         }
     }
+    write_rec_clauses(db, rm, out);
     if ec.has_err {
         err_out.clear();
         err_out.append(ec.err_msg[..]);
@@ -3501,7 +3556,7 @@ fn emit_lean_module(
         let p = st.plans[st.topo[ti]];
         fn_buf.clear();
         err_buf.clear();
-        if write_fn_def(db, st, p, fn_buf, err_buf) {
+        if write_fn_def(db, st, p, st.topo[ti], fn_buf, err_buf) {
             out.append(fn_buf[..]);
             out.append("\n");
             if fn_is_io_entry_main(db, st, p) { has_io_main = true; }

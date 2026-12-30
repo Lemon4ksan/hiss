@@ -89,7 +89,7 @@
 // CHECK: resize_fill_ok
 // CHECK: block_defer_ok
 // CHECK: float_emit_ok
-// CHECK: rec_partial_ok
+// CHECK: rec_terminating_ok
 // CHECK: nested_slice_ok
 // CHECK: slice_ret_safe_ok
 // CHECK: mut_ref_call_widen_ok
@@ -691,8 +691,8 @@ fn main() {
     );
     check_emit(
         "recursive fn fact(n: i32) -> i32 { if n <= 1 { return 1; } return n * fact(n - 1); }",
-        "partial def fact",
-        "rec_partial_ok",
+        "def fact (n : Int32) : Int32 := Id.run do\n  if n <= 1 then\n    return 1\n  return n * (fact (n - 1))\ntermination_by Hiss.trips 1 n\ndecreasing_by all_goals hiss_down\n",
+        "rec_terminating_ok",
         rel,
     );
     check_emit(

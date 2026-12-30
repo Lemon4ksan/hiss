@@ -423,53 +423,71 @@ def call_bound (n : Int64) : Res Int64 := do
     i := i + (1)
   return i
 
-partial def fact (n : UInt64) : UInt64 := Id.run do
+def fact (n : UInt64) : UInt64 := Id.run do
   if n == 0 then
     return 1
   return n * (fact (n - 1))
+termination_by Hiss.bits n
+decreasing_by all_goals hiss_to_zero
 
-partial def gcd (a : UInt64) (b : UInt64) : Res UInt64 := do
+def gcd (a : UInt64) (b : UInt64) : Res UInt64 := do
   if b == 0 then
     return a
   return (← gcd b (← Hiss.emod a b))
+termination_by Hiss.bits b
+decreasing_by all_goals hiss_remainder
 
-partial def gcd_signed (a : Int32) (b : Int32) : Res Int32 := do
+def gcd_signed (a : Int32) (b : Int32) : Res Int32 := do
   if b != 0 then
     return (← gcd_signed b (← Hiss.emod a b))
   return a
+termination_by Hiss.bits b
+decreasing_by all_goals hiss_remainder
 
-partial def depth (n : Int64) : Int64 := Id.run do
+def depth (n : Int64) : Int64 := Id.run do
   if n == 0 then
     return 0
   return (depth (n - 1)) + 1
+termination_by Hiss.bits n
+decreasing_by all_goals hiss_to_zero
 
-partial def tri (n : Int64) : Int64 := Id.run do
+def tri (n : Int64) : Int64 := Id.run do
   if n <= 0 then
     return 0
   return n + (tri (n - 1))
+termination_by Hiss.trips 0 n
+decreasing_by all_goals hiss_down
 
-partial def both_pos (n : Int64) (m : Int64) : Int64 := Id.run do
+def both_pos (n : Int64) (m : Int64) : Int64 := Id.run do
   if (n > 0) && (m > 0) then
     return (both_pos (n - 1) m) + 1
   return n
+termination_by Hiss.trips 0 n
+decreasing_by all_goals hiss_down
 
-partial def guarded (n : UInt16) : UInt16 := Id.run do
+def guarded (n : UInt16) : UInt16 := Id.run do
   if !(n != 0) then
     return 7
   return (guarded (n - 1)) + 2
+termination_by Hiss.bits n
+decreasing_by all_goals hiss_to_zero
 
-partial def in_range (n : Int32) : Int32 := Id.run do
+def in_range (n : Int32) : Int32 := Id.run do
   if (n < 1) || (n > 1000) then
     return 0
   return n + (in_range (n - 1))
+termination_by Hiss.trips 0 n
+decreasing_by all_goals hiss_down
 
-partial def doubling (n : Int64) : Int64 := Id.run do
+def doubling (n : Int64) : Int64 := Id.run do
   if n >= 5 then
     return 1
   else
     return (doubling (n + 1)) * 2
+termination_by Hiss.trips n 5
+decreasing_by all_goals hiss_up
 
-partial def joined (n : Int64) : Int64 := Id.run do
+def joined (n : Int64) : Int64 := Id.run do
   let mut t : Int64 := 0
   if n <= 0 then
     return 0
@@ -478,8 +496,10 @@ partial def joined (n : Int64) : Int64 := Id.run do
   else
     t := 2
   return t + (joined (n - 1))
+termination_by Hiss.trips 0 n
+decreasing_by all_goals hiss_down
 
-partial def not_recursive (n : Int64) : Int64 := Id.run do
+def not_recursive (n : Int64) : Int64 := Id.run do
   return n + 1
 
 partial def fib (n : Int64) : Int64 := Id.run do

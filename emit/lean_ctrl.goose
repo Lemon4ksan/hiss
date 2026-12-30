@@ -49,10 +49,11 @@ struct EmitCtx {
     rec_offs:  i32[>..]&,
     rec_lens:  i32[>..]&,
     // The function's result type, an `Option` of which such a loop gives
-    // back for a `return` in it; and whether such loops may be written in
-    // the function (rec_loops_allowed).
-    ret_ty: u8[>..]&,
-    rec_ok: bool = false,
+    // back for a `return` in it; whether such loops may be written in the
+    // function (rec_loops_allowed); and its plan.
+    ret_ty:   u8[>..]&,
+    rec_ok:   bool = false,
+    plan_idx: i32  = -1,
 }
 
 fn ec_set_err(ec: EmitCtx&, msg: const u8[:]) {

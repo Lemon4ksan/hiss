@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Counted loops (goose_spec.md §6.4): the `while` loops hiss writes as a
-// `for` over their trips or as a recursion Lean proves terminating. A shape
-// is taken only where its measure follows from the code: a counter stepped
-// by one toward a bound the loop leaves alone. Every other loop is written
-// as before.
+// Counted loops and decreasing recursion (goose_spec.md §6.4, §7.8): the
+// `while` loops hiss writes as a `for` over their trips or as a recursion
+// Lean proves terminating, and the recursive functions it writes with
+// `termination_by`. A shape is taken only where its measure follows from
+// the code: a counter stepped by one toward a bound the loop leaves alone,
+// an argument counted down under a guard. Every other loop and recursion
+// is written as before.
 
 import std;
 import model.db;
@@ -34,6 +36,20 @@ struct CountedLoop {
     bound: i32 = -1,
     rest:  i32 = -1,
     adj:   i64 = 0,
+}
+
+// What a recursive function's termination rests on (fn_rec_measure).
+const REC_PARTIAL: u8 = 0; // nothing hiss sees: `partial def`, as before
+const REC_PLAIN:   u8 = 1; // no call back into itself: a plain `def`
+const REC_DOWN:    u8 = 2; // an argument counted down by one above `lit`
+const REC_UP:      u8 = 3; // an argument counted up by one below `lit`
+const REC_ZERO:    u8 = 4; // an argument counted down by one, not at zero
+const REC_REM:     u8 = 5; // an argument replaced by a remainder by it
+
+struct RecMeasure {
+    kind:  u8  = 0,
+    param: i32 = -1,
+    lit:   i64 = 0,
 }
 
 // The value of an integer literal written in decimal, or a character, or
@@ -434,4 +450,313 @@ fn loop_state_vars(
         out.push(nm);
     }
     return out.len > 0;
+}
+
+// --- Recursion --------------------------------------------------------
+
+// Whether the function at `idx` is reached again from a function it calls
+// other than itself: a cycle of several functions, which hiss writes as
+// `partial def`s.
+fn in_wider_cycle(st: const AnalysisState&, idx: i32) -> bool {
+    var seen:  bool[>..] = [];
+    var stack: i32[>..]  = [];
+    for i in st.plans.len { seen.push(false); }
+    let cs = st.plans[idx].callee_start;
+    for k in st.plans[idx].callee_count {
+        let t = st.callees[add_i32(cs, k)];
+        if t >= 0 && t < st.plans.len && t != idx && !seen[t] { seen[t] = true; stack.push(t); }
+    }
+    for step in add_i64(st.plans.len, 1) {
+        guard stack.len > 0 else { break; }
+        let cur = stack[dec_i64(stack.len)];
+        let _ = stack.pop();
+        let c0 = st.plans[cur].callee_start;
+        for k in st.plans[cur].callee_count {
+            let t = st.callees[add_i32(c0, k)];
+            if t == idx { return true; }
+            if t >= 0 && t < st.plans.len && !seen[t] { seen[t] = true; stack.push(t); }
+        }
+    }
+    return false;
+}
+
+recursive fn collect_self_calls(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, idx: i32, out: i32[>..]&) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    let k = db.nodes[node_id].kind;
+    if (k == AstKind.CallExpr || k == AstKind.UfcsCallExpr) && find_plan_by_node(db, st, node_id) == idx {
+        out.push(node_id);
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        collect_self_calls(db, st, child, idx, out);
+        child = db.nodes[child].next;
+    }
+}
+
+// What a guard says of the parameter `name`: a bound below it (`lo <
+// name`), above it (`name < hi`), or that it is not zero. A fact is the
+// comparison of the parameter with a literal, its negation, or one of the
+// conjuncts of an `&&` that holds (of a `||` that does not).
+struct GuardFacts {
+    has_lo:  bool = false,
+    lo:      i64  = 0,
+    has_hi:  bool = false,
+    hi:      i64  = 0,
+    nonzero: bool = false,
+}
+
+fn add_lo(f: GuardFacts&, v: i64) {
+    if !f.has_lo || v > f.lo { f.lo = v; }
+    f.has_lo = true;
+}
+
+fn add_hi(f: GuardFacts&, v: i64) {
+    if !f.has_hi || v < f.hi { f.hi = v; }
+    f.has_hi = true;
+}
+
+// A comparison with its operands swapped: `a < b` as `b > a`.
+fn flip_cmp(op: u8) -> u8 {
+    if op == TOK_LT { return TOK_GT; }
+    if op == TOK_GT { return TOK_LT; }
+    if op == TOK_LE { return TOK_GE; }
+    if op == TOK_GE { return TOK_LE; }
+    return op;
+}
+
+// The comparison that holds where `op` does not: `a < b` as `a >= b`.
+fn negate_cmp(op: u8) -> u8 {
+    if op == TOK_LT { return TOK_GE; }
+    if op == TOK_GE { return TOK_LT; }
+    if op == TOK_GT { return TOK_LE; }
+    if op == TOK_LE { return TOK_GT; }
+    if op == TOK_EQ { return TOK_NE; }
+    if op == TOK_NE { return TOK_EQ; }
+    return op;
+}
+
+// One comparison of the parameter with a literal, `holds` or not: read as
+// `name OP v`, a bound below it, above it, or that it is not zero.
+fn add_cmp_fact(db: const CompilerDb&, cmp: i32, holds: bool, name: const u8[:], ty: TyKind, f: GuardFacts&) {
+    let l = db.nodes[cmp].first;
+    let r = if l >= 0 { db.nodes[l].next } else { -1 };
+    guard l >= 0 && r >= 0 else { return; }
+    let left = is_plain_ident(db, l, name);
+    guard left || is_plain_ident(db, r, name) else { return; }
+    let v, ok = literal_value(db, if left { r } else { l });
+    guard ok else { return; }
+    let lo_t, hi_t = int_ty_range(ty);
+    guard v >= lo_t && v <= hi_t else { return; }
+    let op0 = if left { db.nodes[cmp].op_tok } else { flip_cmp(db.nodes[cmp].op_tok) };
+    let op = if holds { op0 } else { negate_cmp(op0) };
+    if op == TOK_GT { add_lo(f, v); }
+    if op == TOK_GE && v > lo_t { add_lo(f, sub_i64(v, 1)); }
+    if op == TOK_LT { add_hi(f, v); }
+    if op == TOK_LE && v < hi_t { add_hi(f, add_i64(v, 1)); }
+    if op == TOK_NE && v == 0 { f.nonzero = true; }
+}
+
+recursive fn add_cond_facts(db: const CompilerDb&, cond: i32, holds: bool, name: const u8[:], ty: TyKind, f: GuardFacts&) {
+    guard cond >= 0 && cond < db.nodes.len else { return; }
+    let k = db.nodes[cond].kind;
+    let op = db.nodes[cond].op_tok;
+    if k == AstKind.UnaryExpr && op == TOK_BANG {
+        add_cond_facts(db, db.nodes[cond].first, !holds, name, ty, f);
+        return;
+    }
+    guard k == AstKind.BinaryExpr else { return; }
+    if (op == TOK_ANDAND && holds) || (op == TOK_OROR && !holds) {
+        let a = db.nodes[cond].first;
+        add_cond_facts(db, a, holds, name, ty, f);
+        if a >= 0 { add_cond_facts(db, db.nodes[a].next, holds, name, ty, f); }
+        return;
+    }
+    if op == TOK_LT || op == TOK_LE || op == TOK_GT || op == TOK_GE || op == TOK_EQ || op == TOK_NE {
+        add_cmp_fact(db, cond, holds, name, ty, f);
+    }
+}
+
+// Whether hiss writes a condition as it is, as the `if` Lean's
+// termination proof reads: it calls nothing and cannot abort.
+fn plain_cond(db: const CompilerDb&, st: const AnalysisState&, cond: i32) -> bool {
+    guard cond >= 0 && !node_may_abort(db, st, cond) else { return false; }
+    return !subtree_has_kind(db, cond, AstKind.CallExpr) && !subtree_has_kind(db, cond, AstKind.UfcsCallExpr);
+}
+
+// The guards of the statements before `c` in its block: a `guard`'s
+// condition, where its else leaves (hiss writes the statements after any
+// other guard to run whether it holds or not), and the negation of an
+// `if`'s whose only branch returns.
+fn add_earlier_facts(db: const CompilerDb&, st: const AnalysisState&, c: i32, name: const u8[:], ty: TyKind, f: GuardFacts&) {
+    var s = db.nodes[c].prev;
+    for back in db.nodes.len {
+        guard s >= 0 && s < db.nodes.len else { break; }
+        let sc = db.nodes[s].first;
+        let k = db.nodes[s].kind;
+        let leaves = sc >= 0 && !block_may_fall(db, db.nodes[sc].next);
+        if k == AstKind.GuardStmt && leaves && plain_cond(db, st, sc) { add_cond_facts(db, sc, true, name, ty, f); }
+        if k == AstKind.IfStmt && plain_cond(db, st, sc) {
+            let tb = db.nodes[sc].next;
+            if tb >= 0 && db.nodes[tb].next < 0 && block_returns(db, tb) { add_cond_facts(db, sc, false, name, ty, f); }
+        }
+        s = db.nodes[s].prev;
+    }
+}
+
+// The guards a call is under, from its statement up to the function's
+// body: the conditions of the `if`s it is in a branch of, and in each
+// block, those of the `guard`s before it and of the `if`s before it that
+// return (add_earlier_facts). Each is a plain condition, which hiss writes
+// as the `if` Lean's termination proof reads.
+fn call_guard_facts(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    call_n: i32,
+    body_n: i32,
+    name:   const u8[:],
+    ty:     TyKind,
+) -> GuardFacts {
+    var f = GuardFacts {};
+    var c = call_n;
+    for step in db.nodes.len {
+        let p = db.nodes[c].parent;
+        guard p >= 0 && p < db.nodes.len else { break; }
+        if db.nodes[p].kind == AstKind.IfStmt {
+            let cond_n = db.nodes[p].first;
+            let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+            let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
+            if (c == then_n || c == else_n) && plain_cond(db, st, cond_n) {
+                add_cond_facts(db, cond_n, c == then_n, name, ty, f);
+            }
+        }
+        if db.nodes[p].kind == AstKind.Block { add_earlier_facts(db, st, c, name, ty, f); }
+        if p == body_n { break; }
+        c = p;
+    }
+    return f;
+}
+
+// The argument a call passes at the `pos`-th parameter, or -1.
+fn call_arg_at(db: const CompilerDb&, call_n: i32, pos: i32) -> i32 {
+    var a = db.nodes[call_n].first;
+    for i in pos {
+        guard a >= 0 else { return -1; }
+        a = db.nodes[a].next;
+    }
+    return a;
+}
+
+fn count_children(db: const CompilerDb&, node_id: i32) -> i32 {
+    var n: i32 = 0;
+    var c = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard c >= 0 && c < db.nodes.len else { break; }
+        n = inc_i32(n);
+        c = db.nodes[c].next;
+    }
+    return n;
+}
+
+// How an argument moves the parameter `name`: `name - 1` (-1), `name + 1`
+// (1), `x % name` (2, a remainder by it), anything else (0).
+fn arg_step(db: const CompilerDb&, arg: i32, name: const u8[:]) -> i32 {
+    guard arg >= 0 && db.nodes[arg].kind == AstKind.BinaryExpr else { return 0; }
+    let op = db.nodes[arg].op_tok;
+    let l = db.nodes[arg].first;
+    let r = if l >= 0 { db.nodes[l].next } else { -1 };
+    guard l >= 0 && r >= 0 else { return 0; }
+    if op == TOK_MOD { return if is_plain_ident(db, r, name) && is_plain_ident(db, l, "") { 2 } else { 0 }; }
+    guard is_plain_ident(db, l, name) && is_unit_lit(db, r) else { return 0; }
+    if op == TOK_MINUS { return -1; }
+    if op == TOK_PLUS { return 1; }
+    return 0;
+}
+
+// The measure the calls at `calls` give the parameter `param` (the
+// `pos`-th): each counts it down by one under a guard giving a bound below
+// it (the least of them is the measure's), or one that it is not zero;
+// each counts it up under a bound above it; or each passes a remainder by
+// it.
+fn param_measure(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    body_n: i32,
+    param:  i32,
+    pos:    i32,
+    calls:  const i32[:],
+) -> RecMeasure {
+    var m = RecMeasure { kind: REC_PARTIAL, param: param };
+    let name = trim_ascii_ws(text_of(db, db.nodes[param].span));
+    let sp = db.nodes[param].aux_span;
+    let td = parse_type_desc(db, text_of(db, sp), sp.file_id);
+    let ty = td.kind;
+    guard is_int_ty(ty) && !td.is_ref && !is_mut_ref_param(td) else { return m; }
+    var step: i32 = 0;
+    var all_lo = true;
+    var all_hi = true;
+    var all_nonzero = true;
+    var lo: i64 = 0;
+    var hi: i64 = 0;
+    for ci in calls.len {
+        let s = arg_step(db, call_arg_at(db, calls[ci], pos), name);
+        guard s != 0 && (ci == 0 || s == step) else { return m; }
+        step = s;
+        if s == 2 { continue; }
+        let f = call_guard_facts(db, st, calls[ci], body_n, name, ty);
+        if !f.has_lo { all_lo = false; } else if ci == 0 || f.lo < lo { lo = f.lo; }
+        if !f.has_hi { all_hi = false; } else if ci == 0 || f.hi > hi { hi = f.hi; }
+        if !(f.nonzero || (f.has_lo && f.lo >= 0)) { all_nonzero = false; }
+    }
+    if step == 2 { m.kind = REC_REM; return m; }
+    if step == 1 && all_hi { m.kind = REC_UP; m.lit = hi; return m; }
+    if step == -1 && all_lo { m.kind = REC_DOWN; m.lit = lo; return m; }
+    if step == -1 && all_nonzero { m.kind = REC_ZERO; return m; }
+    return m;
+}
+
+// What the recursive function at `idx` terminates by (goose_spec.md
+// §7.8): no call back into itself (REC_PLAIN); or one parameter that is
+// neither written nor declared again in its body, which every call back
+// into it moves toward a bound by one under a guard, or replaces by a
+// remainder by it. A function of a wider cycle stays REC_PARTIAL.
+fn fn_rec_measure(db: const CompilerDb&, st: const AnalysisState&, idx: i32) -> RecMeasure {
+    var m = RecMeasure {};
+    guard idx >= 0 && idx < st.plans.len && !in_wider_cycle(st, idx) else { return m; }
+    let fn_node = st.plans[idx].fn_node;
+    let body_n = st.plans[idx].body_node;
+    guard body_n >= 0 else { return m; }
+    var calls: i32[>..] = [];
+    collect_self_calls(db, st, body_n, idx, calls);
+    if calls.len == 0 {
+        m.kind = REC_PLAIN;
+        return m;
+    }
+    var nparams: i32 = 0;
+    var c = db.nodes[fn_node].first;
+    for step in db.nodes.len {
+        guard c >= 0 && c < db.nodes.len else { break; }
+        if db.nodes[c].kind == AstKind.ParamDecl { nparams = inc_i32(nparams); }
+        c = db.nodes[c].next;
+    }
+    for ci in calls.len {
+        guard db.nodes[calls[ci]].kind == AstKind.CallExpr && count_children(db, calls[ci]) == nparams else { return m; }
+    }
+    var written: u8[..64][>..] = [];
+    collect_written_names(db, st, body_n, written);
+    var pos: i32 = 0;
+    var p = db.nodes[fn_node].first;
+    for step in db.nodes.len {
+        guard p >= 0 && p < db.nodes.len else { break; }
+        if db.nodes[p].kind == AstKind.ParamDecl {
+            let name = trim_ascii_ws(text_of(db, db.nodes[p].span));
+            if !str_in_list(written, name) && !subtree_declares_name(db, body_n, name) {
+                let pm = param_measure(db, st, body_n, p, pos, calls[..]);
+                if pm.kind != REC_PARTIAL { return pm; }
+            }
+            pos = inc_i32(pos);
+        }
+        p = db.nodes[p].next;
+    }
+    return m;
 }
