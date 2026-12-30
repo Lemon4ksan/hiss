@@ -2914,7 +2914,7 @@ fn write_fn_def(
     var rec_offs:         i32[>..]  = [];
     var rec_lens:         i32[>..]  = [];
     var ret_ty:           u8[>..]   = [];
-    let use_io = st.allow_io && fn_uses_io(db, plan.body_node);
+    let use_io = st.allow_io && (fn_uses_io(db, plan.body_node) || cycle_uses_io(db, st, plan.cycle));
     let rm = rec_def_kind(db, st, plan, plan_idx, use_io);
     var ec = EmitCtx {
         tmp_counter:      0,
@@ -2944,7 +2944,7 @@ fn write_fn_def(
         ret_ty:           ret_ty,
         plan_idx:         plan_idx,
     };
-    let is_partial = rm.kind == REC_PARTIAL;
+    let is_partial = rm.kind == REC_PARTIAL || plan.cycle >= 0;
     ec.rec_ok = !use_io && !is_partial && !subtree_has_kind(db, plan.body_node, AstKind.DeferStmt);
     out.append(if is_partial { "partial def " } else { "def " });
     let ns_col = fn_has_emitted_ns_collision(db, st, plan.fn_sym);
@@ -3481,6 +3481,88 @@ fn fn_is_io_entry_main(db: const CompilerDb&, st: const AnalysisState&, plan: co
     return !fn_has_emitted_ns_collision(db, st, plan.fn_sym);
 }
 
+// A function hiss could not write after all (write_fn_def false), with
+// the reason it gave, at the function's declaration.
+fn write_emit_skip(db: const CompilerDb&, p: const FnPlan, reason: const u8[:], out: u8[>..]&, diags: u8[>..]&) {
+    var ov = p;
+    copy_bounded_str(ov.skip_reason, reason);
+    ov.skip_line = db.nodes[p.fn_node].span.line;
+    ov.skip_col = db.nodes[p.fn_node].span.col;
+    write_skip_entry(db, ov, out, diags);
+}
+
+// Under --io, whether a function of the call cycle `cycle` prints: each of
+// them calls it, through the others, so all are written in `IO`.
+fn cycle_uses_io(db: const CompilerDb&, st: const AnalysisState&, cycle: i32) -> bool {
+    guard st.allow_io && cycle >= 0 else { return false; }
+    for i in st.plans.len {
+        if st.plans[i].cycle == cycle && plan_is_written(st, i as i32) && fn_uses_io(db, st.plans[i].body_node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether the function at `pi` comes last of its call cycle in
+// topological order: the cycle is written there, after each function its
+// functions call outside it.
+fn cycle_ends_at(st: const AnalysisState&, pi: i32) -> bool {
+    let c = st.plans[pi].cycle;
+    for i in st.plans.len {
+        if st.plans[i].cycle == c && plan_is_written(st, i as i32) && st.plans[i].topo_order > st.plans[pi].topo_order {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A call cycle of several functions (FnPlan.cycle) as one `mutual` block
+// of `partial def`s, in declaration order, so that each may call those
+// written after it (goose_spec.md §7.8). Where one of them cannot be
+// written, none is: each calls it, through the others.
+fn write_cycle_defs(
+    db:          const CompilerDb&,
+    st:          const AnalysisState&,
+    cycle:       i32,
+    out:         u8[>..]&,
+    diags:       u8[>..]&,
+    has_io_main: bool&,
+) -> bool {
+    var mutual:  u8[>..] = [];
+    var err_buf: u8[>..] = [];
+    var failed:  i32     = -1;
+    mutual.append("mutual\n");
+    for i in st.plans.len {
+        if st.plans[i].cycle != cycle || !plan_is_written(st, i as i32) { continue; }
+        var fn_buf: u8[>..] = [];
+        if !write_fn_def(db, st, st.plans[i], i as i32, fn_buf, err_buf) {
+            failed = i as i32;
+            break;
+        }
+        mutual.append(fn_buf[..]);
+        mutual.append("\n");
+        if fn_is_io_entry_main(db, st, st.plans[i]) { has_io_main = true; }
+    }
+    if failed < 0 {
+        out.append(mutual[..]);
+        out.append("end\n\n");
+        return true;
+    }
+    let failed_name = trim_ascii_ws(text_of(db, db.nodes[st.plans[failed].fn_node].span));
+    for i in st.plans.len {
+        if st.plans[i].cycle != cycle || !plan_is_written(st, i as i32) { continue; }
+        if i == failed {
+            write_emit_skip(db, st.plans[i], err_buf[..], out, diags);
+        } else {
+            var ov = st.plans[i];
+            ov.skipped = false;
+            mark_skip_callee(ov, "calls skipped fn ", failed_name, db.nodes[ov.fn_node].span);
+            write_skip_entry(db, ov, out, diags);
+        }
+    }
+    return false;
+}
+
 fn emit_lean_module(
     db:          const CompilerDb&,
     st:          AnalysisState&,
@@ -3554,6 +3636,12 @@ fn emit_lean_module(
     var has_io_main = false;
     for ti in st.topo.len {
         let p = st.plans[st.topo[ti]];
+        if p.cycle >= 0 {
+            if cycle_ends_at(st, st.topo[ti]) && !write_cycle_defs(db, st, p.cycle, out, diags, has_io_main) {
+                any_skipped = true;
+            }
+            continue;
+        }
         fn_buf.clear();
         err_buf.clear();
         if write_fn_def(db, st, p, st.topo[ti], fn_buf, err_buf) {
@@ -3562,11 +3650,7 @@ fn emit_lean_module(
             if fn_is_io_entry_main(db, st, p) { has_io_main = true; }
         } else {
             any_skipped = true;
-            var ov = p;
-            copy_bounded_str(ov.skip_reason, err_buf[..]);
-            ov.skip_line = db.nodes[p.fn_node].span.line;
-            ov.skip_col = db.nodes[p.fn_node].span.col;
-            write_skip_entry(db, ov, out, diags);
+            write_emit_skip(db, p, err_buf[..], out, diags);
         }
     }
     out.append("end ");

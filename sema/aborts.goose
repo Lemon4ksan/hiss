@@ -37,6 +37,10 @@ struct FnPlan {
     is_simd:          bool      = false,
     has_float:        bool      = false,
     uses_long_return: bool      = false,
+    // A function of a call cycle of several functions (find_cycles): the
+    // least plan index among them, all written in one `mutual` block; -1
+    // otherwise.
+    cycle: i32 = -1,
     // A skip plan_views found while callees were being collected, made
     // once they are (apply_view_skips).
     view_skip:   bool      = false,
@@ -5073,6 +5077,84 @@ recursive fn dfs_topo(st: AnalysisState&, idx: i32) {
     st.topo.push(idx);
 }
 
+// Whether the function at `i` is written: selected and not skipped.
+fn plan_is_written(st: const AnalysisState&, i: i32) -> bool {
+    return i >= 0 && i < st.plans.len && st.plans[i].selected && !st.plans[i].skipped;
+}
+
+// The call cycles of several functions among those written (goose_spec.md
+// §7.8): the strongly connected components of their call graph, by
+// Tarjan's algorithm. Each function of one is recursive, whichever of
+// them the keyword marks, and gets FnPlan.cycle.
+fn find_cycles(st: AnalysisState&) {
+    var index:    i32[>..]  = [];
+    var low:      i32[>..]  = [];
+    var on_stack: bool[>..] = [];
+    var stack:    i32[>..]  = [];
+    for i in st.plans.len {
+        index.push(-1);
+        low.push(-1);
+        on_stack.push(false);
+    }
+    var counter: i32 = 0;
+    for i in st.plans.len {
+        if plan_is_written(st, i as i32) && index[i] < 0 {
+            visit_cycles(st, i as i32, index, low, on_stack, stack, counter);
+        }
+    }
+}
+
+recursive fn visit_cycles(
+    st:       AnalysisState&,
+    v:        i32,
+    index:    i32[>..]&,
+    low:      i32[>..]&,
+    on_stack: bool[>..]&,
+    stack:    i32[>..]&,
+    counter:  i32&,
+) {
+    index[v] = counter;
+    low[v] = counter;
+    counter = inc_i32(counter);
+    stack.push(v);
+    on_stack[v] = true;
+    let cs = st.plans[v].callee_start;
+    for k in st.plans[v].callee_count {
+        let w = st.callees[add_i32(cs, k)];
+        if !plan_is_written(st, w) { continue; }
+        if index[w] < 0 {
+            visit_cycles(st, w, index, low, on_stack, stack, counter);
+            low[v] = min(low[v], low[w]);
+        } else if on_stack[w] {
+            low[v] = min(low[v], index[w]);
+        }
+    }
+    if low[v] == index[v] { pop_cycle(st, v, on_stack, stack); }
+}
+
+// Pops the component Tarjan's stack holds from its root `v` up, and marks
+// it a cycle where it has several functions: FnPlan.cycle, the least plan
+// index in it.
+fn pop_cycle(st: AnalysisState&, v: i32, on_stack: bool[>..]&, stack: i32[>..]&) {
+    var start = dec_i64(stack.len);
+    for step in stack.len {
+        if start <= 0 || stack[start] == v { break; }
+        start = dec_i64(start);
+    }
+    let n = sub_i64(stack.len, start);
+    var least = v;
+    for k in n { least = min(least, stack[add_i64(start, k)]); }
+    for k in n {
+        let m = stack[add_i64(start, k)];
+        on_stack[m] = false;
+        if n > 1 {
+            st.plans[m].cycle = least;
+            st.plans[m].is_recursive = true;
+        }
+    }
+    stack.resize(start);
+}
+
 fn assign_may_abort(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
     if (db.nodes[node_id].flags & ASSIGN_FLAG_INDEX) != 0 { return true; }
     let op = db.nodes[node_id].op_tok;
@@ -5357,6 +5439,7 @@ fn analyze_functions_mono(
     fill_node_abort_cache(db, st);
     for i in st.plans.len { st.plans[i].visit_state = 0; }
     for i in st.plans.len { dfs_topo(st, i as i32); }
+    find_cycles(st);
 }
 
 fn analyze_functions(db: const CompilerDb&, st: AnalysisState&, filter_csv: const u8[:]) {
