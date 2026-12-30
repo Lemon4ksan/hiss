@@ -25,8 +25,9 @@
   signed `+`/`-`/`*`/unary `-`/`/`.
 - [x] Selective translation (`--fn <glob,...>`) with transitive callee closure
   and cross-file `--follow-imports` / `--root`.
-- [x] Tagged `enum` payloads, recursion via `partial def`, and canonical
-  parameter-type overload mangling (`name_arity` / type suffixes).
+- [x] Tagged `enum` payloads, recursion via `partial def` (a call cycle of
+  several functions as one `mutual` block), and canonical parameter-type
+  overload mangling (`name_arity` / type suffixes).
 - [x] `simd fn` and `inline fn` modifiers, generic function monomorphization
   (e.g. `encode_blocks<u8[128]>` → `encode_blocks__u8_128`), `default<T>()`,
   `StringLit` / `"""..."""` raw strings, multi-return destructuring assignment,
@@ -35,8 +36,11 @@
   types) and opt-in `--io` flag for `print`.
 - [x] Full `hex.goose` translation (10/10 functions under `--strict`, including
   5 monomorphized block specializations).
-- [ ] Recursion termination/fuel modes (`termination_by` / explicit `fuel`),
-  `extern fn` bodies, and `coro fn` lowering.
+- [x] Counted `while` loops as a `for` over their trips or a `let rec` with
+  `termination_by`, and recursion with a decreasing argument as a `def` with
+  `termination_by` (`Hiss.trips`, `Hiss.bits`, `Hiss.Step`).
+- [ ] Termination of the other shapes (a `decreases` measure, explicit
+  `fuel`), `extern fn` bodies, and `coro fn` lowering.
 
 ## Phase 2: Arrays, slices, and proof obligations
 
