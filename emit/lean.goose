@@ -1184,10 +1184,64 @@ fn pop_for_ref_writeback(ec: EmitCtx&) {
     }
 }
 
+// A loop over the indices of the array a `for` iterates, `x` the element
+// read at each iteration (`let mut` with `is_mut`) and `i` its index:
+// `for _hN in [0 : (xs).size] do`, over the length the loop starts with.
+// Its index's name is put in `idx_t`.
+fn write_for_index_head(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    bn:      const u8[:],
+    iname:   const u8[:],
+    is_mut:  bool,
+    depth:   i32,
+    out:     u8[>..]&,
+    idx_t:   u8[..64]&,
+) {
+    let iter_n = db.nodes[node_id].first;
+    var iv: u8[>..] = [];
+    emit_cond_val(db, st, ec, iter_n, depth, out, iv);
+    write_tmp_name(ec, idx_t);
+    write_indent(out, depth);
+    out.append("for ");
+    out.append(idx_t[..]);
+    out.append(" in [0 : (");
+    out.append(iv[..]);
+    out.append(").size] do\n");
+    write_indent(out, add_i32(depth, 1));
+    out.append(if is_mut { "let mut " } else { "let " });
+    write_lean_ident(out, bn);
+    out.append(" := ");
+    if ec.in_abort_fn {
+        out.append("(← Hiss.get ");
+        out.append(iv[..]);
+        out.append(" (Int64.ofNat ");
+        out.append(idx_t[..]);
+        out.append("))\n");
+    } else {
+        out.append("(");
+        out.append(iv[..]);
+        out.append(").getD ");
+        out.append(idx_t[..]);
+        out.append(" default\n");
+    }
+    if iname.len > 0 && iname != "_" {
+        write_indent(out, add_i32(depth, 1));
+        out.append("let ");
+        write_lean_ident(out, iname);
+        out.append(" : Int64 := Int64.ofNat ");
+        out.append(idx_t[..]);
+        out.append("\n");
+    }
+}
+
 // `for &x in xs` (or `for &x, i in xs`) whose body writes `x`: a loop over
 // the indices, `x` a mutable copy of the element, written back to `xs` at
 // the end of each iteration and before each exit from it. The sema allows
-// it over a variable or field path only.
+// it over a variable or field path only, whose length the body leaves
+// alone, and which the body does not name otherwise.
 fn write_for_ref_loop(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1201,42 +1255,7 @@ fn write_for_ref_loop(
     let iter_n = db.nodes[node_id].first;
     let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
     var idx_t: u8[..64] = [];
-    {
-        var iv: u8[>..] = [];
-        emit_cond_val(db, st, ec, iter_n, depth, out, iv);
-        write_tmp_name(ec, idx_t);
-        write_indent(out, depth);
-        out.append("for ");
-        out.append(idx_t[..]);
-        out.append(" in [0 : (");
-        out.append(iv[..]);
-        out.append(").size] do\n");
-        write_indent(out, add_i32(depth, 1));
-        out.append("let mut ");
-        write_lean_ident(out, bn);
-        out.append(" := ");
-        if ec.in_abort_fn {
-            out.append("(← Hiss.get ");
-            out.append(iv[..]);
-            out.append(" (Int64.ofNat ");
-            out.append(idx_t[..]);
-            out.append("))\n");
-        } else {
-            out.append("(");
-            out.append(iv[..]);
-            out.append(").getD ");
-            out.append(idx_t[..]);
-            out.append(" default\n");
-        }
-        if iname.len > 0 && iname != "_" {
-            write_indent(out, add_i32(depth, 1));
-            out.append("let ");
-            write_lean_ident(out, iname);
-            out.append(" : Int64 := Int64.ofNat ");
-            out.append(idx_t[..]);
-            out.append("\n");
-        }
-    }
+    write_for_index_head(db, st, ec, node_id, bn, iname, true, depth, out, idx_t);
     ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
     push_str_list(ec.wb_buf, ec.wb_offs, ec.wb_lens, idx_t[..]);
     push_str_list(ec.wb_buf, ec.wb_offs, ec.wb_lens, bn);
@@ -1244,6 +1263,29 @@ fn write_for_ref_loop(
     ec.wb_loops.push(ec.loop_defer_marks.len as i32);
     write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false, dec_i64(ec.wb_nodes.len));
     pop_for_ref_writeback(ec);
+    let _ = ec.loop_defer_marks.pop();
+}
+
+// A `for` over an array whose body writes it (for_reads_in_place): Goose
+// reads each element at its iteration (goose_spec.md §6.5), so a loop over
+// the indices reads it there, over the length the loop starts with, which
+// the sema allows only where the body leaves it alone.
+fn write_for_in_place_loop(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    bn:      const u8[:],
+    iname:   const u8[:],
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let iter_n = db.nodes[node_id].first;
+    let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
+    var idx_t: u8[..64] = [];
+    write_for_index_head(db, st, ec, node_id, bn, iname, false, depth, out, idx_t);
+    ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
+    write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false);
     let _ = ec.loop_defer_marks.pop();
 }
 
@@ -1267,6 +1309,10 @@ fn write_for_elem_loop(
     let iname = if is_idx { trim_ascii_ws(iraw) } else { "" };
     if (flags & FOR_FLAG_REF) != 0 && bn != "_" && field_path_root(db, iter_n) >= 0 && subtree_writes_root(db, st, body_n, bn, WRITES_ANY_ASSIGN) {
         write_for_ref_loop(db, st, ec, node_id, bn, iname, depth, out);
+        return;
+    }
+    if bn != "_" && for_reads_in_place(db, st, node_id) {
+        write_for_in_place_loop(db, st, ec, node_id, bn, iname, depth, out);
         return;
     }
     if is_idx {

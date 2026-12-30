@@ -128,6 +128,17 @@ Where the right-hand side may abort otherwise than out of bounds (a division,
 reports it. Where both can only fail out of bounds, either order gives
 `.outOfBounds`, and there is no check.
 
+A `for` over an array iterates it in place (§6.5): each element is read at
+its iteration, and a resizable or limited array's length before each
+iteration, while Lean's `for x in xs do` iterates the `Array` it starts with.
+Where the body writes the array, the loop goes over the indices and reads each
+element there (`for _h0 in [0 : (xs).size] do let x := (← Hiss.get xs ...)`).
+That needs a variable or field path whose length the body leaves alone; a body
+that grows or shrinks the array, or writes an element or a slice expression it
+walks, skips the function. A `for &x` loop writes `x` back at the end of each
+iteration, where Goose writes through it at once, so a body that names the
+array otherwise (but for its length) skips it too.
+
 ## Repository layout for downstream proofs
 
 `hiss` keeps `lean/Hiss/` (core Prelude and tests), `lean/HissTests/` (golden

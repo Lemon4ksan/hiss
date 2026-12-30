@@ -2348,6 +2348,260 @@ fn check_for_ref_target(db: const CompilerDb&, st: const AnalysisState&, plan: F
     return false;
 }
 
+// Places (goose_spec.md §9.2): a variable, a field path, an element, as
+// text (`xs`, `p.a`, `xs[`, the index left out), and whether a write to one
+// may reach another's storage.
+
+// Whether the place `p` is `prefix` or lies in it: `p.a` and `xs[` lie in
+// `p` and `xs`.
+fn path_has_prefix(p: const u8[:], prefix: const u8[:]) -> bool {
+    guard prefix.len > 0 && p.len >= prefix.len && p[..prefix.len] == prefix else { return false; }
+    return p.len == prefix.len || p[prefix.len] == '.' || p[prefix.len] == '[';
+}
+
+// Whether two places may share storage: one lies in the other.
+fn places_overlap(a: const u8[:], b: const u8[:]) -> bool {
+    return path_has_prefix(a, b) || path_has_prefix(b, a);
+}
+
+// Appends the place an expression names, a variable, a field path, or an
+// element of one (`xs[`, and `xs[` for `xs[i].f`); false for any other
+// expression.
+recursive fn append_place_text(db: const CompilerDb&, node_id: i32, out: u8[>..]&) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.Ident {
+        out.append(trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+        return true;
+    }
+    guard k == AstKind.FieldExpr || k == AstKind.IndexExpr else { return false; }
+    guard append_place_text(db, db.nodes[node_id].first, out) else { return false; }
+    guard out.len == 0 || out[dec_i64(out.len)] != '[' else { return true; }
+    if k == AstKind.IndexExpr {
+        out.append("[");
+    } else {
+        out.append(".");
+        out.append(trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span)));
+    }
+    return true;
+}
+
+// The place of the assignment target at `start` in `lhs` (an element up to
+// its `[`), and where the next target starts (next_assign_target).
+fn next_assign_place(lhs: const u8[:], start: i64) -> const u8[:], i64 {
+    var depth: i32 = 0;
+    for i in sub_i64(inc_i64(lhs.len), start) {
+        let at = add_i64(start, i);
+        let b: u8 = if at < lhs.len { lhs[at] } else { ',' };
+        if b == '(' || b == '[' { depth = inc_i32(depth); }
+        else if (b == ')' || b == ']') && depth > 0 { depth = dec_i32(depth); }
+        else if b == ',' && depth == 0 {
+            let t = trim_ascii_ws(lhs[start..at]);
+            let open = slice_find(t, "[");
+            return if open >= 0 { t[..inc_i64(open)] } else { t }, inc_i64(at);
+        }
+    }
+    return "", inc_i64(lhs.len);
+}
+
+// Whether writing the place `w` writes into `path` (places_overlap), or,
+// with `resizes`, may change the length of the array at `path`: `w` is the
+// array or holds it, and is no element.
+fn write_reaches_place(w: const u8[:], path: const u8[:], resizes: bool) -> bool {
+    return if resizes { path_has_prefix(path, w) } else { places_overlap(w, path) };
+}
+
+// Whether an assignment writes into `path` (write_reaches_place).
+fn assign_writes_place(db: const CompilerDb&, node_id: i32, path: const u8[:], resizes: bool) -> bool {
+    let lhs = text_of(db, db.nodes[node_id].span);
+    var at: i64 = 0;
+    for step in inc_i64(lhs.len) {
+        guard at <= lhs.len else { break; }
+        let t, next = next_assign_place(lhs, at);
+        if t.len > 0 && write_reaches_place(t, path, resizes) { return true; }
+        at = next;
+    }
+    return false;
+}
+
+// Whether a buffer method writes into `path`; with `resizes`, one that may
+// change its length (any but `move_from`). Growing an array (`push`,
+// `append`) writes none of the elements it held, nor a place in one.
+fn buf_method_writes_place(db: const CompilerDb&, node_id: i32, path: const u8[:], resizes: bool) -> bool {
+    let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    guard is_buf_ufcs_name(name) && (!resizes || name != "move_from") else { return false; }
+    var r: u8[>..] = [];
+    guard append_place_text(db, db.nodes[node_id].first, r) && write_reaches_place(r[..], path, resizes) else { return false; }
+    let grows = name == "push" || name == "append";
+    return resizes || !grows || !(path.len > r.len && path_has_prefix(path, r[..]) && path[r.len] == '[');
+}
+
+// Whether a call passes `path`, or a place it lies in or that lies in it,
+// to a mutable reference parameter; with `resizes`, to one that is no
+// slice, through which the callee may change its length.
+fn call_arg_writes_place(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, path: const u8[:], resizes: bool) -> bool {
+    var p = mut_ref_call_params(db, st, node_id);
+    var a = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        if is_mut_ref_param_node(db, p) {
+            let sp = db.nodes[p].aux_span;
+            let is_slice = dest_is_slice(parse_type_desc(db, text_of(db, sp), sp.file_id));
+            var r: u8[>..] = [];
+            if append_place_text(db, a, r) && write_reaches_place(r[..], path, resizes) && !(resizes && is_slice) {
+                return true;
+            }
+        }
+        p = db.nodes[p].next;
+        a = db.nodes[a].next;
+    }
+    return false;
+}
+
+// Whether a `for &x` loop over a place that may share `path`'s storage
+// writes `x`.
+fn for_ref_writes_place(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, path: const u8[:]) -> bool {
+    let binder = for_ref_binder(db, node_id);
+    guard binder.len > 0 else { return false; }
+    let iter_n = db.nodes[node_id].first;
+    var r: u8[>..] = [];
+    guard append_place_text(db, iter_n, r) && places_overlap(r[..], path) else { return false; }
+    return subtree_writes_root(db, st, db.nodes[iter_n].next, binder, WRITES_ANY_ASSIGN);
+}
+
+// The variable a place names first (`p` of `p.a`).
+fn place_root_text(path: const u8[:]) -> const u8[:] {
+    for i in path.len {
+        if path[i] == '.' || path[i] == '[' { return path[..i]; }
+    }
+    return path;
+}
+
+// Whether a subtree writes into the place `path` or a place sharing its
+// storage: an assignment, a buffer method, a mutable reference argument, a
+// `for &x` loop whose body writes `x`. With `resizes`, only what may change
+// the length of the array at `path`: an assignment or a buffer method (but
+// `move_from`) of it or of what holds it, a mutable reference argument
+// holding it that is no slice. Names count whatever scope declares them,
+// so a write to another variable of the same name counts too.
+recursive fn subtree_writes_place(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    node_id: i32,
+    path:    const u8[:],
+    resizes: bool,
+) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len && path.len > 0 else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.AssignStmt && assign_writes_place(db, node_id, path, resizes) { return true; }
+    if k == AstKind.UfcsCallExpr && buf_method_writes_place(db, node_id, path, resizes) { return true; }
+    if (k == AstKind.CallExpr || k == AstKind.UfcsCallExpr) && call_arg_writes_place(db, st, node_id, path, resizes) {
+        return true;
+    }
+    if k == AstKind.ForStmt {
+        if !resizes && for_ref_writes_place(db, st, node_id, path) { return true; }
+        // The body's name is the binder's, not the variable's.
+        if for_ref_binder(db, node_id) == place_root_text(path) {
+            return subtree_writes_place(db, st, db.nodes[node_id].first, path, resizes);
+        }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_writes_place(db, st, child, path, resizes) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// A `for` over an array iterates it in place (goose_spec.md §6.5): an
+// element is read at its iteration, so a write the body makes to a later
+// element is seen, and a resizable or limited array's length is read
+// before each iteration, so the body's growth adds iterations and its
+// shrinking ends them. Lean's `for x in xs do` iterates the `Array` it
+// starts with. Where the body writes the array, hiss reads each element at
+// its iteration (for_reads_in_place, an index loop over the length it
+// starts with), over a variable or field path whose length the body leaves
+// alone. Any other such loop skips the function.
+
+// Whether an array kind's length can change (goose_spec.md §3.3): a
+// resizable or limited array's.
+fn array_len_may_change(ak: ArrayKind) -> bool {
+    return ak == ArrayKind.Grow || ak == ArrayKind.GrowShrink || ak == ArrayKind.Bounded || ak == ArrayKind.StaticCap;
+}
+
+// The storage a `for` over an array walks, as a place: the variable or
+// field path it iterates, an element's, a slice expression's array; false
+// for a range, or a temporary (a call's result, a literal).
+fn for_walk_place(db: const CompilerDb&, node_id: i32, out: u8[>..]&) -> bool {
+    guard (db.nodes[node_id].flags & FOR_FLAG_ELEM) != 0 else { return false; }
+    let iter_n = db.nodes[node_id].first;
+    guard iter_n >= 0 && iter_n < db.nodes.len else { return false; }
+    let seq = if db.nodes[iter_n].kind == AstKind.SliceExpr { db.nodes[iter_n].first } else { iter_n };
+    return append_place_text(db, seq, out);
+}
+
+// Whether a `for` over an array reads each element at its iteration, as
+// Goose does (goose_spec.md §6.5): its body writes the variable or field
+// path it iterates.
+fn for_reads_in_place(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    var path: u8[>..] = [];
+    guard for_walk_place(db, node_id, path) && field_path_root(db, db.nodes[node_id].first) >= 0 else { return false; }
+    let iter_n = db.nodes[node_id].first;
+    return subtree_writes_place(db, st, db.nodes[iter_n].next, path[..], false);
+}
+
+// Whether a subtree names the variable `name` other than for its length
+// (`name.len`), which a `for &x` loop leaves alone.
+recursive fn subtree_reads_besides_len(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    if db.nodes[node_id].kind == AstKind.Ident && trim_ascii_ws(text_of(db, db.nodes[node_id].span)) == name {
+        let p = db.nodes[node_id].parent;
+        let of_len = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.FieldExpr
+            && trim_ascii_ws(text_of(db, db.nodes[p].aux_span)) == "len";
+        return !of_len;
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_reads_besides_len(db, child, name) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// A `for` over an array whose body writes it (for_reads_in_place): over a
+// variable or field path, and of a length the body leaves alone. A `for &x`
+// loop whose body writes `x` writes it back at the end of each iteration
+// (write_for_ref_loop), where Goose writes through it at once: its body
+// may not name the array otherwise.
+fn check_for_in_place(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
+    var path: u8[>..] = [];
+    guard for_walk_place(db, node_id, path) else { return true; }
+    let iter_n = db.nodes[node_id].first;
+    let body_n = db.nodes[iter_n].next;
+    let sp = db.nodes[node_id].span;
+    let binder = for_ref_binder(db, node_id);
+    if binder.len > 0 && field_path_root(db, iter_n) >= 0 && subtree_writes_root(db, st, body_n, binder, WRITES_ANY_ASSIGN) {
+        let root = place_root_text(path[..]);
+        if subtree_reads_besides_len(db, body_n, root) || subtree_writes_root(db, st, body_n, root, WRITES_ANY_ASSIGN) {
+            mark_skip_callee(plan, "array named in a for &x loop that writes its binder: ", root, sp);
+            return false;
+        }
+        return true;
+    }
+    guard subtree_writes_place(db, st, body_n, path[..], false) else { return true; }
+    if field_path_root(db, iter_n) < 0 {
+        mark_skip_callee(plan, "for over an array its body writes, not a variable or field: ", path[..], sp);
+        return false;
+    }
+    if array_len_may_change(db.nodes[iter_n].array_kind) && subtree_writes_place(db, st, body_n, path[..], true) {
+        mark_skip_callee(plan, "for over an array its body grows or shrinks: ", path[..], sp);
+        return false;
+    }
+    return true;
+}
+
 fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let sp = db.nodes[node_id].span;
     if db.nodes[node_id].op_tok == TOK_REBIND {
@@ -2507,6 +2761,7 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     if k == AstKind.LetDecl { return check_let_constraint(db, st, plan, node_id); }
     if k == AstKind.AssignStmt { return check_assign_stmt(db, st, plan, node_id); }
     if k == AstKind.ForStmt && !check_for_ref_target(db, st, plan, node_id) { return false; }
+    if k == AstKind.ForStmt && !check_for_in_place(db, st, plan, node_id) { return false; }
     if k == AstKind.IndexExpr || k == AstKind.SliceExpr {
         let base = db.nodes[node_id].first;
         if base < 0 || !is_slice_or_buf_ty(db.nodes[base].ty_kind) {
