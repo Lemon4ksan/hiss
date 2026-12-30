@@ -12,6 +12,14 @@ const LEX_ERR_UNTERM_COMMENT: u8 = 1;
 const LEX_ERR_UNTERM_STR:     u8 = 2;
 const LEX_ERR_BAD_ESCAPE:     u8 = 3;
 const LEX_ERR_BAD_NUMBER:     u8 = 4;
+const LEX_ERR_BINARY_NUMBER:  u8 = 5;
+const LEX_ERR_NUMBER_RANGE:   u8 = 6;
+const LEX_ERR_CHAR_LEN:       u8 = 7;
+const LEX_ERR_RAW_OPEN:       u8 = 8;
+const LEX_ERR_RAW_CLOSE:      u8 = 9;
+const LEX_ERR_RAW_MARGIN:     u8 = 10;
+const LEX_ERR_ILLEGAL_CHAR:   u8 = 11;
+const LEX_ERR_HEX_RANGE:      u8 = 12;
 
 struct LexCursor {
     file_id:  i32 = 0,
@@ -23,6 +31,7 @@ struct LexCursor {
     err_pos:  i64 = 0,
     err_line: i32 = 1,
     err_col:  i32 = 1,
+    err_byte: u8  = 0,
 }
 
 fn lex_set_err(c: LexCursor&, code: u8, pos: i64, line: i32, col: i32) {
@@ -63,13 +72,8 @@ fn is_hex_byte(b: u8) -> bool {
     return is_digit_byte(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F');
 }
 
-fn is_bin_byte(b: u8) -> bool {
-    return b == '0' || b == '1';
-}
-
 fn is_digit_for_base(b: u8, base: u8) -> bool {
     if base == 16 { return is_hex_byte(b); }
-    if base == 2 { return is_bin_byte(b); }
     return is_digit_byte(b);
 }
 
@@ -283,33 +287,87 @@ fn scan_exponent(src: const u8[:], c: LexCursor&, start_pos: i64, start_line: i3
     }
 }
 
+// Whether `e` at `pos` starts a decimal exponent: digits after it, or a sign
+// and digits. Otherwise the number ends before it (`1else`), as in goose.
+fn at_decimal_exponent(src: const u8[:], pos: i64) -> bool {
+    let b = lex_byte_at(src, pos);
+    guard b == 'e' || b == 'E' else { return false; }
+    let s = lex_byte_at(src, inc_i64(pos));
+    if is_digit_byte(s) { return true; }
+    return (s == '+' || s == '-') && is_digit_byte(lex_byte_at(src, add_i64(pos, 2)));
+}
+
+fn digit_value(b: u8) -> u64 {
+    if is_digit_byte(b) { return b - '0'; }
+    if b >= 'a' && b <= 'f' { return b - 'a' + 10; }
+    return b - 'A' + 10;
+}
+
+// Whether an integer literal's digits, `_` aside, make a value of at most
+// 64 bits: goose rejects a larger one (goose_spec.md §2).
+fn int_digits_fit_u64(digits: const u8[:], base: u64) -> bool {
+    var v: u64 = 0;
+    for b in digits {
+        if b == '_' { continue; }
+        let d = digit_value(b);
+        guard v <= (18446744073709551615 - d) / base else { return false; }
+        v = v * base + d;
+    }
+    return true;
+}
+
+// A keyword goose reads after an operand, which a number may run into
+// (`1as u8`, `guard n == 0else`, `return 1from f`): the number ends before it.
+fn ends_number(word: const u8[:]) -> bool {
+    return word == "as" || word == "else" || word == "from";
+}
+
+// A name run into a number's digits is no part of goose's number, nor a
+// token goose allows after one: `0b101` (Goose has no binary literals),
+// `12ab`. The name is taken into the literal, which is an error.
+fn scan_number_suffix(src: const u8[:], c: LexCursor&, start_pos: i64, start_line: i32, start_col: i32) {
+    guard is_ident_cont(lex_byte_at(src, c.pos)) else { return; }
+    let word_pos = c.pos;
+    var word_end = c.pos;
+    for step in sub_i64(src.len, c.pos) {
+        guard is_ident_cont(lex_byte_at(src, word_end)) else { break; }
+        word_end = inc_i64(word_end);
+    }
+    let word = lex_slice(src, word_pos, word_end);
+    if ends_number(word) { return; }
+    let binary = lex_slice(src, start_pos, word_pos) == "0" && (slice_starts_with(word, "b") || slice_starts_with(word, "B"));
+    lex_set_err(c, if binary { LEX_ERR_BINARY_NUMBER } else { LEX_ERR_BAD_NUMBER }, start_pos, start_line, start_col);
+    lex_step_n(src, c, sub_i64(word_end, word_pos));
+}
+
+// `0x` or `0X` before a number's digits: base 16, else 10.
+fn scan_number_base(src: const u8[:], c: LexCursor&) -> u8 {
+    guard lex_byte_at(src, c.pos) == '0' else { return 10; }
+    let nxt = lex_byte_at(src, inc_i64(c.pos));
+    guard nxt == 'x' || nxt == 'X' else { return 10; }
+    lex_step_n(src, c, 2);
+    return 16;
+}
+
 fn scan_number(src: const u8[:], c: LexCursor&) -> Token {
     let start_pos = c.pos;
     let start_line = c.line;
     let start_col = c.col;
-    var base: u8 = 10;
+    let base = scan_number_base(src, c);
     var is_float = false;
-    if lex_byte_at(src, c.pos) == '0' {
-        let nxt = lex_byte_at(src, inc_i64(c.pos));
-        if nxt == 'x' || nxt == 'X' {
-            base = 16;
-            lex_step_n(src, c, 2);
-        } else if nxt == 'b' || nxt == 'B' {
-            base = 2;
-            lex_step_n(src, c, 2);
-        }
-    }
+    let digits_pos = c.pos;
     let int_digits = scan_digit_run(src, c, base, start_pos, start_line, start_col);
     if int_digits == 0 {
         lex_set_err(c, LEX_ERR_BAD_NUMBER, start_pos, start_line, start_col);
     }
-    if lex_byte_at(src, c.pos) == '.' && is_digit_for_base(lex_byte_at(src, inc_i64(c.pos)), base) && base != 2 {
+    let digits_end = c.pos;
+    if lex_byte_at(src, c.pos) == '.' && is_digit_for_base(lex_byte_at(src, inc_i64(c.pos)), base) {
         is_float = true;
         lex_step_one(src, c);
         scan_digit_run(src, c, base, start_pos, start_line, start_col);
     }
     let exp_b = lex_byte_at(src, c.pos);
-    if base == 10 && (exp_b == 'e' || exp_b == 'E') {
+    if base == 10 && at_decimal_exponent(src, c.pos) {
         is_float = true;
         scan_exponent(src, c, start_pos, start_line, start_col);
     } else if base == 16 && (exp_b == 'p' || exp_b == 'P') {
@@ -318,16 +376,118 @@ fn scan_number(src: const u8[:], c: LexCursor&) -> Token {
     } else if base == 16 && is_float {
         lex_set_err(c, LEX_ERR_BAD_NUMBER, start_pos, start_line, start_col);
     }
-    if is_ident_cont(lex_byte_at(src, c.pos)) {
-        lex_set_err(c, LEX_ERR_BAD_NUMBER, start_pos, start_line, start_col);
-        let rem = sub_i64(src.len, c.pos);
-        for step in rem {
-            if !is_ident_cont(lex_byte_at(src, c.pos)) { break; }
-            lex_step_one(src, c);
-        }
+    if !is_float && !int_digits_fit_u64(lex_slice(src, digits_pos, digits_end), base) {
+        lex_set_err(c, if base == 16 { LEX_ERR_HEX_RANGE } else { LEX_ERR_NUMBER_RANGE }, start_pos, start_line, start_col);
     }
+    scan_number_suffix(src, c, start_pos, start_line, start_col);
     let kind = if is_float { TOK_FLOAT } else { TOK_NUMBER };
     return Token { kind: kind, span: make_lex_span(c, start_pos, start_line, start_col) };
+}
+
+fn at_raw_quotes(src: const u8[:], pos: i64) -> bool {
+    return lex_byte_at(src, pos) == '"' && lex_byte_at(src, inc_i64(pos)) == '"' && lex_byte_at(src, add_i64(pos, 2)) == '"';
+}
+
+fn is_blank_line(line: const u8[:]) -> bool {
+    for b in line {
+        guard b == ' ' || b == '\t' || b == '\r' else { return false; }
+    }
+    return true;
+}
+
+fn is_indentation(s: const u8[:]) -> bool {
+    for b in s {
+        guard b == ' ' || b == '\t' else { return false; }
+    }
+    return true;
+}
+
+// Whether a """ string, `pos` just past its opening quotes, spans lines:
+// nothing but spaces and tabs before the end of the opening line.
+fn raw_string_spans_lines(src: const u8[:], pos: i64) -> bool {
+    var p = pos;
+    for step in sub_i64(src.len, pos) {
+        let b = lex_byte_at(src, p);
+        guard b == ' ' || b == '\t' || b == '\r' else { break; }
+        p = inc_i64(p);
+    }
+    return lex_byte_at(src, p) == '\n';
+}
+
+// The rest of a """ string on one line: its text lies between the quotes,
+// which no line break may (goose_spec.md §2).
+fn scan_raw_line(src: const u8[:], c: LexCursor&) -> bool {
+    for step in sub_i64(src.len, c.pos) {
+        guard c.pos < src.len else { break; }
+        if at_raw_quotes(src, c.pos) {
+            lex_step_n(src, c, 3);
+            return true;
+        }
+        if lex_byte_at(src, c.pos) == '\n' {
+            lex_set_err(c, LEX_ERR_RAW_OPEN, c.pos, c.line, c.col);
+        }
+        lex_step_one(src, c);
+    }
+    return false;
+}
+
+// Where the line holding `pos` starts.
+fn line_start_of(src: const u8[:], pos: i64) -> i64 {
+    var p = pos;
+    for step in pos {
+        guard p > 0 && lex_byte_at(src, dec_i64(p)) != '\n' else { break; }
+        p = dec_i64(p);
+    }
+    return p;
+}
+
+// One line of a multi-line """ string, the cursor at its start: unless it is
+// blank, it starts with the margin, the indentation of the closing quotes.
+fn scan_raw_text_line(src: const u8[:], c: LexCursor&, margin: const u8[:], check: bool) {
+    var e = c.pos;
+    for step in sub_i64(src.len, c.pos) {
+        guard e < src.len && lex_byte_at(src, e) != '\n' else { break; }
+        e = inc_i64(e);
+    }
+    let line = lex_slice(src, c.pos, e);
+    if check && !slice_starts_with(line, margin) && !is_blank_line(line) {
+        lex_set_err(c, LEX_ERR_RAW_MARGIN, c.pos, c.line, c.col);
+    }
+    lex_step_n(src, c, inc_i64(sub_i64(e, c.pos)));
+}
+
+// The rest of a """ string over lines (goose_spec.md §2): the opening quotes
+// end their line, the closing ones start theirs after nothing but
+// indentation, and each line between that is not blank starts with it.
+fn scan_raw_lines(src: const u8[:], c: LexCursor&) -> bool {
+    var close: i64 = -1;
+    for i in sub_i64(src.len, c.pos) {
+        if at_raw_quotes(src, add_i64(c.pos, i)) {
+            close = add_i64(c.pos, i);
+            break;
+        }
+    }
+    guard close >= 0 else {
+        lex_step_n(src, c, sub_i64(src.len, c.pos));
+        return false;
+    }
+    let margin_at = line_start_of(src, close);
+    let margin = lex_slice(src, margin_at, close);
+    let margin_ok = is_indentation(margin);
+    for step in sub_i64(close, c.pos) {
+        let b = lex_byte_at(src, c.pos);
+        lex_step_one(src, c);
+        if b == '\n' { break; }
+    }
+    for step in sub_i64(margin_at, c.pos) {
+        guard c.pos < margin_at else { break; }
+        scan_raw_text_line(src, c, margin, margin_ok);
+    }
+    if !margin_ok {
+        lex_set_err(c, LEX_ERR_RAW_CLOSE, c.pos, c.line, c.col);
+    }
+    lex_step_n(src, c, add_i64(sub_i64(close, c.pos), 3));
+    return true;
 }
 
 fn scan_raw_string(src: const u8[:], c: LexCursor&) -> Token {
@@ -335,19 +495,7 @@ fn scan_raw_string(src: const u8[:], c: LexCursor&) -> Token {
     let start_line = c.line;
     let start_col = c.col;
     lex_step_n(src, c, 3);
-    var closed = false;
-    let rem = sub_i64(src.len, c.pos);
-    for step in rem {
-        guard c.pos < src.len else { break; }
-        if lex_byte_at(src, c.pos) == '"'
-            && lex_byte_at(src, inc_i64(c.pos)) == '"'
-            && lex_byte_at(src, add_i64(c.pos, 2)) == '"' {
-            lex_step_n(src, c, 3);
-            closed = true;
-            break;
-        }
-        lex_step_one(src, c);
-    }
+    let closed = if raw_string_spans_lines(src, c.pos) { scan_raw_lines(src, c) } else { scan_raw_line(src, c) };
     if !closed {
         lex_set_err(c, LEX_ERR_UNTERM_STR, start_pos, start_line, start_col);
     }
@@ -378,7 +526,8 @@ fn scan_escape(src: const u8[:], c: LexCursor&, start_line: i32, start_col: i32)
     lex_set_err(c, LEX_ERR_BAD_ESCAPE, esc_pos, esc_line, esc_col);
 }
 
-fn scan_quoted(src: const u8[:], c: LexCursor&, quote: u8, kind: u8) -> Token {
+// A string literal, which ends on its line (goose_spec.md §2).
+fn scan_string(src: const u8[:], c: LexCursor&) -> Token {
     let start_pos = c.pos;
     let start_line = c.line;
     let start_col = c.col;
@@ -386,12 +535,12 @@ fn scan_quoted(src: const u8[:], c: LexCursor&, quote: u8, kind: u8) -> Token {
     var closed = false;
     let rem = sub_i64(src.len, c.pos);
     for step in rem {
-        guard c.pos < src.len else { break; }
         let b = lex_byte_at(src, c.pos);
+        guard c.pos < src.len && b != '\n' else { break; }
         lex_step_one(src, c);
         if b == '\\' {
             scan_escape(src, c, start_line, start_col);
-        } else if b == quote {
+        } else if b == '"' {
             closed = true;
             break;
         }
@@ -399,7 +548,43 @@ fn scan_quoted(src: const u8[:], c: LexCursor&, quote: u8, kind: u8) -> Token {
     if !closed {
         lex_set_err(c, LEX_ERR_UNTERM_STR, start_pos, start_line, start_col);
     }
-    return Token { kind: kind, span: make_lex_span(c, start_pos, start_line, start_col) };
+    return Token { kind: TOK_STRING, span: make_lex_span(c, start_pos, start_line, start_col) };
+}
+
+// Past a character literal holding more than one byte: on to its closing
+// quote on the line, if it has one, so that the rest is no tokens.
+fn skip_to_char_close(src: const u8[:], c: LexCursor&) {
+    for step in sub_i64(src.len, c.pos) {
+        let b = lex_byte_at(src, c.pos);
+        guard c.pos < src.len && b != '\n' else { return; }
+        lex_step_one(src, c);
+        if b == '\'' { return; }
+    }
+}
+
+// A character literal: one byte or one escape between quotes, as goose
+// reads it (`'\''`, and `'''` too).
+fn scan_char(src: const u8[:], c: LexCursor&) -> Token {
+    let start_pos = c.pos;
+    let start_line = c.line;
+    let start_col = c.col;
+    lex_step_one(src, c);
+    let b = lex_byte_at(src, c.pos);
+    if c.pos >= src.len || b == '\n' {
+        lex_set_err(c, LEX_ERR_UNTERM_STR, start_pos, start_line, start_col);
+        return Token { kind: TOK_CHAR, span: make_lex_span(c, start_pos, start_line, start_col) };
+    }
+    lex_step_one(src, c);
+    if b == '\\' {
+        scan_escape(src, c, start_line, start_col);
+    }
+    if c.pos < src.len && lex_byte_at(src, c.pos) == '\'' {
+        lex_step_one(src, c);
+    } else {
+        lex_set_err(c, LEX_ERR_CHAR_LEN, start_pos, start_line, start_col);
+        skip_to_char_close(src, c);
+    }
+    return Token { kind: TOK_CHAR, span: make_lex_span(c, start_pos, start_line, start_col) };
 }
 
 fn match_multi_op_long(s4: const u8[:], s3: const u8[:]) -> u8, i64 {
@@ -414,7 +599,6 @@ fn match_multi_op_long(s4: const u8[:], s3: const u8[:]) -> u8, i64 {
 
 fn match_multi_op_pair_a(s2: const u8[:]) -> u8 {
     if s2 == ".=" { return TOK_REBIND; }
-    if s2 == "~=" { return TOK_TILDE_EQ; }
     if s2 == ".." { return TOK_DOTDOT; }
     if s2 == "::" { return TOK_COLONCOLON; }
     if s2 == "->" { return TOK_ARROW; }
@@ -498,8 +682,34 @@ fn scan_operator(src: const u8[:], c: LexCursor&) -> Token {
         return Token { kind: kb, span: make_lex_span(c, start_pos, start_line, start_col) };
     }
     let ks = match_single_op(lex_byte_at(src, c.pos));
+    if ks == TOK_OTHER {
+        return scan_illegal_char(src, c);
+    }
     lex_step_one(src, c);
     return Token { kind: ks, span: make_lex_span(c, start_pos, start_line, start_col) };
+}
+
+// A character goose allows only in strings and comments (`@`, `#`, `$`, a
+// backquote or backslash, a byte that is no ASCII): one token, a UTF-8
+// sequence whole, and an error.
+fn scan_illegal_char(src: const u8[:], c: LexCursor&) -> Token {
+    let start_pos = c.pos;
+    let start_line = c.line;
+    let start_col = c.col;
+    let b = lex_byte_at(src, c.pos);
+    if c.err_code == LEX_ERR_NONE {
+        lex_set_err(c, LEX_ERR_ILLEGAL_CHAR, start_pos, start_line, start_col);
+        c.err_byte = b;
+    }
+    lex_step_one(src, c);
+    if b >= 0xC0 {
+        for step in 3 {
+            let nb = lex_byte_at(src, c.pos);
+            guard c.pos < src.len && nb >= 0x80 && nb < 0xC0 else { break; }
+            lex_step_one(src, c);
+        }
+    }
+    return Token { kind: TOK_OTHER, span: make_lex_span(c, start_pos, start_line, start_col) };
 }
 
 fn scan_next_token(src: const u8[:], c: LexCursor&) -> Token {
@@ -511,15 +721,45 @@ fn scan_next_token(src: const u8[:], c: LexCursor&) -> Token {
         return scan_number(src, c);
     }
     if b == '"' {
-        if lex_byte_at(src, inc_i64(c.pos)) == '"' && lex_byte_at(src, add_i64(c.pos, 2)) == '"' {
+        if at_raw_quotes(src, c.pos) {
             return scan_raw_string(src, c);
         }
-        return scan_quoted(src, c, '"', TOK_STRING);
+        return scan_string(src, c);
     }
     if b == '\'' {
-        return scan_quoted(src, c, '\'', TOK_CHAR);
+        return scan_char(src, c);
     }
     return scan_operator(src, c);
+}
+
+fn lex_err_msg(code: u8) -> const u8[:] {
+    if code == LEX_ERR_UNTERM_COMMENT { return "unterminated block comment"; }
+    if code == LEX_ERR_UNTERM_STR { return "unterminated string or character literal"; }
+    if code == LEX_ERR_BAD_ESCAPE { return "invalid escape sequence"; }
+    if code == LEX_ERR_BINARY_NUMBER { return "invalid numeric literal: Goose has no 0b binary literals"; }
+    if code == LEX_ERR_NUMBER_RANGE { return "integer literal too large for 64 bits"; }
+    if code == LEX_ERR_HEX_RANGE { return "hex literal too large for 64 bits"; }
+    if code == LEX_ERR_CHAR_LEN { return "expected closing ' of character literal"; }
+    if code == LEX_ERR_RAW_OPEN { return "a multi-line string's text starts on the line after its opening \"\"\""; }
+    if code == LEX_ERR_RAW_CLOSE { return "only indentation may come before the closing \"\"\" of a multi-line string"; }
+    if code == LEX_ERR_RAW_MARGIN { return "a line of a multi-line string must start with the indentation of its closing \"\"\""; }
+    return "invalid numeric literal";
+}
+
+// "illegal character: '@'", or the byte's value where it is no printable
+// ASCII.
+fn append_illegal_char_msg(out: u8[>..]&, b: u8) {
+    out.append("illegal character: ");
+    if b > ' ' && b < 127 {
+        out.push('\'');
+        out.push(b);
+        out.push('\'');
+        return;
+    }
+    let hex: const u8[:] = "0123456789abcdef";
+    out.append("byte 0x");
+    out.push(hex[b >> 4]);
+    out.push(hex[b & 15]);
 }
 
 fn flush_lex_err(db: CompilerDb&, c: LexCursor&) {
@@ -531,17 +771,47 @@ fn flush_lex_err(db: CompilerDb&, c: LexCursor&) {
         line:    c.err_line,
         col:     c.err_col,
     };
-    let msg = if c.err_code == LEX_ERR_UNTERM_COMMENT {
-        "unterminated block comment"
-    } else if c.err_code == LEX_ERR_UNTERM_STR {
-        "unterminated string or character literal"
-    } else if c.err_code == LEX_ERR_BAD_ESCAPE {
-        "invalid escape sequence"
+    var msg: u8[>..] = [];
+    if c.err_code == LEX_ERR_ILLEGAL_CHAR {
+        append_illegal_char_msg(msg, c.err_byte);
     } else {
-        "invalid numeric literal"
-    };
-    record_diag(db, sp, msg);
+        msg.append(lex_err_msg(c.err_code));
+    }
+    record_diag(db, sp, msg[..]);
     c.err_code = LEX_ERR_NONE;
+}
+
+// A word goose reads as a keyword before a condition: `assert` in `const
+// assert !c, "..."`, and goose master's `requires !c`.
+fn starts_condition(db: const CompilerDb&, tok_start: i32, i: i32) -> bool {
+    let w = text_of(db, db.tokens[i].span);
+    if w == "requires" { return true; }
+    return w == "assert" && i > tok_start && db.tokens[dec_i32(i)].kind == TOK_CONST;
+}
+
+// Whether goose reads token `i` as the end of an operand, which neither `!`
+// nor `~` may follow, as both only start one: a name, a literal, `)` or `]`.
+// Not `}` or `>`, which also end statements and type arguments.
+fn ends_operand(db: const CompilerDb&, tok_start: i32, i: i32) -> bool {
+    let k = db.tokens[i].kind;
+    if k == TOK_NUMBER || k == TOK_FLOAT || k == TOK_STRING || k == TOK_RAW_STRING || k == TOK_CHAR { return true; }
+    if k == TOK_TRUE || k == TOK_FALSE || k == TOK_NULL || k == TOK_SELF { return true; }
+    if k == TOK_RPAREN || k == TOK_RBRACKET { return true; }
+    return k == TOK_IDENT && !starts_condition(db, tok_start, i);
+}
+
+// `a ~= b`, `x !y`: a `!` or `~` after an operand, where goose expects an
+// operator or the end of the statement (goose_spec.md Appendix D).
+fn check_prefix_operators(db: CompilerDb&, tok_start: i32) {
+    let tok_end = db.tokens.len as i32;
+    for step in sub_i32(tok_end, inc_i32(tok_start)) {
+        let i = add_i32(inc_i32(tok_start), step);
+        let t = db.tokens[i];
+        if (t.kind == TOK_TILDE || t.kind == TOK_BANG) && ends_operand(db, tok_start, dec_i32(i)) {
+            let msg = if t.kind == TOK_TILDE { "';' expected after expression, found '~'" } else { "';' expected after expression, found '!'" };
+            record_diag(db, t.span, msg);
+        }
+    }
 }
 
 fn tokenize_file(db: CompilerDb&, file_id: i32) -> bool {
@@ -568,5 +838,6 @@ fn tokenize_file(db: CompilerDb&, file_id: i32) -> bool {
         db.tokens.push(tok);
     }
     db.files[file_id].tok_count = sub_i32(db.tokens.len as i32, tok_start);
+    check_prefix_operators(db, tok_start);
     return true;
 }

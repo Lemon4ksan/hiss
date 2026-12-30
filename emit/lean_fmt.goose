@@ -599,32 +599,45 @@ fn write_lean_raw_string_lit(out: u8[>..]&, t: const u8[:]) {
         norm.push(inner[i]);
         i = inc_i64(i);
     }
-    if slice_find(norm[..], "\n") < 0 {
+    let body, multi = raw_string_text_lines(norm[..]);
+    if !multi {
         write_raw_bytes_slice(out, norm[..]);
         return;
     }
-    var body = norm[..];
-    if body.len > 0 && body[0] == '\n' { body = body[1..]; }
     var last_nl: i64 = -1;
     for j in body.len {
         if body[j] == '\n' { last_nl = j; }
     }
-    let indent_len = if last_nl >= 0 { sub_i64(dec_i64(body.len), last_nl) } else { 0 };
-    let content = if last_nl >= 0 { body[..last_nl] } else { body };
+    let margin = if last_nl >= 0 { body[inc_i64(last_nl)..] } else { body };
+    let content = if last_nl >= 0 { body[..last_nl] } else { "" };
     var dedented:   u8[>..] = [];
     var line_start: i64     = 0;
     for step in inc_i64(content.len) {
+        guard last_nl >= 0 else { break; }
         let rem = content[line_start..];
         let nl = slice_find(rem, "\n");
         let line_end = if nl >= 0 { add_i64(line_start, nl) } else { content.len };
         let line = content[line_start..line_end];
-        let skip = if indent_len <= line.len { indent_len } else { line.len };
         if line_start > 0 { dedented.push('\n'); }
-        dedented.append(line[skip..]);
+        // A line that does not start with the margin is blank (the lexer
+        // checks it), and holds nothing.
+        if slice_starts_with(line, margin) { dedented.append(line[margin.len..]); }
         if nl < 0 { break; }
         line_start = inc_i64(line_end);
     }
     write_raw_bytes_slice(out, dedented[..]);
+}
+
+// A """ string's lines, past its opening line, where that holds nothing but
+// spaces and tabs: the string spans lines, its text starting on the next
+// one (goose_spec.md §2).
+fn raw_string_text_lines(norm: const u8[:]) -> const u8[:], bool {
+    for i in norm.len {
+        let b = norm[i];
+        if b == '\n' { return norm[inc_i64(i)..], true; }
+        guard b == ' ' || b == '\t' else { return norm, false; }
+    }
+    return norm, false;
 }
 
 fn write_lean_byte_array_lit(out: u8[>..]&, raw: const u8[:]) {

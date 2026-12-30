@@ -161,9 +161,7 @@ fn is_operand_end_tok(k: u8) -> bool {
 fn bin_op_prec(k: u8) -> i32 {
     if k == TOK_OROR { return 1; }
     if k == TOK_ANDAND { return 2; }
-    if k == TOK_EQ || k == TOK_NE || k == TOK_REF_EQ || k == TOK_REF_NE || k == TOK_TILDE_EQ {
-        return 3;
-    }
+    if k == TOK_EQ || k == TOK_NE || k == TOK_REF_EQ || k == TOK_REF_NE { return 3; }
     if k == TOK_LT || k == TOK_LE || k == TOK_GT || k == TOK_GE { return 4; }
     if k == TOK_PIPE { return 5; }
     if k == TOK_CARET { return 6; }
