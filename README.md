@@ -74,9 +74,9 @@ Run `lake update && lake build`. Download prebuilt `linux-x64`, `macos-arm64`, o
 <summary>Supported Goose subset and skipped constructs</summary>
 
 - Types: `bool`, `i8..i64`, `u8..u64`, `void`, multi-returns, value-field `struct`, plain `enum`, scalar `const`, `const u8[:]`, `u8[>..]&`, mutable scalar `T&`.
-- Statements: `let`, `var`, assignments, `++`/`--`, `if`/`else`, `guard ... else`, `for`, `while`, `loop`, `break`, `continue`, `match`, `return`, `assert(c)`.
+- Statements: `let`, `var`, assignments, `++`/`--`, `if`/`else`, `guard c;` and `guard c else { ... }` (the rest of the block inside the `if`), `for`, `while`, `loop`, `break`, `continue`, `match`, `return`, `assert(c)`.
 - Expressions: integer/hex/char/bool literals, unary/binary ops, implicit widening (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`, calls, UFCS.
-- Skipped with stderr diagnostic: generics, overloads, recursion, `defer`, `return from`, floats, externs, `const for`, non-byte indexing, reference rebinding `.=`, field/index assignment.
+- Skipped with stderr diagnostic: generics, overloads, recursion, `defer`, `return from`, floats, externs, `const for`, non-byte indexing, reference rebinding `.=`, field/index assignment, a `break` out of a `block { }` or with a value.
 - Every other declaration left out (a struct or enum of a type hiss does not translate, a constant it cannot declare, a global variable) is listed in the module's header, on stderr and by `hiss check`, which end with a summary line; `--strict` fails on any.
 
 </details>
