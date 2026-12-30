@@ -76,6 +76,23 @@ helpers for `--mode debug`:
   parameter taken by value that holds a slice, or through a slice in a field of
   a value that is neither a mutable reference parameter (whose writes go back
   to its callers) nor such a local.
+- **Arguments that may overlap (§2, §9.1):** Goose has no exclusivity
+  rule, so a callee that writes through one argument changes what another
+  argument viewing the same storage reads, while hiss passes each argument as
+  a value of its own. A function's translation thus means what Goose means
+  where no argument it writes shares storage with another argument, and hiss
+  checks that at each call it translates: a call that may hand a callee
+  writing one argument (a mutable reference parameter) another reaching the
+  same storage skips the function ("arguments that may overlap, one written
+  by the callee", naming both). What an argument reaches is followed, as
+  places (`buf`, `p.data`, `xs[`), through the variable its name is declared
+  as: slice and reference locals and their assignments, locals holding
+  slices and struct values holding one, a variable a callee stores a slice
+  of another argument in, names bound together to one call's results, and
+  `for` binders. A function's own parameters are taken to be apart, which
+  the checks of its callers make true; a write through a holder reaches no
+  `const` slice it holds; and a slice a translated function returns views
+  no growable buffer it writes (slice_ret_avoids_mut_bufs).
 - **Assertions and built-ins:** `assert(c)` lowers to `Hiss.assert c : Res Unit`,
   returning `.error .assertFailed` when `c` is false. `min`, `max`, `div_euclid`,
   `rem`, `abort`, and `panic` map to `Hiss` helpers. `print` stays skipped by
@@ -124,6 +141,10 @@ static roots per specialization (`goose --export-facts` exposes `mut_params`).
   region-per-root pure return tuple.
 - Where roots merge or are inexact, fall back to an explicit memory map keyed
   by region slot.
+
+Until then, each argument is a value of its own, and a call that may hand a
+callee writing one argument another sharing its storage skips the function
+(Semantic model, "Arguments that may overlap").
 
 ## Short-circuit and conditional lowering
 

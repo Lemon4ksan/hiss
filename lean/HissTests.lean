@@ -35,3 +35,5 @@ import HissTests.Gen.AbortOrder
 import HissTests.AbortOrderProps
 import HissTests.Gen.Views
 import HissTests.ViewsProps
+import HissTests.Gen.OverlappingSlices
+import HissTests.OverlappingSlicesProps

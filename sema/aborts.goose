@@ -916,20 +916,6 @@ fn is_alias_sensitive_param(td: TypeDesc) -> bool {
     return is_mut_ref_param(td) || td.kind == TyKind.Struct || is_slice_or_buf_ty(td.kind);
 }
 
-recursive fn subtree_mentions_ident(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
-    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
-    if db.nodes[node_id].kind == AstKind.Ident {
-        return trim_ascii_ws(text_of(db, db.nodes[node_id].span)) == name;
-    }
-    var child = db.nodes[node_id].first;
-    for step in db.nodes.len {
-        guard child >= 0 && child < db.nodes.len else { break; }
-        if subtree_mentions_ident(db, child, name) { return true; }
-        child = db.nodes[child].next;
-    }
-    return false;
-}
-
 // Whether a subtree reads or writes `name`: an identifier, or the target of
 // an assignment (`c.r = 1`), which the parser keeps as text.
 recursive fn subtree_uses_name(db: const CompilerDb&, node_id: i32, name: const u8[:]) -> bool {
@@ -964,53 +950,739 @@ fn check_arm_binder(db: const CompilerDb&, plan: FnPlan&, arm: i32) -> bool {
     return false;
 }
 
-fn collect_body_slice_aliases(db: const CompilerDb&, fn_node: i32, mut_name: const u8[:], aliases: u8[..64][>..]&) {
-    push_unique_name64(aliases, mut_name);
-    var cur = fn_node;
-    for step in db.nodes.len {
-        guard cur >= 0 && cur < db.nodes.len else { break; }
-        if db.nodes[cur].kind == AstKind.LetDecl && db.nodes[cur].first >= 0 {
-            let rhs = db.nodes[cur].first;
-            if db.nodes[rhs].kind == AstKind.SliceExpr {
-                for a in aliases {
-                    if subtree_mentions_ident(db, db.nodes[rhs].first, a[..]) {
-                        push_unique_name64(aliases, trim_ascii_ws(text_of(db, db.nodes[cur].span)));
-                        break;
-                    }
-                }
-            }
+// Arguments that may share storage (goose_spec.md §2, §9.1): Goose has no
+// exclusivity rule, so where a callee writes through one argument, another
+// argument viewing the same storage reads what it wrote, while hiss passes
+// each argument as a value of its own. A call that hands a callee writing
+// one argument (a mutable reference parameter) another that may reach the
+// same storage skips the function (check_call_overlaps). What an argument
+// reaches is found through the variable it names: a slice or reference
+// local, a local holding slices or a struct value holding one, a variable a
+// callee stores a slice in, a name bound with others to one call's results,
+// a `for` binder. hiss translates each function as if its parameters were
+// apart, which the checks of the calls it translates make true.
+
+// A place an argument reaches, as text (append_place_text: `xs`, `p.a`,
+// `xs[` for an element), and the argument's position. An empty place may
+// be anywhere.
+struct ArgPlace {
+    place: u8[..128] = [],
+    arg:   i32       = 0,
+}
+
+// What an argument's places are found through: the locals of the calling
+// function that name other storage, those holding slices, its body, the
+// plans of the functions it calls, and the call checked.
+struct ReachCtx {
+    st:      const AnalysisState&,
+    locals:  ViewLocal[>..]&,
+    holders: SliceHolder[>..]&,
+    body:    i32,
+    fn_node: i32,
+    call:    i32,
+}
+
+// How the places found are written: each followed by `suffix` (a field
+// path or element of what a local names), or with `whole` as its variable,
+// which holds what a slice stored in it views; for argument `arg`. With
+// `writing`, the places a callee may write through the argument, which
+// reach no slice stored in it that is `const`.
+struct ReachOut {
+    suffix:  u8[..128] = [],
+    whole:   bool      = false,
+    arg:     i32       = 0,
+    writing: bool      = false,
+}
+
+// Appends a place found (an empty one: anywhere), as `how` says; one past
+// 128 bytes as its variable, which holds it.
+fn push_reached(out: ArgPlace[>..]&, how: const ReachOut&, place: const u8[:]) {
+    var p = ArgPlace { arg: how.arg, .. };
+    if place.len > 0 {
+        let fits = !how.whole && add_i64(place.len, how.suffix.len) <= 128;
+        copy_bounded_str(p.place, if fits { place } else { place_root_text(place) });
+        if fits {
+            for b in how.suffix { p.place.push(b); }
         }
-        cur = advance_preorder(db, fn_node, cur);
+    }
+    out.push(p);
+}
+
+// Whether a value holds no storage another argument could share: a
+// scalar, a bool or a plain enum.
+fn node_holds_no_storage(db: const CompilerDb&, node_id: i32) -> bool {
+    let tk = db.nodes[node_id].ty_kind;
+    return is_scalar_ty_kind(tk) || tk == TyKind.IntLit || tk == TyKind.Enum;
+}
+
+// Whether the variable at the root of the place `at` names (or `at` itself,
+// for another expression) is a value that may view other storage: a slice,
+// or a struct holding one. A copy of a value holding none is its own.
+fn root_may_view(db: const CompilerDb&, at: i32) -> bool {
+    let r = place_root(db, at);
+    let n = if r >= 0 { r } else { at };
+    if db.nodes[n].array_kind == ArrayKind.Slice { return true; }
+    return db.nodes[n].ty_kind == TyKind.Struct && struct_holds_slice(db, db.nodes[n].ty_sym, 0);
+}
+
+// Whether the place an expression names lies past a slice stored in a
+// field or an element (`b.data`, `b.data[i]`, `rows[i][j]`): the storage
+// is wherever that slice points, which the variable holds.
+recursive fn place_through_held_slice(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    guard k == AstKind.FieldExpr || k == AstKind.IndexExpr else { return false; }
+    if db.nodes[node_id].array_kind == ArrayKind.Slice { return true; }
+    return place_through_held_slice(db, db.nodes[node_id].first);
+}
+
+// Whether two places may share storage: one lies in the other
+// (places_overlap). An empty place may be anywhere.
+fn arg_places_overlap(a: const ArgPlace&, b: const ArgPlace&) -> bool {
+    return a.place.len == 0 || b.place.len == 0 || places_overlap(a.place[..], b.place[..]);
+}
+
+// The `for` loop over an array around `at` whose binder is `name`, the
+// innermost, or -1.
+fn enclosing_for_binding(db: const CompilerDb&, at: i32, name: const u8[:]) -> i32 {
+    var cur = db.nodes[at].parent;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len && db.nodes[cur].kind != AstKind.FnDecl else { return -1; }
+        if db.nodes[cur].kind == AstKind.ForStmt && (db.nodes[cur].flags & FOR_FLAG_ELEM) != 0 && db.nodes[cur].extra_count > 0 {
+            let b = db.nodes[cur].extra_start;
+            if b >= 0 && b < db.nodes.len && trim_ascii_ws(text_of(db, db.nodes[b].span)) == name { return cur; }
+        }
+        cur = db.nodes[cur].parent;
+    }
+    return -1;
+}
+
+// The places a local naming other storage reaches: what its binding gives,
+// and a slice local's assignments (a reference's write through it).
+recursive fn reach_of_view_local(db: const CompilerDb&, ctx: const ReachCtx&, v: const ViewLocal&, depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) {
+    collect_arg_reach(db, ctx, db.nodes[v.decl].first, depth, seen, how, out);
+    guard !v.is_ref else { return; }
+    reach_of_assigns(db, ctx, ctx.body, v.name[..], depth, seen, how, out);
+}
+
+// The places the values assigned to the whole variable `name` in a subtree
+// reach, alone or with other targets (`s, n = f(xs)`).
+recursive fn reach_of_assigns(db: const CompilerDb&, ctx: const ReachCtx&, node_id: i32, name: const u8[:], depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    let lhs = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    if db.nodes[node_id].kind == AstKind.AssignStmt && db.nodes[node_id].op_tok == TOK_ASSIGN
+        && (lhs == name || binds_name_among(lhs, name)) {
+        collect_arg_reach(db, ctx, db.nodes[node_id].first, depth, seen, how, out);
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        reach_of_assigns(db, ctx, child, name, depth, seen, how, out);
+        child = db.nodes[child].next;
     }
 }
 
-fn check_one_mut_ref_alias(
-    db:     const CompilerDb&,
-    plan:   FnPlan&,
-    fn_n:   i32,
-    call_n: i32,
-    i_idx:  i32,
-    name:   const u8[:],
-) -> bool {
-    var aliases: u8[..64][>..] = [];
-    collect_body_slice_aliases(db, plan.fn_node, name, aliases);
-    var p2 = db.nodes[fn_n].first;
-    var a2 = db.nodes[call_n].first;
-    for j in db.nodes.len {
-        guard p2 >= 0 && a2 >= 0 && db.nodes[p2].kind == AstKind.ParamDecl else { break; }
-        if j != i_idx {
-            let p2td = parse_type_desc(db, text_of(db, db.nodes[p2].aux_span), db.nodes[p2].aux_span.file_id);
-            if is_alias_sensitive_param(p2td) {
-                for al in aliases {
-                    if subtree_mentions_ident(db, a2, al[..]) {
-                        mark_skip(plan, "aliased mutable ref argument", db.nodes[a2].span);
-                        return false;
-                    }
-                }
+// Whether values of a struct hold a slice a write through them may reach:
+// a field of a slice type that is not `const`, nor in a `const` field
+// (goose_spec.md §9.5), or of such a struct.
+recursive fn struct_holds_writable_slice(db: const CompilerDb&, sym_id: i32, depth: i32) -> bool {
+    guard depth < 16 && sym_id >= 0 && sym_id < db.symbols.len else { return false; }
+    let node_id = db.symbols[sym_id].decl_node;
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    var f = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        let is_field = db.nodes[f].kind == AstKind.FieldDecl && (db.nodes[f].extra_flags & PARAM_FLAG_CONST_FIELD) == 0;
+        if is_field {
+            let ftd = parse_type_desc(db, text_of(db, db.nodes[f].aux_span), db.nodes[f].aux_span.file_id);
+            if dest_is_slice(ftd) && !ftd.is_const { return true; }
+            if ftd.kind == TyKind.Struct && struct_holds_writable_slice(db, ftd.sym_id, inc_i32(depth)) { return true; }
+        }
+        f = db.nodes[f].next;
+    }
+    return false;
+}
+
+// Whether a write through the variable `name` of a function may reach a
+// slice it holds: its type, as declared or as its `let` takes it, is a
+// struct holding a slice that is not `const`, or an array of such structs;
+// any other type may.
+fn var_holds_writable_slice(db: const CompilerDb&, fn_node: i32, name: const u8[:]) -> bool {
+    var cur = fn_node;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        let k = db.nodes[cur].kind;
+        if (k == AstKind.ParamDecl || k == AstKind.LetDecl) && trim_ascii_ws(text_of(db, db.nodes[cur].span)) == name {
+            let sp = db.nodes[cur].aux_span;
+            let written = trim_ascii_ws(text_of(db, sp)).len > 0;
+            let td = if written { parse_type_desc(db, text_of(db, sp), sp.file_id) } else { unknown_ty() };
+            let kind = if written { td.kind } else { db.nodes[cur].ty_kind };
+            let sym = if written { td.sym_id } else { db.nodes[cur].ty_sym };
+            let of_structs = kind == TyKind.Struct || (written && td.kind == TyKind.Slice && td.elem_kind == TyKind.Struct);
+            return !of_structs || struct_holds_writable_slice(db, sym, 0);
+        }
+        cur = advance_preorder(db, fn_node, cur);
+    }
+    return true;
+}
+
+// Whether a write through the variable `name`, declared at `decl` (a
+// parameter or a `let`; -1: the first of the name), may reach a slice it
+// holds (var_holds_writable_slice).
+fn decl_holds_writable_slice(db: const CompilerDb&, fn_node: i32, decl: i32, name: const u8[:]) -> bool {
+    guard decl >= 0 && (db.nodes[decl].kind == AstKind.ParamDecl || db.nodes[decl].kind == AstKind.LetDecl) else {
+        return var_holds_writable_slice(db, fn_node, name);
+    }
+    return var_holds_writable_slice(db, decl, name);
+}
+
+// The places the slices a local holds reach: what the statement storing
+// them stores (collect_slice_holders), a pushed value or a right-hand side.
+recursive fn reach_of_holder(db: const CompilerDb&, ctx: const ReachCtx&, h: const SliceHolder&, depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) {
+    let stmt = h.stmt;
+    let recv = db.nodes[stmt].first;
+    let val = if db.nodes[stmt].kind == AstKind.UfcsCallExpr && recv >= 0 { db.nodes[recv].next } else { recv };
+    collect_arg_reach(db, ctx, val, depth, seen, how, out);
+}
+
+// Whether the names a `let` or an assignment binds together
+// (`let s, n = f(xs)`, written as text) include `name`.
+fn binds_name_among(lhs: const u8[:], name: const u8[:]) -> bool {
+    guard slice_find(lhs, ",") >= 0 else { return false; }
+    var rest = lhs;
+    for step in inc_i64(lhs.len) {
+        let part, tail, more = split_at_str(rest, ",");
+        if trim_ascii_ws(part) == name { return true; }
+        if !more { break; }
+        rest = tail;
+    }
+    return false;
+}
+
+// The places the values bound to `name` together with other names reach,
+// by `let` or assignment in a subtree, and whether there was one.
+recursive fn reach_of_multi_bound(db: const CompilerDb&, ctx: const ReachCtx&, node_id: i32, name: const u8[:], depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    var found = false;
+    if (k == AstKind.LetDecl || k == AstKind.AssignStmt) && binds_name_among(trim_ascii_ws(text_of(db, db.nodes[node_id].span)), name) {
+        found = true;
+        collect_arg_reach(db, ctx, db.nodes[node_id].first, depth, seen, how, out);
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if reach_of_multi_bound(db, ctx, child, name, depth, seen, how, out) { found = true; }
+        child = db.nodes[child].next;
+    }
+    return found;
+}
+
+// Whether a value of the type `td` (written `ty_text`) holds a slice: a
+// struct holding one, an array of slices or of such structs.
+fn type_holds_slices(db: const CompilerDb&, td: TypeDesc, ty_text: const u8[:]) -> bool {
+    if td.array_kind != ArrayKind.Slice && slice_find(ty_text, "[:]") >= 0 { return true; }
+    let of_structs = td.kind == TyKind.Struct || (td.kind == TyKind.Slice && td.elem_kind == TyKind.Struct);
+    return of_structs && struct_holds_slice(db, td.sym_id, 0);
+}
+
+// Whether the variable `name`, declared at `decl` (a parameter or a `let`;
+// -1: the first of the name in the function `fn_node`), holds slices
+// (type_holds_slices), as declared or as its `let` takes it.
+fn decl_holds_slices(db: const CompilerDb&, fn_node: i32, decl: i32, name: const u8[:]) -> bool {
+    var d = decl;
+    if d < 0 || (db.nodes[d].kind != AstKind.ParamDecl && db.nodes[d].kind != AstKind.LetDecl) {
+        d = -1;
+        var cur = fn_node;
+        for step in db.nodes.len {
+            guard cur >= 0 && cur < db.nodes.len && d < 0 else { break; }
+            let k = db.nodes[cur].kind;
+            if (k == AstKind.ParamDecl || k == AstKind.LetDecl) && trim_ascii_ws(text_of(db, db.nodes[cur].span)) == name { d = cur; }
+            cur = advance_preorder(db, fn_node, cur);
+        }
+    }
+    guard d >= 0 else { return false; }
+    let sp = db.nodes[d].aux_span;
+    let t = trim_ascii_ws(text_of(db, sp));
+    guard t.len == 0 else { return type_holds_slices(db, parse_type_desc(db, t, sp.file_id), t); }
+    return db.nodes[d].ty_kind == TyKind.Struct && struct_holds_slice(db, db.nodes[d].ty_sym, 0);
+}
+
+// Whether a parameter's type holds a slice a callee may store in it: a
+// mutable reference whose referent holds slices (type_holds_slices).
+fn param_may_take_slice(db: const CompilerDb&, p: i32) -> bool {
+    let sp = db.nodes[p].aux_span;
+    let t = text_of(db, sp);
+    let td = parse_type_desc(db, t, sp.file_id);
+    return is_mut_ref_param(td) && !dest_is_slice(td) && type_holds_slices(db, td, t);
+}
+
+// The places of the other arguments of the calls in a subtree that give the
+// variable `name` (a place in it) to a parameter a callee may store a slice
+// in (param_may_take_slice): the slices it may store there view them. The
+// call checked is not one: what its callee stores, its own translation
+// follows.
+recursive fn reach_of_callee_stores(db: const CompilerDb&, ctx: const ReachCtx&, node_id: i32, name: const u8[:], depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    let k = db.nodes[node_id].kind;
+    let is_call = (k == AstKind.CallExpr || k == AstKind.UfcsCallExpr) && node_id != ctx.call;
+    let pidx = if is_call { find_plan_by_node(db, ctx.st, node_id) } else { -1 };
+    if pidx >= 0 && pidx < ctx.st.plans.len && call_stores_into(db, ctx.st, pidx, node_id, name) {
+        var a = db.nodes[node_id].first;
+        for step in db.nodes.len {
+            guard a >= 0 && a < db.nodes.len else { break; }
+            let r = place_root(db, a);
+            let own = r >= 0 && trim_ascii_ws(text_of(db, db.nodes[r].span)) == name;
+            if !own { collect_arg_reach(db, ctx, a, depth, seen, how, out); }
+            a = db.nodes[a].next;
+        }
+    }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        reach_of_callee_stores(db, ctx, child, name, depth, seen, how, out);
+        child = db.nodes[child].next;
+    }
+}
+
+// Whether a call gives a place rooted at the variable `name` to a parameter
+// that a slice may be stored in (param_may_take_slice), and its callee (the
+// plan `pidx`) may store one there (callee_stores_slice).
+fn call_stores_into(db: const CompilerDb&, st: const AnalysisState&, pidx: i32, call: i32, name: const u8[:]) -> bool {
+    var p = db.nodes[st.plans[pidx].fn_node].first;
+    var a = db.nodes[call].first;
+    for step in db.nodes.len {
+        guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        let r = place_root(db, a);
+        if r >= 0 && trim_ascii_ws(text_of(db, db.nodes[r].span)) == name && param_may_take_slice(db, p) {
+            var seen: i32[..8] = [];
+            if callee_stores_slice(db, st, pidx, trim_ascii_ws(text_of(db, db.nodes[p].span)), seen) { return true; }
+        }
+        p = db.nodes[p].next;
+        a = db.nodes[a].next;
+    }
+    return false;
+}
+
+// Whether the function of the plan `pidx` may store in its parameter
+// `pname` a slice of other storage than the parameter's own: a statement
+// storing one there (slice_store_of, a view of `pname` itself aside), or a
+// call giving `pname` on to a parameter its callee may store one in. A
+// function hiss does not see may, and so does one more than 8 calls down;
+// one being looked into (`seen`) adds nothing of its own.
+recursive fn callee_stores_slice(db: const CompilerDb&, st: const AnalysisState&, pidx: i32, pname: const u8[:], seen: i32[..8]&) -> bool {
+    guard pidx >= 0 && pidx < st.plans.len && st.plans[pidx].body_node >= 0 else { return true; }
+    for q in seen {
+        if q == pidx { return false; }
+    }
+    guard seen.len < seen.cap else { return true; }
+    seen.push(pidx);
+    let fn_node = st.plans[pidx].fn_node;
+    let body = st.plans[pidx].body_node;
+    var found = false;
+    var cur = body;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len && !found else { break; }
+        if stmt_stores_slice_into(db, fn_node, cur, pname) { found = true; }
+        let k = db.nodes[cur].kind;
+        let callee = if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr { find_plan_by_node(db, st, cur) } else { -1 };
+        if !found && callee >= 0 && callee < st.plans.len {
+            var p = db.nodes[st.plans[callee].fn_node].first;
+            var a = db.nodes[cur].first;
+            for s2 in db.nodes.len {
+                guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl && !found else { break; }
+                let r = place_root(db, a);
+                let passes = r >= 0 && trim_ascii_ws(text_of(db, db.nodes[r].span)) == pname && param_may_take_slice(db, p);
+                if passes && callee_stores_slice(db, st, callee, trim_ascii_ws(text_of(db, db.nodes[p].span)), seen) { found = true; }
+                p = db.nodes[p].next;
+                a = db.nodes[a].next;
             }
         }
-        p2 = db.nodes[p2].next;
-        a2 = db.nodes[a2].next;
+        cur = advance_preorder(db, body, cur);
+    }
+    let _ = seen.pop();
+    return found;
+}
+
+// Whether a statement of the function `fn_node` stores in the variable
+// `pname` a slice of other storage than its own: one whose place
+// slice_store_of names, as the holders of a function are found.
+fn stmt_stores_slice_into(db: const CompilerDb&, fn_node: i32, stmt: i32, pname: const u8[:]) -> bool {
+    var bases: u8[..128][>..] = [];
+    let none: ViewLocal[>..] = [];
+    guard slice_store_of(db, fn_node, none[..], stmt, bases) == pname else { return false; }
+    for b in bases {
+        if place_root_text(b[..]) != pname { return true; }
+    }
+    return false;
+}
+
+// The `let` or `var` of a function body binding `name` to a struct value
+// that holds a slice, or -1.
+fn slice_value_local(db: const CompilerDb&, body: i32, name: const u8[:]) -> i32 {
+    var cur = body;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        let is_let = db.nodes[cur].kind == AstKind.LetDecl && db.nodes[cur].first >= 0;
+        if is_let && db.nodes[cur].ty_kind == TyKind.Struct && trim_ascii_ws(text_of(db, db.nodes[cur].span)) == name
+            && struct_holds_slice(db, db.nodes[cur].ty_sym, 0) {
+            return cur;
+        }
+        cur = advance_preorder(db, body, cur);
+    }
+    return -1;
+}
+
+// The declaration of `name` in scope at the node `at`: the nearest `let`
+// or `var` before it in an enclosing block, a loop or a match arm binding
+// it, or a parameter of the function; -1 for none (a global, or a node of
+// no function).
+fn decl_in_scope(db: const CompilerDb&, at: i32, name: const u8[:]) -> i32 {
+    var cur = at;
+    for step in db.nodes.len {
+        let parent = db.nodes[cur].parent;
+        guard parent >= 0 && parent < db.nodes.len else { return -1; }
+        let pk = db.nodes[parent].kind;
+        if pk == AstKind.FnDecl {
+            var p = db.nodes[parent].first;
+            for s2 in db.nodes.len {
+                guard p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+                if trim_ascii_ws(text_of(db, db.nodes[p].span)) == name { return p; }
+                p = db.nodes[p].next;
+            }
+            return -1;
+        }
+        if (pk == AstKind.ForStmt || pk == AstKind.MatchArm) && node_declares_name(db, parent, name) { return parent; }
+        var sib = db.nodes[cur].prev;
+        for s3 in db.nodes.len {
+            guard sib >= 0 && sib < db.nodes.len else { break; }
+            if db.nodes[sib].kind == AstKind.LetDecl && node_declares_name(db, sib, name) { return sib; }
+            sib = db.nodes[sib].prev;
+        }
+        cur = parent;
+    }
+    return -1;
+}
+
+// What `seen` holds for a variable being looked into: `#` and its
+// declaration's node, or its name where there is none in scope.
+fn seen_key(decl: i32, name: const u8[:]) -> u8[..64] {
+    var k: u8[..64] = [];
+    guard decl >= 0 else {
+        copy_bounded_str(k, name);
+        return k;
+    }
+    var digits: u8[..16] = [];
+    var n = decl;
+    for step in 16 {
+        digits.push((48 + n % 10) as! u8);
+        n = n / 10;
+        if n == 0 { break; }
+    }
+    k.push('#');
+    for i in digits.len { k.push(digits[dec_i64(sub_i64(digits.len, i))]); }
+    return k;
+}
+
+// Whether a `let` binds a struct value that holds a slice.
+fn is_slice_value_let(db: const CompilerDb&, decl: i32) -> bool {
+    guard decl >= 0 && db.nodes[decl].kind == AstKind.LetDecl && db.nodes[decl].first >= 0 else { return false; }
+    return db.nodes[decl].ty_kind == TyKind.Struct && struct_holds_slice(db, db.nodes[decl].ty_sym, 0);
+}
+
+// The places a place reaches, given as text (`text`, named at the node
+// `at`): through the variable it names, declared where `at` sees it, where
+// that is a local naming other storage, a local holding slices or a struct
+// value holding one, a name bound with others to one call's results, or a
+// `for` binder; else the place itself. `seen` holds the variables being
+// looked into: one met again adds nothing.
+recursive fn reach_of_text(db: const CompilerDb&, ctx: const ReachCtx&, at: i32, text: const u8[:], depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) {
+    let root = place_root_text(text);
+    let rest = text[root.len..];
+    guard depth < 16 && root.len <= 64 else {
+        push_reached(out, how, "");
+        return;
+    }
+    let decl = decl_in_scope(db, at, root);
+    let key = seen_key(decl, root);
+    guard !str_in_list(seen, key[..]) else { return; }
+    // What the variable names, followed by the rest of this place.
+    var sub = ReachOut { whole: how.whole, arg: how.arg, writing: how.writing, .. };
+    if !how.whole && add_i64(rest.len, how.suffix.len) <= 128 {
+        for b in rest { sub.suffix.push(b); }
+        for b in how.suffix { sub.suffix.push(b); }
+    } else {
+        sub.whole = true;
+    }
+    seen.push(key);
+    var found = false;
+    for v in ctx.locals {
+        guard v.name[..] == root && (decl < 0 || v.decl == decl) else { continue; }
+        found = true;
+        reach_of_view_local(db, ctx, v, inc_i32(depth), seen, sub, out);
+    }
+    var held = sub;
+    held.whole = true;
+    let through = !how.writing || decl_holds_writable_slice(db, ctx.fn_node, decl, root);
+    let is_view = found;
+    for h in ctx.holders {
+        let other_let = decl >= 0 && db.nodes[h.stmt].kind == AstKind.LetDecl && h.stmt != decl;
+        guard h.name[..] == root && !other_let else { continue; }
+        if !found { push_reached(out, how, text); }
+        found = true;
+        if through { reach_of_holder(db, ctx, h, inc_i32(depth), seen, held, out); }
+    }
+    // A variable holding slices given to a callee that may store in it a
+    // slice of another argument: what those arguments reach.
+    if through && decl_holds_slices(db, ctx.fn_node, decl, root) {
+        reach_of_callee_stores(db, ctx, ctx.body, root, inc_i32(depth), seen, held, out);
+    }
+    // A struct value holding a slice, a copy of another one too: what its
+    // binding and its assignments hold.
+    let vd = if is_view { -1 } else if decl >= 0 { if is_slice_value_let(db, decl) { decl } else { -1 } } else { slice_value_local(db, ctx.body, root) };
+    if vd >= 0 {
+        if !found { push_reached(out, how, text); }
+        found = true;
+        if through {
+            collect_arg_reach(db, ctx, db.nodes[vd].first, inc_i32(depth), seen, held, out);
+            reach_of_assigns(db, ctx, ctx.body, root, inc_i32(depth), seen, held, out);
+        }
+    }
+    // A name a `let` binds with others to the results of one call: what any
+    // of them may view, and what assignments give it.
+    let multi = decl >= 0 && db.nodes[decl].kind == AstKind.LetDecl && binds_name_among(trim_ascii_ws(text_of(db, db.nodes[decl].span)), root);
+    if !found && root_may_view(db, at) && (multi || decl < 0) {
+        found = true;
+        if multi {
+            collect_arg_reach(db, ctx, db.nodes[decl].first, inc_i32(depth), seen, sub, out);
+            reach_of_assigns(db, ctx, ctx.body, root, inc_i32(depth), seen, sub, out);
+        } else {
+            found = reach_of_multi_bound(db, ctx, ctx.body, root, inc_i32(depth), seen, sub, out);
+        }
+    }
+    let loop_n = if found { -1 } else if decl >= 0 { if db.nodes[decl].kind == AstKind.ForStmt { decl } else { -1 } } else { enclosing_for_binding(db, at, root) };
+    if loop_n >= 0 && (db.nodes[loop_n].flags & FOR_FLAG_ELEM) != 0 {
+        found = true;
+        // A `for &x` binder is an element; a binder by value is a copy of
+        // one, reaching what a slice it is, or holds, views.
+        var elem = ReachOut { arg: how.arg, writing: how.writing, .. };
+        elem.suffix.push('[');
+        let by_ref = (db.nodes[loop_n].flags & FOR_FLAG_REF) != 0;
+        if by_ref || root_may_view(db, at) {
+            collect_arg_reach(db, ctx, db.nodes[loop_n].first, inc_i32(depth), seen, if by_ref { elem } else { held }, out);
+        }
+    }
+    let _ = seen.pop();
+    if !found { push_reached(out, how, text); }
+}
+
+// The places an argument may reach: a variable, field path or element
+// (through the locals naming others, reach_of_text), `&x`, a slice
+// expression's array, the values a literal holds, the branches of a
+// construct choosing between values, a call's arguments (its result may
+// view any of them); none for a value holding no storage.
+recursive fn collect_arg_reach(db: const CompilerDb&, ctx: const ReachCtx&, node_id: i32, depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) {
+    guard node_id >= 0 && node_id < db.nodes.len else { return; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.Ident || k == AstKind.FieldExpr || k == AstKind.IndexExpr {
+        guard !node_holds_no_storage(db, node_id) else { return; }
+        var tb: u8[..128] = [];
+        var ok = false;
+        {
+            var t: u8[>..] = [];
+            ok = append_place_text(db, node_id, t);
+            let p = if place_through_held_slice(db, node_id) || t.len > 128 { place_root_text(t[..]) } else { t[..] };
+            copy_bounded_str(tb, p);
+        }
+        if ok && tb.len > 0 {
+            reach_of_text(db, ctx, node_id, tb[..], depth, seen, how, out);
+        } else {
+            push_reached(out, how, "");
+        }
+        return;
+    }
+    if k == AstKind.UnaryExpr && db.nodes[node_id].op_tok == TOK_AMP {
+        collect_arg_reach(db, ctx, db.nodes[node_id].first, depth, seen, how, out);
+        return;
+    }
+    if k == AstKind.SliceExpr {
+        collect_arg_reach(db, ctx, db.nodes[node_id].first, depth, seen, how, out);
+        return;
+    }
+    let is_call = k == AstKind.CallExpr || k == AstKind.UfcsCallExpr;
+    guard is_call || !node_holds_no_storage(db, node_id) else { return; }
+    if k == AstKind.CallExpr && strip_ns_prefix(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) == "copy" { return; }
+    if is_call && callee_slice_result(db, ctx.st, node_id) {
+        reach_of_slice_result(db, ctx, node_id, depth, seen, how, out);
+        return;
+    }
+    let composite = is_call || k == AstKind.StructLit || k == AstKind.ArrayLit || k == AstKind.IfExpr
+        || k == AstKind.MatchStmt || k == AstKind.MatchArm || k == AstKind.BlockExpr || k == AstKind.Block
+        || k == AstKind.FieldDecl;
+    guard composite else { return; }
+    // An `if`'s condition and a `match`'s scrutinee choose; the rest give.
+    var child = db.nodes[node_id].first;
+    if k == AstKind.IfExpr || k == AstKind.MatchStmt { child = if child >= 0 { db.nodes[child].next } else { -1 }; }
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        collect_arg_reach(db, ctx, child, depth, seen, how, out);
+        child = db.nodes[child].next;
+    }
+}
+
+// The places an argument reaches (collect_arg_reach); a scalar or an enum
+// is passed by reference here, naming its variable.
+fn collect_top_reach(db: const CompilerDb&, ctx: const ReachCtx&, arg: i32, how: const ReachOut&, out: ArgPlace[>..]&) {
+    var seen: u8[..64][>..] = [];
+    let k = db.nodes[arg].kind;
+    let is_place = k == AstKind.Ident || k == AstKind.FieldExpr || k == AstKind.IndexExpr;
+    guard is_place && node_holds_no_storage(db, arg) else {
+        collect_arg_reach(db, ctx, arg, 0, seen, how, out);
+        return;
+    }
+    var t: u8[>..] = [];
+    guard append_place_text(db, arg, t) && t.len <= 128 else {
+        push_reached(out, how, if t.len > 0 { place_root_text(t[..]) } else { "" });
+        return;
+    }
+    reach_of_text(db, ctx, arg, t[..], 0, seen, how, out);
+}
+
+// Whether a call is to a function hiss translates whose first result is a
+// slice and whose other results hold none: the one result
+// slice_ret_avoids_mut_bufs checks.
+fn callee_slice_result(db: const CompilerDb&, st: const AnalysisState&, call: i32) -> bool {
+    let pidx = find_plan_by_node(db, st, call);
+    guard pidx >= 0 && pidx < st.plans.len && st.plans[pidx].ret_count >= 1 else { return false; }
+    let sp = db.nodes[st.plans[pidx].fn_node].aux_span;
+    var rest = trim_ascii_ws(text_of(db, sp));
+    var first = true;
+    for step in inc_i64(rest.len) {
+        let part, tail, has_comma = split_top_type_comma(rest);
+        let td = parse_type_desc(db, part, sp.file_id);
+        let holds = dest_is_slice(td) || td.is_ref || (td.kind == TyKind.Struct && struct_holds_slice(db, td.sym_id, 0));
+        if first && !dest_is_slice(td) { return false; }
+        if !first && holds { return false; }
+        first = false;
+        if !has_comma { break; }
+        rest = tail;
+    }
+    return true;
+}
+
+// The places the slice a call returns (callee_slice_result) may view: its
+// arguments', but for those given a growable buffer parameter, which a
+// slice result of a function hiss translates does not view
+// (slice_ret_avoids_mut_bufs).
+recursive fn reach_of_slice_result(db: const CompilerDb&, ctx: const ReachCtx&, call: i32, depth: i32, seen: u8[..64][>..]&, how: const ReachOut&, out: ArgPlace[>..]&) {
+    let pidx = find_plan_by_node(db, ctx.st, call);
+    var p = db.nodes[ctx.st.plans[pidx].fn_node].first;
+    var a = db.nodes[call].first;
+    for step in db.nodes.len {
+        guard a >= 0 && a < db.nodes.len else { break; }
+        let is_param = p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl;
+        let td = if is_param { parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id) } else { unknown_ty() };
+        let mut_buf = td.kind == TyKind.ByteBuf && td.is_ref && !td.is_const;
+        if !mut_buf { collect_arg_reach(db, ctx, a, depth, seen, how, out); }
+        p = if is_param { db.nodes[p].next } else { -1 };
+        a = db.nodes[a].next;
+    }
+}
+
+// Whether the places argument `i` has in `a` meet those argument `j` has
+// in `b`.
+fn reaches_meet(a: const ArgPlace[:], i: i32, b: const ArgPlace[:], j: i32) -> bool {
+    for x in a {
+        guard x.arg == i else { continue; }
+        for y in b {
+            if y.arg == j && arg_places_overlap(x, y) { return true; }
+        }
+    }
+    return false;
+}
+
+// Appends an argument's source text, cut at 48 bytes.
+fn push_arg_text(db: const CompilerDb&, arg: i32, out: u8[>..]&) {
+    let t = trim_ascii_ws(text_of(db, db.nodes[arg].span));
+    if t.len <= 48 {
+        out.append(t);
+        return;
+    }
+    out.append(t[..45]);
+    out.append("...");
+}
+
+// A parameter's part in the checks of a call: its argument, whether the
+// callee writes through it (a mutable reference parameter), and whether
+// its value may share storage with another argument
+// (is_alias_sensitive_param).
+struct CallParam {
+    arg:    i32  = -1,
+    writes: bool = false,
+    shares: bool = false,
+}
+
+// The parameters of the callee `fn_n` paired with the arguments of `call`.
+fn call_params(db: const CompilerDb&, call: i32, fn_n: i32, out: CallParam[>..]&) {
+    var p = db.nodes[fn_n].first;
+    var a = db.nodes[call].first;
+    for step in db.nodes.len {
+        guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        let td = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
+        out.push(CallParam { arg: a, writes: is_mut_ref_param(td), shares: is_alias_sensitive_param(td) });
+        p = db.nodes[p].next;
+        a = db.nodes[a].next;
+    }
+}
+
+// Skips the function for a call naming two arguments, false.
+fn skip_for_args(db: const CompilerDb&, plan: FnPlan&, why: const u8[:], a: i32, b: i32) -> bool {
+    var names: u8[>..] = [];
+    push_arg_text(db, a, names);
+    names.append(" and ");
+    push_arg_text(db, b, names);
+    mark_skip_callee(plan, why, names[..], db.nodes[b].span);
+    return false;
+}
+
+// A call handing a callee that writes an argument (a mutable reference
+// parameter) another argument, for a parameter whose value may share its
+// storage (is_alias_sensitive_param), that may reach the same storage: skips
+// the function, naming the two, and false then.
+fn check_call_overlaps(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32, fn_n: i32) -> bool {
+    var params: CallParam[>..] = [];
+    call_params(db, node_id, fn_n, params);
+    var sharing: i32 = 0;
+    for cp in params {
+        if cp.shares { sharing = inc_i32(sharing); }
+    }
+    guard sharing > 1 else { return true; }
+    var locals:  ViewLocal[>..]   = [];
+    var holders: SliceHolder[>..] = [];
+    collect_view_locals(db, plan.body_node, locals);
+    collect_slice_holders(db, plan.fn_node, locals[..], plan.body_node, holders);
+    let ctx = ReachCtx { st: st, locals: locals, holders: holders, body: plan.body_node, fn_node: plan.fn_node, call: node_id };
+    // What each argument may reach, and what the callee may write through
+    // each argument it writes, which is no `const` slice a holder holds.
+    var reads:  ArgPlace[>..] = [];
+    var writes: ArgPlace[>..] = [];
+    for cp, i in params {
+        guard cp.shares else { continue; }
+        let rd = ReachOut { arg: i as i32, .. };
+        collect_top_reach(db, ctx, cp.arg, rd, reads);
+        if cp.writes {
+            let wr = ReachOut { arg: i as i32, writing: true, .. };
+            collect_top_reach(db, ctx, cp.arg, wr, writes);
+        }
+    }
+    for i in params.len {
+        guard params[i].writes else { continue; }
+        for j in params.len {
+            guard j != i && params[j].shares else { continue; }
+            if reaches_meet(writes[..], i as i32, reads[..], j as i32) {
+                return skip_for_args(db, plan, "arguments that may overlap, one written by the callee: ", params[i].arg, params[j].arg);
+            }
+        }
     }
     return true;
 }
@@ -1037,15 +1709,11 @@ fn check_call_mut_ref_aliasing(
                 mark_skip(plan, "immutable mutable ref argument", db.nodes[anode].span);
                 return false;
             }
-            let aname = trim_ascii_ws(text_of(db, db.nodes[anode].span));
-            if !check_one_mut_ref_alias(db, plan, fn_n, node_id, i as i32, aname) {
-                return false;
-            }
         }
         pnode = db.nodes[pnode].next;
         anode = db.nodes[anode].next;
     }
-    return true;
+    return check_call_overlaps(db, st, plan, node_id, fn_n);
 }
 
 fn recv_is_bounded_buf(db: const CompilerDb&, plan_fn: i32, recv: i32) -> bool {
@@ -3487,7 +4155,7 @@ fn is_mut_ref_param_name(db: const CompilerDb&, fn_node: i32, name: const u8[:])
 // writes go back to its callers, nor a local holding a slice it knows
 // (check_slice_holders). Skips the function, false then. (A literal
 // holding a slice of an array another argument writes is refused already,
-// as an aliased mutable ref argument.)
+// as an argument that may overlap, check_call_overlaps.)
 fn check_view_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32, holders: const SliceHolder[:]) -> bool {
     let f = field_slice_written(db, st, node_id);
     guard f >= 0 else { return true; }
