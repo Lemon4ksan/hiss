@@ -52,6 +52,8 @@
 // CHECK: qualifiers_in_order_ok
 // CHECK: extern_recursive_ok
 // CHECK: checkfree_export_kept_ok
+// CHECK: return_from_without_values_ok
+// CHECK: return_from_name_ok
 
 // hiss's front end takes what goose takes and reports what goose rejects as
 // an error. The verdicts are those of goose v2026.6, the goose hiss's CI
@@ -256,6 +258,16 @@ fn check_qualifiers() {
     check_rejected_kept("checkfree export fn a(x: i64) -> i64 { return x; }", "top-level declaration expected, found 'checkfree'", "def a (x : Int64) : Int64", "checkfree_export_kept_ok");
 }
 
+// `return from f;` leaves f without values; `from` before anything but a
+// function's name is a name.
+fn check_return_from() {
+    // goose: accepted. hiss skips a return from a function, as it did for
+    // one with values, rather than taking `from h` for a name.
+    check_accepted("fn h(x: i64) { if x > 0 { return from h; } }", "return ... from target", "return_from_without_values_ok");
+    // goose: accepted.
+    check_accepted("fn p(from: i64) -> i64 { return from; }\nfn q(from: i64) -> i64 { return from + 1; }", "def q", "return_from_name_ok");
+}
+
 fn main() {
     check_numbers();
     check_operators();
@@ -265,4 +277,5 @@ fn main() {
     check_type_args();
     check_keyword_names();
     check_qualifiers();
+    check_return_from();
 }
