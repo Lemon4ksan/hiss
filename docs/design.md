@@ -129,7 +129,7 @@ helpers for `--mode debug`:
 | `for`, `match`, aborting `&&`/`||`/`if` | `Hiss.rangeCount`, `match`, monadic lowering | Done |
 | `const u8[:]`, `u8[>..]&`, scalar `T&`, `const u8[:][:]` | `Array`, `Hiss.{len,get,resizeShrink,resizeFill}`, tuple rebind | Done |
 | `simd`/`inline`, generic fns, `default<T>()`, `StringLit` | Monomorphized `def` (`f__u8_128`), `Array.replicate`, byte `#[...]` | Done |
-| Recursion, overloads, tagged `enum`, tail `match` | `def` with `termination_by` (decreasing recursion), else `partial def`; param-type mangling, `inductive` fields | Done |
+| Recursion, overloads, tagged `enum`, tail `match` | `def` with `termination_by` (decreasing recursion), else `partial def`, a call cycle as one `mutual` block; param-type mangling, `inductive` fields | Done |
 | Counted `while` loops | `for` over `Hiss.trips` (a counted range), else `let rec` with `termination_by` | Done |
 | Block-scoped `defer`, recursive lvalues, `f32`/`f64` | Watermarked LIFO defer, nested updates, `Float32`/`Float` | Done |
 | `const` bool/struct LUTs, `[v; n]` defaults, `val[^1..]` | Unescaped `#[true, false]`, struct lits, `Hiss.len - k` | Done |
@@ -245,6 +245,15 @@ other shape is written as before.
   Lean's termination proof reads. A function marked `recursive` that calls
   no function of a cycle is a plain `def`; one of a wider cycle stays a
   `partial def`. Under `--io` a function that calls itself stays one too.
+- A call cycle of several functions (a strongly connected component of the
+  call graph, `find_cycles` in `sema/aborts.goose`, Tarjan's algorithm) is
+  one `mutual` block of `partial def`s in declaration order, written where
+  its last function comes in topological order: after every function its
+  functions call outside it, before every function calling it. Each of its
+  functions is recursive, whichever the keyword marks (goose_spec.md §7.8
+  marks the cycle's entry); Lean takes no `def` beside a `partial def` in one
+  block. Under `--io`, each is in `IO` where one of them prints. Where one
+  of them cannot be written, none is ("calls skipped fn").
 - The termination proofs are Prelude lemmas (`Hiss.Step`: a step by one
   against a bound lowers `Hiss.trips`, a step down from a value other than
   zero lowers `Hiss.bits`, and so does a remainder by it), proved for the

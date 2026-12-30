@@ -25,8 +25,9 @@
   signed `+`/`-`/`*`/unary `-`/`/`.
 - [x] Selective translation (`--fn <glob,...>`) with transitive callee closure
   and cross-file `--follow-imports` / `--root`.
-- [x] Tagged `enum` payloads, recursion via `partial def`, and canonical
-  parameter-type overload mangling (`name_arity` / type suffixes).
+- [x] Tagged `enum` payloads, recursion via `partial def` (a call cycle of
+  several functions as one `mutual` block), and canonical parameter-type
+  overload mangling (`name_arity` / type suffixes).
 - [x] `simd fn` and `inline fn` modifiers, generic function monomorphization
   (e.g. `encode_blocks<u8[128]>` → `encode_blocks__u8_128`), `default<T>()`,
   `StringLit` / `"""..."""` raw strings, multi-return destructuring assignment,

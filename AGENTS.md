@@ -15,7 +15,7 @@ semantics (`docs/goose_spec.md` §6.2, §6.3, §10.4) are default, with opt-in
 | `frontend/imports.goose` | Import graph resolver and `add_source_text` in-memory entry point |
 | `frontend/hir.goose` | Symbol registration, cast target classification, function metadata |
 | `sema/types.goose` | Type inference, §6.1 unification, and §6.3 implicit integer widening (`coerce_ty`) |
-| `sema/aborts.goose` | Validator, `--fn` closure, cycle check, may-abort fixpoint, topo sort |
+| `sema/aborts.goose` | Validator, `--fn` closure, cycle check, may-abort fixpoint, topo sort, call cycles |
 | `sema/terminates.goose` | Counted `while` loops and decreasing recursion written to terminate (`Hiss.trips`, `termination_by`) |
 | `emit/lean_fmt.goose` | Types, operators, debug helpers, literals, `«keyword»` mangling, namespaces |
 | `emit/lean_ctrl.goose` | Inline expression emitter and monadic short-circuit/conditional lowering |

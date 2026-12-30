@@ -65,7 +65,7 @@ Run `lake update && lake build`. Download prebuilt `linux-x64`, `macos-arm64`, o
 | :--- | :--- | :--- |
 | Frontend | `frontend/`, `model/` | Lexer, precedence-climbing parser, `--follow-imports`, arena `CompilerDb`, O(1) `sym_index`. |
 | Type inference | `sema/types.goose` | Lexical scoping, multi-return `let`, structs/enums/slices, §6.3 integer widening. |
-| Effect analysis | `sema/aborts.goose` | `--fn <glob,...>` callee closure, cycle/overload checks, may-abort fixpoint. |
+| Effect analysis | `sema/aborts.goose` | `--fn <glob,...>` callee closure, cycle/overload checks, may-abort fixpoint, call cycles. |
 | Emitter | `emit/` | Deterministic `inductive`/`structure`/`def`, `match`, `mut_ref` rebinding, short-circuit lowering. |
 | Lean 4 runtime | `lean/Hiss/` | Release/debug `Hiss.Res` semantics, `BitVec` `@[simp]` lemmas, zero Mathlib. |
 | CLI & tooling | `cli/`, `tools/` | `hiss lean`, `hiss check`, `tools/lean_gen.py`, `tools/verify_anser.py`. |
