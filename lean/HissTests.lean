@@ -37,3 +37,5 @@ import HissTests.Gen.EvaluationOrder
 import HissTests.EvaluationOrderProps
 import HissTests.Gen.LimitedArrays
 import HissTests.LimitedArraysProps
+import HissTests.Gen.FirstResult
+import HissTests.FirstResultProps
