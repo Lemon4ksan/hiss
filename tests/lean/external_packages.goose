@@ -13,6 +13,10 @@
 // CHECK: pkg_map_source_override_ok
 // CHECK: umbrella_selective_ok
 // CHECK: missing_pkg_warns_ok
+// CHECK: module_file_only_ok
+// CHECK: pkg_entry_in_root_only_ok
+// CHECK: import_under_pkg_root_only_ok
+// CHECK: path_source_no_fallback_ok
 
 import std;
 import os;
@@ -265,4 +269,73 @@ fn main() {
     require_sub(diags[..], "imported module not found", "missing_pkg_warns_ok");
     require_sub(out[..], "call to unknown or stdlib fn ghost::nope", "missing_pkg_warns_ok");
     print("missing_pkg_warns_ok");
+
+    check_goose_lookup(base[..]);
+}
+
+// Where goose looks for an import (goose's ParseProgram, goose_spec.md
+// §11.1), and nowhere else; goose v2026.6 rejects each of these programs
+// with "cannot find the module" or the package's error.
+fn check_goose_lookup(base: const u8[:]) {
+    var root:  u8[>..] = [];
+    var dir:   u8[>..] = [];
+    var p:     u8[>..] = [];
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    mkdir_p(base, "extpkg_goose_lookup", root);
+
+    // 11. `import a.b;` is `a/b.goose`: goose finds no `a/b/b.goose` or
+    // `a/b/mod.goose`.
+    mkdir_p(root[..], "a/b", dir);
+    join2(dir[..], "b.goose", p);
+    assert(write_file(p[..], "fn one() -> u64 { return 1; }\n"));
+    join2(dir[..], "mod.goose", p);
+    assert(write_file(p[..], "fn one() -> u64 { return 1; }\n"));
+    join2(root[..], "m_ab.goose", p);
+    assert(write_file(p[..], "import a.b;\nfn f() -> u64 { return one(); }\n"));
+    let io11, c11 = run_ext_case(root[..], p[..], "", "", out, diags);
+    assert(io11 && !c11);
+    require_sub(diags[..], "imported module not found", "module_file_only_ok");
+    require_sub(out[..], "call to unknown or stdlib fn one", "module_file_only_ok");
+    print("module_file_only_ok");
+
+    // 12. A package's entry is `<root>/<name>.goose`; goose looks in no
+    // `<root>/<name>/`.
+    mkdir_p(root[..], "dep/name", dir);
+    join2(dir[..], "name.goose", p);
+    assert(write_file(p[..], "namespace name;\nfn one() -> u64 { return 1; }\n"));
+    join2(root[..], "m_pkg.goose", p);
+    assert(write_file(p[..], "import name from \"./dep\";\nfn f() -> u64 { return name::one(); }\n"));
+    let io12, c12 = run_ext_case(root[..], p[..], "", "", out, diags);
+    assert(io12 && !c12);
+    require_sub(diags[..], "imported module not found", "pkg_entry_in_root_only_ok");
+    require_sub(out[..], "call to unknown or stdlib fn name::one", "pkg_entry_in_root_only_ok");
+    print("pkg_entry_in_root_only_ok");
+
+    // 13. An import is under the package root, not beside the importing
+    // file or in its parent: goose does not find sub/y.goose from
+    // sub/x.goose.
+    mkdir_p(root[..], "sub", dir);
+    join2(dir[..], "y.goose", p);
+    assert(write_file(p[..], "fn two() -> u64 { return 2; }\n"));
+    join2(dir[..], "x.goose", p);
+    assert(write_file(p[..], "import y;\nfn one() -> u64 { return two() - 1; }\n"));
+    join2(root[..], "m_sub.goose", p);
+    assert(write_file(p[..], "import sub.x;\nfn f() -> u64 { return one(); }\n"));
+    let io13, c13 = run_ext_case(root[..], p[..], "", "", out, diags);
+    assert(io13 && !c13);
+    require_sub(out[..], "call to unknown or stdlib fn two", "import_under_pkg_root_only_ok");
+    print("import_under_pkg_root_only_ok");
+
+    // 14. A path source is the package's root, with no fallback to the
+    // importing package's.
+    join2(root[..], "q.goose", p);
+    assert(write_file(p[..], "namespace q;\nfn one() -> u64 { return 1; }\n"));
+    join2(root[..], "m_path.goose", p);
+    assert(write_file(p[..], "import q from \"./missing\";\nfn f() -> u64 { return q::one(); }\n"));
+    let io14, c14 = run_ext_case(root[..], p[..], "", "", out, diags);
+    assert(io14 && !c14);
+    require_sub(diags[..], "imported module not found", "path_source_no_fallback_ok");
+    require_sub(out[..], "call to unknown or stdlib fn q::one", "path_source_no_fallback_ok");
+    print("path_source_no_fallback_ok");
 }
