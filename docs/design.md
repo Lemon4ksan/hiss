@@ -49,6 +49,29 @@ helpers for `--mode debug`:
   `Hiss.toBounded`: `.error .outOfBounds` past the capacity, as Goose aborts. A
   `T[..]` takes its capacity from its first value, which its type does not give:
   assigning one is skipped.
+- **Slices and references bound to a variable (§2, §3.8, §3.10, §4.1):** a slice
+  views its array and a reference names its referent; "a reference or slice
+  retains its address or view, not a snapshot of its contents" (§2). Such a
+  local is the copy hiss takes where it is bound (`let s := (← Hiss.slice xs 0
+  2)`), which is the same as long as nothing writes the storage before the
+  local is read again, and stays so there, so that proofs over such code keep
+  their shape. Where the function writes the storage and then reads the local
+  (in the order statements run: a branch that returns leaves no write behind,
+  a loop runs its body again), a slice is a `Hiss.View`, the bounds it covers,
+  read out of the array at each use: `let s := (← Hiss.view xs 0 2)`, `(s.of
+  xs)`, `Hiss.View.sub` for a slice of it and `Hiss.View.whole` for a whole
+  array; a reference reads as its referent, and `&x` read as a value is `x`.
+  A resizable array does not shrink while a view of it is live (§5.1, §5.2), so
+  the array holds what the view covers. Skipped, the construct named: a view of
+  an element or of a construct's value, a limited array that shrinks while
+  viewed (its slots keep their values, §5.3, §9.4), a slice assigned another
+  while viewed, a slice variable bound to slices of two places, a name declared
+  again. A slice stored in a field or an element of a local is a copy hiss
+  cannot follow: the array written while that local is live, or written through
+  the local and then read, skips the function, as does a write into a
+  parameter taken by value that holds a slice, or through a slice in a field of
+  a value that is neither a mutable reference parameter (whose writes go back
+  to its callers) nor such a local.
 - **Assertions and built-ins:** `assert(c)` lowers to `Hiss.assert c : Res Unit`,
   returning `.error .assertFailed` when `c` is false. `min`, `max`, `div_euclid`,
   `rem`, `abort`, and `panic` map to `Hiss` helpers. `print` stays skipped by

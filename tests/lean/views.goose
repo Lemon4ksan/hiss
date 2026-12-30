@@ -18,6 +18,28 @@
 // CHECK: walk_slice_expr_skip_ok
 // CHECK: ref_loop_names_array_skip_ok
 // CHECK: ref_loop_len_ok
+// CHECK: view_binding_ok
+// CHECK: view_whole_ok
+// CHECK: view_sub_ok
+// CHECK: view_rebound_ok
+// CHECK: view_operand_held_ok
+// CHECK: view_walked_ok
+// CHECK: view_unread_copy_ok
+// CHECK: view_exit_copy_ok
+// CHECK: reference_ok
+// CHECK: addr_value_ok
+// CHECK: value_view_skip_ok
+// CHECK: branch_view_skip_ok
+// CHECK: limited_shrink_skip_ok
+// CHECK: redeclared_skip_ok
+// CHECK: two_places_skip_ok
+// CHECK: repointed_skip_ok
+// CHECK: ref_element_skip_ok
+// CHECK: ref_slice_var_skip_ok
+// CHECK: holder_written_skip_ok
+// CHECK: holder_through_skip_ok
+// CHECK: value_param_skip_ok
+// CHECK: field_copy_skip_ok
 
 // A `for` over an array iterates it in place (goose_spec.md §6.5): an
 // element is read at its iteration, and a resizable or limited array's
@@ -26,6 +48,12 @@
 // length the body leaves alone; any other such loop skips the function. A
 // `for &x` loop writes its binder back at the end of each iteration, so its
 // body may not name the array otherwise.
+//
+// A slice or reference local names other storage (goose_spec.md §2): where
+// the function writes that and then reads the local, hiss reads the local
+// out of it at each use, a slice as `(s.of xs)`, a reference as its
+// referent; elsewhere it is the copy it was. What hiss cannot read there
+// skips the function, the construct named.
 
 import std;
 import hiss from "../..";
@@ -160,5 +188,134 @@ fn main() {
         "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; for &x in xs { x = x + xs.len; } return xs[0]; }",
         "    x := x + (Hiss.len xs)\n    xs := (xs).set! _h0 x",
         "ref_loop_len_ok",
+    );
+
+    // A slice local read after its array is written: a view, read at use.
+    let set_first = "fn set_first(s: i64[:]) -> i64 { s[0] = 50; return 7; } ";
+    check_emit(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let s = xs[0..2]; xs[0] = 50; return s[0]; }",
+        "  let s := (← Hiss.view xs (0) (2))\n  xs := (← Hiss.set xs (0) (50))\n  return (← Hiss.get (s.of xs) 0)",
+        "view_binding_ok",
+    );
+    check_emit(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let s: i64[:] = xs; xs[1] = 50; return s[1]; }",
+        "  let s := Hiss.View.whole xs\n",
+        "view_whole_ok",
+    );
+    check_emit(
+        "fn f() -> i64 { var xs: i64[4] = [1, 2, 3, 4]; let s = xs[1..]; let t = s[..^1]; xs[2] = 50; return t[1]; }",
+        "  let t := (← Hiss.View.sub s xs (0) ((Hiss.len (s.of xs)) - (1)))\n",
+        "view_sub_ok",
+    );
+    check_emit(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; var s = xs[0..2]; s = xs[1..3]; xs[1] = 50; return s[0]; }",
+        "  let mut s := (← Hiss.view xs (0) (2))\n  s := (← Hiss.view xs (1) (3))\n",
+        "view_rebound_ok",
+    );
+    // An element read before a call that writes the array is held first.
+    src.clear(); src.append(set_first); src.append("fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let s = xs[0..2]; return s[0] + set_first(xs); }");
+    check_emit(src[..], "  let _h0 ← Hiss.get ((s.of xs)) (0)\n  let (_h2, _h1) ← set_first (xs)\n", "view_operand_held_ok");
+    check_emit(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let s = xs[..]; var t: i64 = 0; for x in s { xs[2] = 50; t += x; } return t; }",
+        "  for _h0 in [0 : ((s.of xs)).size] do\n    let x := (← Hiss.get (s.of xs) (Int64.ofNat _h0))\n",
+        "view_walked_ok",
+    );
+    // Not read after a write, nor after one in a branch that returns: the copy.
+    check_emit(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let s = xs[0..2]; let a = s[0]; xs[0] = 50; return a + xs[0]; }",
+        "  let s := (← Hiss.slice xs 0 2)\n",
+        "view_unread_copy_ok",
+    );
+    check_emit(
+        "fn f(c: bool) -> i64 { var xs: i64[3] = [1, 2, 3]; let s = xs[0..2]; if c { let a = s[0]; xs[0] = 50; return a; } return s[0]; }",
+        "  let s := (← Hiss.slice xs 0 2)\n",
+        "view_exit_copy_ok",
+    );
+    // A reference is its referent; `&x` read as a value is `x`.
+    check_emit(
+        "fn f() -> i64 { var b: i64[>..] = [1, 2, 3]; let w = b; b.push(4); return w.len; }",
+        "  b := b.push (4)\n  return Hiss.len (b)\n",
+        "reference_ok",
+    );
+    check_emit(
+        "fn f() -> i64 { var x: i64 = 7; let r = &x; return r + 1; }",
+        "  let r := x\n",
+        "addr_value_ok",
+    );
+
+    // What hiss cannot read at each use.
+    check_skip(
+        "fn f(c: bool) -> i64 { var xs: i64[3] = [1, 2, 3]; var ys: i64[3] = [4, 5, 6]; let s = if c { xs[..] } else { ys[..] }; xs[0] = 50; return s[0]; }",
+        "-- hiss: skipped f:",
+        "slice of an element or a value written while it is live: s (in f)",
+        "value_view_skip_ok",
+    );
+    check_skip(
+        "fn f(c: bool) -> i64 { var xs: i64[3] = [1, 2, 3]; var ys: i64[3] = [4, 5, 6]; let s = xs[..]; let t = if c { s } else { ys[..] }; xs[0] = 50; return t[0]; }",
+        "-- hiss: skipped f:",
+        "slice of an element or a value written while it is live: t (in f)",
+        "branch_view_skip_ok",
+    );
+    check_skip(
+        "fn f() -> i64 { var l: i64[..4] = [1, 2, 3]; let s = l[0..3]; l.pop(); l.push(9); return s[2]; }",
+        "-- hiss: skipped f:",
+        "slice of a limited array that shrinks while the slice is live: s (in f)",
+        "limited_shrink_skip_ok",
+    );
+    check_skip(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let s = xs[0..2]; xs[0] = 50; let a = s[0]; for s in 2 { } return a; }",
+        "-- hiss: skipped f:",
+        "slice variable declared again: s (in f)",
+        "redeclared_skip_ok",
+    );
+    check_skip(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; var ys: i64[3] = [4, 5, 6]; var s = xs[0..2]; xs[0] = 50; let a = s[0]; s = ys[0..2]; return a + s[0]; }",
+        "-- hiss: skipped f:",
+        "slice variable bound to slices of two places: s (in f)",
+        "two_places_skip_ok",
+    );
+    check_skip(
+        "struct V { s: i64[:] } fn f(v: V&) -> i64 { var xs: i64[3] = [1, 2, 3]; let s = v.s[0..1]; v.s = xs[..]; v.s[0] = 9; return s[0]; }",
+        "-- hiss: skipped f:",
+        "slice of a slice assigned another while it is live: s (in f)",
+        "repointed_skip_ok",
+    );
+    check_skip(
+        "fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let r = &xs[1]; xs[1] = 50; return r; }",
+        "-- hiss: skipped f:",
+        "reference to an element or a value written while it is live: r (in f)",
+        "ref_element_skip_ok",
+    );
+    // A reference to a slice variable, which an assignment points elsewhere.
+    check_skip(
+        "fn f() -> i64 { var a: i64[>..] = [1, 2, 3]; var s = a[..]; let r = &s; s = a[1..2]; return r[0]; }",
+        "-- hiss: skipped f:",
+        "reference to an element or a value written while it is live: r (in f)",
+        "ref_slice_var_skip_ok",
+    );
+    // A slice stored in a field: its array written, or written through it.
+    check_skip(
+        "struct V { s: i64[:] } fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; let v = V { s: xs[..] }; xs[0] = 50; return v.s[0]; }",
+        "-- hiss: skipped f:",
+        "slice stored in a field or an element, its array written while it is live: xs (in f)",
+        "holder_written_skip_ok",
+    );
+    check_skip(
+        "struct V { s: i64[:] } fn put(v: V&) { v.s[0] = 5; } fn f() -> i64 { var xs: i64[3] = [1, 2, 3]; var v = V { s: xs[..] }; put(v); return xs[0]; }",
+        "-- hiss: skipped f:",
+        "array read after a write through a slice stored in a field or an element: xs (in f)",
+        "holder_through_skip_ok",
+    );
+    check_skip(
+        "struct V { s: i64[:] } fn f(v: V) { v.s[0] = 1; }",
+        "-- hiss: skipped f:",
+        "write into a parameter that holds a slice: v (in f)",
+        "value_param_skip_ok",
+    );
+    check_skip(
+        "struct V { s: i64[:] } fn f(v: V&) { var w = v; w.s[0] = 1; }",
+        "-- hiss: skipped f:",
+        "write through a slice in a field: w.s (in f)",
+        "field_copy_skip_ok",
     );
 }

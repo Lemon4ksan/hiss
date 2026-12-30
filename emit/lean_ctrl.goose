@@ -1418,6 +1418,11 @@ fn write_unary_inline(
         out.append(")");
         return;
     }
+    // `&x` read as a value is its pointee (goose_spec.md §3.8).
+    if op == TOK_AMP {
+        write_inline_expr(db, st, sub, out, paren);
+        return;
+    }
     if paren { out.append("("); }
     out.append(if op == TOK_MINUS { "-" } else if op == TOK_BANG { "!" } else { "~~~" });
     if op == TOK_TILDE && (sub_k == AstKind.IntLit || sub_k == AstKind.CharLit) {
@@ -1531,6 +1536,22 @@ fn write_if_expr_inline(
     if is_bool && has_rel { out.append(" : Bool)"); } else { out.append(")"); }
 }
 
+// A read of a local hiss reads out of the storage it names (plan_views):
+// a slice as the elements its view covers now (`(s.of xs)`), a reference
+// as its referent (`(x)`).
+fn write_view_read(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, out: u8[>..]&) -> bool {
+    guard node_id < st.node_view.len && st.node_view[node_id] >= 0 && st.node_view[node_id] < st.views.len else { return false; }
+    let vi = st.node_view[node_id];
+    out.append("(");
+    if !st.views[vi].is_ref {
+        write_lean_ident(out, st.views[vi].name[..]);
+        out.append(".of ");
+    }
+    write_inline_expr(db, st, st.views[vi].base_node, out, true);
+    out.append(")");
+    return true;
+}
+
 recursive fn write_inline_raw(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1570,6 +1591,7 @@ recursive fn write_inline_raw(
         return;
     }
     if k == AstKind.Ident {
+        if write_view_read(db, st, node_id, out) { return; }
         if write_default_call_sym(db, st, node_id, out) { return; }
         let rsym = db.nodes[node_id].ref_sym;
         if rsym >= 0 && rsym < db.symbols.len && db.symbols[rsym].kind == SymKind.ConstSym && !db.symbols[rsym].is_var {
@@ -2462,6 +2484,10 @@ recursive fn lower_unary_expr(
         bapp(ec, act, sv[..]);
         bapp(ec, act, ")");
         finish_lowered(out, ec, depth, act[..], raw);
+        return;
+    }
+    if op == TOK_AMP {
+        bapp(ec, raw, sv[..]);
         return;
     }
     bapp(ec, raw, if op == TOK_MINUS { "(-(" } else if op == TOK_BANG { "(!(" } else { "(~~~(" });

@@ -539,6 +539,124 @@ fn write_fit_after(name: const u8[:], cap: i32, rebind: bool, depth: i32, out: u
     out.append(if rebind { "\n" } else { ")\n" });
 }
 
+// The local a `let` (`is_let`) or an assignment binds, hiss reading it
+// out of the storage it names at each use (plan_views): a slice as the
+// view `let s := (← Hiss.view xs lo hi)`. A reference binds nothing: its
+// reads are its referent's.
+fn write_view_binding(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    lhs_raw: const u8[:],
+    is_mut:  bool,
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let vi = st.node_view[node_id];
+    guard !st.views[vi].is_ref else { return; }
+    var val: u8[>..] = [];
+    write_view_value(db, st, ec, db.nodes[node_id].first, vi, depth, out, val);
+    write_indent(out, depth);
+    if db.nodes[node_id].kind == AstKind.LetDecl { out.append(if is_mut { "let mut " } else { "let " }); }
+    write_lean_ident(out, lhs_raw);
+    out.append(" := ");
+    out.append(val[..]);
+    out.append("\n");
+}
+
+// The slice local a value slices or copies, if hiss reads it as a view
+// (plan_views): its entry in views, or -1.
+fn view_source(db: const CompilerDb&, st: const AnalysisState&, rhs: i32) -> i32 {
+    guard rhs >= 0 && rhs < db.nodes.len else { return -1; }
+    let src = if db.nodes[rhs].kind == AstKind.SliceExpr { db.nodes[rhs].first } else { rhs };
+    guard src >= 0 && src < st.node_view.len && db.nodes[src].kind == AstKind.Ident else { return -1; }
+    let vi = st.node_view[src];
+    return if vi >= 0 && !st.views[vi].is_ref { vi } else { -1 };
+}
+
+// A bound of a view's slice expression, as Hiss.slice takes it: the bound,
+// `(Hiss.len s) - k` for `^k`, or the default, `dflt` or, if that is "",
+// the length of the value sliced (`sv`).
+fn write_view_bound(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    n:     i32,
+    neg:   bool,
+    sv:    const u8[:],
+    dflt:  const u8[:],
+    depth: i32,
+    out:   u8[>..]&,
+    bv:    u8[>..]&,
+) {
+    bv.clear();
+    if n < 0 {
+        if dflt.len > 0 { bv.append(dflt); }
+        else { bv.append("Hiss.len "); bv.append(sv); }
+        return;
+    }
+    var raw: u8[>..] = [];
+    emit_cond_val(db, st, ec, n, depth, out, raw);
+    if neg {
+        bv.append("(Hiss.len ");
+        bv.append(sv);
+        bv.append(") - (");
+        bv.append(raw[..]);
+        bv.append(")");
+    } else {
+        bv.append(raw[..]);
+    }
+}
+
+// The view a slice local `vi` is bound or assigned (plan_views):
+// `(← Hiss.view xs lo hi)` for a slice of its array, `(← Hiss.View.sub t
+// xs lo hi)` for a slice of another such local `t`, `Hiss.View.whole xs`
+// for the whole array, `t` for another such local; a slice expression's
+// bounds as Hiss.slice takes them.
+fn write_view_value(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    rhs:   i32,
+    vi:    i32,
+    depth: i32,
+    out:   u8[>..]&,
+    val:   u8[>..]&,
+) {
+    let src = view_source(db, st, rhs);
+    var arr: u8[>..] = [];
+    write_inline_expr(db, st, st.views[vi].base_node, arr, true);
+    val.clear();
+    if rhs < 0 || db.nodes[rhs].kind != AstKind.SliceExpr {
+        if src >= 0 { write_lean_ident(val, st.views[src].name[..]); }
+        else { val.append("Hiss.View.whole "); val.append(arr[..]); }
+        return;
+    }
+    let flags = db.nodes[rhs].flags;
+    let base, lo_n, hi_n = slice_bound_nodes(db, rhs);
+    var sv: u8[>..] = [];
+    emit_cond_val(db, st, ec, base, depth, out, sv);
+    var lv: u8[>..] = [];
+    var hv: u8[>..] = [];
+    write_view_bound(db, st, ec, lo_n, (flags & SLICE_FLAG_NEG_LO) != 0, sv[..], "0", depth, out, lv);
+    write_view_bound(db, st, ec, hi_n, (flags & SLICE_FLAG_NEG_HI) != 0, sv[..], "", depth, out, hv);
+    val.append("(← ");
+    if src >= 0 {
+        val.append("Hiss.View.sub ");
+        write_lean_ident(val, st.views[src].name[..]);
+        val.append(" ");
+    } else {
+        val.append("Hiss.view ");
+    }
+    val.append(arr[..]);
+    val.append(" (");
+    val.append(lv[..]);
+    val.append(") (");
+    val.append(hv[..]);
+    val.append("))");
+}
+
 fn write_let_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -566,6 +684,10 @@ fn write_let_stmt_value(
     let rhs = db.nodes[node_id].first;
     let lhs_raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let is_mut = db.nodes[node_id].op_tok == TOK_VAR || let_binds_written(db, ec, node_id, lhs_raw);
+    if node_id < st.node_view.len && st.node_view[node_id] >= 0 {
+        write_view_binding(db, st, ec, node_id, lhs_raw, is_mut, depth, out);
+        return;
+    }
     if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out, is_mut) {
         return;
     }
@@ -968,6 +1090,10 @@ fn write_assign_stmt(
     let lhs = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let op = db.nodes[node_id].op_tok;
     let rhs = db.nodes[node_id].first;
+    if node_id < st.node_view.len && st.node_view[node_id] >= 0 {
+        write_view_binding(db, st, ec, node_id, lhs, false, depth, out);
+        return;
+    }
     if (db.nodes[node_id].flags & ASSIGN_FLAG_INDEX) != 0 {
         write_index_assign_stmt(db, st, ec, node_id, depth, out);
         return;

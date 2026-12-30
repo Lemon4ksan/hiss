@@ -1766,6 +1766,7 @@ fn type_let_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     db.nodes[node_id].ty_kind = final_ty.kind;
     db.nodes[node_id].ty_sym = final_ty.sym_id;
     db.nodes[node_id].elem_ty = final_ty.elem_kind;
+    db.nodes[node_id].array_kind = if final_ty.is_ref { ArrayKind.None } else { final_ty.array_kind };
     let is_alias, aroot = compute_rhs_alias(db, ctx, rhs_id);
     push_local(ctx, lhs_span, final_ty, db.nodes[node_id].op_tok == TOK_VAR, is_alias, aroot);
 }
