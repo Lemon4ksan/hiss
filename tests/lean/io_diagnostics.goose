@@ -222,21 +222,21 @@ fn main() {
         "io_format_bounded_skip_ok",
         true,
     );
-    // A function skipped while being written (`return ... from`, an assignment target) is
+    // A function skipped while being written (an assignment target) is
     // skipped before anything is written: its callers with it, and `hiss check` says so.
-    let leave_src = "fn leave(n: i64) { return n * 10 from build; } fn build(n: i64) -> i64 { if n > 0 { leave(n); } return 0; } fn other(n: i64) -> i64 { return n + 1; }";
+    let put_src = "fn put(b: u8[:], s: const u8[:]) { b[..1].move_from(s[..1]); } fn build(b: u8[:], s: const u8[:]) { put(b, s); } fn other(n: i64) -> i64 { return n + 1; }";
     check_skip_opts(
-        leave_src,
-        "-- hiss: skipped leave: unsupported return ... from target (inline.goose:1:4)\n-- hiss: skipped build: unsupported calls skipped fn leave (inline.goose:1:51)\nimport Hiss",
-        "hiss: unsupported calls skipped fn leave (in build)",
+        put_src,
+        "-- hiss: skipped put: unsupported assignment target (inline.goose:1:4)\n-- hiss: skipped build: unsupported calls skipped fn put (inline.goose:1:67)\nimport Hiss",
+        "hiss: unsupported calls skipped fn put (in build)",
         "emit_skip_reaches_caller_ok",
         false,
     );
     let needles: const u8[:][2] = [
-        "skip leave: unsupported return ... from target (",
-        "skip build: unsupported calls skipped fn leave (",
+        "skip put: unsupported assignment target (",
+        "skip build: unsupported calls skipped fn put (",
     ];
-    check_report(leave_src, needles[..], "emit_skip_in_check_ok");
+    check_report(put_src, needles[..], "emit_skip_in_check_ok");
     // Reasons are written after "unsupported ", once.
     check_lacks(
         "fn f(s: const u8[:]) -> u8[:] { return s; } fn put(b: u8[:], s: const u8[:]) { b[..1].move_from(s[..1]); }",
@@ -285,7 +285,7 @@ fn main() {
         "io_diagnostics_err.goose",
         "extern pure fn csqrt(x: f64) -> f64 = \"sqrt\";\nfn add(a: i64, b: i64) -> i64 { return a + b; }\n",
         false,
-        "hiss: error: unrecognized top-level declaration",
+        "hiss: error: expected 'fn' in function declaration, found 'pure'",
     );
     if !io1 || !err1 || n1 != 1 {
         print("source_error_once_ok mismatch: ", io1, " ", err1, " ", n1);
