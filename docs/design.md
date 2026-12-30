@@ -129,7 +129,8 @@ helpers for `--mode debug`:
 | `for`, `match`, aborting `&&`/`||`/`if` | `Hiss.rangeCount`, `match`, monadic lowering | Done |
 | `const u8[:]`, `u8[>..]&`, scalar `T&`, `const u8[:][:]` | `Array`, `Hiss.{len,get,resizeShrink,resizeFill}`, tuple rebind | Done |
 | `simd`/`inline`, generic fns, `default<T>()`, `StringLit` | Monomorphized `def` (`f__u8_128`), `Array.replicate`, byte `#[...]` | Done |
-| Recursion, overloads, tagged `enum`, tail `match` | `partial def`, param-type mangling, `inductive` fields | Done |
+| Recursion, overloads, tagged `enum`, tail `match` | `def` with `termination_by` (decreasing recursion), else `partial def`; param-type mangling, `inductive` fields | Done |
+| Counted `while` loops | `for` over `Hiss.trips` (a counted range), else `let rec` with `termination_by` | Done |
 | Block-scoped `defer`, recursive lvalues, `f32`/`f64` | Watermarked LIFO defer, nested updates, `Float32`/`Float` | Done |
 | `const` bool/struct LUTs, `[v; n]` defaults, `val[^1..]` | Unescaped `#[true, false]`, struct lits, `Hiss.len - k` | Done |
 | `checkfree` facts, static `CapArray` enforcement | `CapArray` / obligations | Planned (Phase 2) |
@@ -194,6 +195,68 @@ that grows or shrinks the array, or writes an element or a slice expression it
 walks, skips the function. A `for &x` loop writes `x` back at the end of each
 iteration, where Goose writes through it at once, so a body that names the
 array otherwise (but for its length) skips it too.
+
+## Terminating loops and recursion
+
+`sema/terminates.goose` finds the loops and recursive functions whose
+termination follows from the code (goose_spec.md §6.4, §7.8), and the emitter
+writes them as definitions Lean proves terminating, so that proofs can unfold
+them: a `partial def` is opaque to Lean's kernel. A loop or function of any
+other shape is written as before.
+
+- A counted `while`: its condition starts with a comparison of an integer
+  counter with a bound (`i < n`, `n > i`, `i > lo`, and `<=` or `>=` against
+  a literal the counter's type keeps from wrapping when moved by one), the
+  bound reads nothing the loop writes and can neither call nor abort, and
+  every path round the loop (to its end or a `continue`) steps the counter
+  once toward the bound (`i += 1`, `i++`, `i = i + 1`, or down). It stops
+  within `Hiss.trips` iterations (the distance as a natural). A `guard`
+  without an else, or whose else reaches its end, makes a loop not counted:
+  Goose skips the rest of the block there (§6.4), and hiss writes the rest
+  after the guard.
+  - Exactly a counted range (the comparison is the whole condition; no
+    `break`, `continue` or `return`): a `for` over `[0 : Hiss.trips i n]`,
+    whose body steps the counter as before. It runs as many times as the
+    `while`, in lock step.
+  - Otherwise a `let rec _loopN` holding one iteration, which calls itself
+    for the next: the variables the loop writes and that are declared
+    outside it are its parameters and what it gives back, typed by
+    `type_of%`; `break` gives them back, `continue` calls it, a `return`
+    gives back `some` of the function's result (`Option`), which the call
+    site returns. `termination_by Hiss.trips ...` and `decreasing_by
+    all_goals hiss_up` (or `hiss_down`): Lean checks that each call is made
+    with fewer trips left, so a shape found wrongly is rejected, not
+    translated with another meaning. Not in a `partial def` (where Lean would
+    make the `let rec` partial too), under `--io`, beside a `defer`, inside
+    a `for &x` loop that writes back, around a call of the function itself,
+    or where a step is in a branch that reaches its end: Lean's `do` joins
+    the branches after their `if`, passing what they wrote as parameters,
+    and the termination proof of the call after the join would not see the
+    step.
+- A recursive function that calls itself, and nothing that calls back into
+  it: one parameter neither written nor declared again in the body, which
+  every call back passes as `p - 1` under a guard (`p > lo`, an `if p <= lo`
+  that returns, `guard p != 0`, `p == 0` returning first), as `p + 1` under
+  a bound above it, or replaced by a remainder by it (`gcd(b, a % b)`):
+  `def` with `termination_by Hiss.trips lo p`, `Hiss.trips p hi` or
+  `Hiss.bits p` (its bits read unsigned), and `decreasing_by all_goals
+  hiss_down` (`hiss_up`, `hiss_to_zero`, `hiss_remainder`). A guard counts
+  where it calls nothing and cannot abort, so hiss writes it as the `if`
+  Lean's termination proof reads. A function marked `recursive` that calls
+  no function of a cycle is a plain `def`; one of a wider cycle stays a
+  `partial def`. Under `--io` a function that calls itself stays one too.
+- The termination proofs are Prelude lemmas (`Hiss.Step`: a step by one
+  against a bound lowers `Hiss.trips`, a step down from a value other than
+  zero lowers `Hiss.bits`, and so does a remainder by it), proved for the
+  eight integer types, closed by the `hiss_compare` tactic from the guard in
+  context. A scoped `wf_preprocess` lemma turns each bind of `Res` into
+  `Hiss.bindOk` before Lean builds a well-founded definition, so that what an
+  operation gave (`Hiss.emod a b = .ok r`) is in the termination proof's
+  context; the definition's equations keep the bind.
+- What proofs get: the equation lemma (`f.eq_1`, `f._loop0.eq_1`) is one
+  step of the recursion or loop, and the functional induction principle
+  (`f.induct`) follows its measure (lean/HissTests/TerminatingLoopsProps.lean).
+  A counted range is a fold, which `Hiss.forIn_range_inv` reads.
 
 ## Repository layout for downstream proofs
 
