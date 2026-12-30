@@ -1797,6 +1797,8 @@ fn type_field_assign_stmt(
         db.nodes[node_id].flags = db.nodes[node_id].flags | ASSIGN_FLAG_FIELD;
         db.nodes[node_id].ty_kind = ftd.kind;
         db.nodes[node_id].ty_sym = struct_sym;
+        db.nodes[node_id].array_kind = ftd.array_kind;
+        db.nodes[node_id].arr_len = ftd.static_len;
     } else {
         db.nodes[node_id].ty_kind = TyKind.Unsupported;
     }
@@ -1911,6 +1913,8 @@ fn type_assign_stmt(db: CompilerDb&, ctx: TypeCtx&, node_id: i32) {
     }
     let lty = if lidx >= 0 { ctx.locals[lidx].ty } else { unknown_ty() };
     db.nodes[node_id].ty_kind = lty.kind;
+    db.nodes[node_id].array_kind = lty.array_kind;
+    db.nodes[node_id].arr_len = lty.static_len;
     if rhs < 0 { return; }
     if op == TOK_ASSIGN && lidx >= 0 {
         let is_alias, aroot = compute_rhs_alias(db, ctx, rhs);
