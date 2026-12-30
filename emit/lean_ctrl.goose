@@ -1837,6 +1837,86 @@ fn bapp_lean_ident<B>(ec: EmitCtx&, dst: B&, name: const u8[:]) {
     bapp(ec, dst, t);
 }
 
+// Whether a value the emitter wrote is one of its temporaries (`_h3`),
+// which nothing writes once it is bound.
+fn is_tmp_val(v: const u8[:]) -> bool {
+    guard v.len > 2 && v[0] == '_' && v[1] == 'h' else { return false; }
+    for i in sub_i64(v.len, 2) {
+        let b = v[add_i64(i, 2)];
+        if b < '0' || b > '9' { return false; }
+    }
+    return true;
+}
+
+// An operand Goose reads before `later` (and, with `chain`, the operands
+// after it) run, that reads a variable one of them writes
+// (operand_read_before_write; goose_spec.md §2): writes `let _hN := v`
+// before their calls, puts `_hN` in `tmp` and returns true. A view
+// (`is_view`) is read where it is used, as Goose reads it, and is left.
+fn hold_operand(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    later:   i32,
+    chain:   bool,
+    is_view: bool,
+    val:     const u8[:],
+    depth:   i32,
+    out:     u8[>..]&,
+    tmp:     u8[..64]&,
+) -> bool {
+    guard !is_view && !is_tmp_val(val) && operand_read_before_write(db, st, node_id, later, chain) else { return false; }
+    write_tmp_name(ec, tmp);
+    write_indent(out, depth);
+    out.append("let ");
+    out.append(tmp[..]);
+    out.append(" := ");
+    out.append(val);
+    out.append("\n");
+    return true;
+}
+
+// hold_operand on a value in a bounded buffer, which then holds `_hN`.
+fn hold_operand_buf(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    later:   i32,
+    chain:   bool,
+    is_view: bool,
+    depth:   i32,
+    out:     u8[>..]&,
+    val:     u8[..4096]&,
+) {
+    var tmp: u8[..64] = [];
+    if hold_operand(db, st, ec, node_id, later, chain, is_view, val[..], depth, out, tmp) {
+        val.clear();
+        bapp(ec, val, tmp[..]);
+    }
+}
+
+// hold_operand on a value in a growable buffer, which then holds `_hN`.
+fn hold_operand_dyn(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    later:   i32,
+    chain:   bool,
+    is_view: bool,
+    depth:   i32,
+    out:     u8[>..]&,
+    val:     u8[>..]&,
+) {
+    var tmp: u8[..64] = [];
+    if hold_operand(db, st, ec, node_id, later, chain, is_view, val[..], depth, out, tmp) {
+        val.clear();
+        val.append(tmp[..]);
+    }
+}
+
 fn finish_lowered(
     out:    u8[>..]&,
     ec:     EmitCtx&,
@@ -1960,6 +2040,9 @@ recursive fn lower_bin_expr(
     var lv: u8[..4096] = [];
     var rv: u8[..4096] = [];
     lower_expr_buf(db, st, ec, lhs, depth, out, lv);
+    // An array operand is viewed (goose_spec.md §4.5); a scalar is read now.
+    let lhs_view = lhs >= 0 && is_slice_or_buf_ty(db.nodes[lhs].ty_kind);
+    hold_operand_buf(db, st, ec, lhs, rhs, false, lhs_view, depth, out, lv);
     lower_expr_buf(db, st, ec, rhs, depth, out, rv);
     let dbg_fn = if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
         debug_bin_helper(op)
@@ -2227,13 +2310,17 @@ recursive fn lower_call_expr(
     var call_buf: u8[..4096] = [];
     write_call_target_buf(db, st, ec, node_id, pidx, call_buf);
     var child = if is_abort_builtin_call(db, st, node_id, pidx) { -1 } else { db.nodes[node_id].first };
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         var av: u8[..4096] = [];
         lower_expr_buf(db, st, ec, child, depth, out, av);
+        let view = call_arg_is_view(db, st, node_id, child, ai);
+        hold_operand_buf(db, st, ec, child, db.nodes[child].next, true, view, depth, out, av);
         bapp(ec, call_buf, " (");
         bapp(ec, call_buf, av[..]);
         bapp(ec, call_buf, ")");
+        ai = inc_i32(ai);
         child = db.nodes[child].next;
     }
     // The defaults the call leaves out (write_default_args).
@@ -2377,10 +2464,14 @@ recursive fn lower_slice_expr(
     let base, lo_n, hi_n = slice_bound_nodes(db, node_id);
     var bv: u8[..4096] = [];
     lower_expr_buf(db, st, ec, base, depth, out, bv);
+    if base >= 0 {
+        hold_operand_buf(db, st, ec, base, db.nodes[base].next, true, place_root(db, base) >= 0, depth, out, bv);
+    }
     var lv: u8[..4096] = [];
     if lo_n >= 0 {
         var lo_raw: u8[..4096] = [];
         lower_expr_buf(db, st, ec, lo_n, depth, out, lo_raw);
+        hold_operand_buf(db, st, ec, lo_n, hi_n, false, false, depth, out, lo_raw);
         if (flags & SLICE_FLAG_NEG_LO) != 0 {
             bapp(ec, lv, "(Hiss.len (");
             bapp(ec, lv, bv[..]);
@@ -2436,6 +2527,9 @@ recursive fn lower_index_expr(
     var bv: u8[..4096] = [];
     var iv: u8[..4096] = [];
     lower_expr_buf(db, st, ec, base, depth, out, bv);
+    // The array a variable, field or element holds is read where it is
+    // indexed (goose_spec.md §2); another value now.
+    hold_operand_buf(db, st, ec, base, idx, false, place_root(db, base) >= 0, depth, out, bv);
     lower_expr_buf(db, st, ec, idx, depth, out, iv);
     var act: u8[..4096] = [];
     bapp(ec, act, "Hiss.get (");
@@ -2548,6 +2642,8 @@ recursive fn lower_struct_lit(
         if db.nodes[cur].kind == AstKind.FieldDecl {
             var fv: u8[..4096] = [];
             lower_expr_buf(db, st, ec, db.nodes[cur].first, depth, out, fv);
+            let view = dest_is_view(lit_field_desc(db, node_id, cur));
+            hold_operand_buf(db, st, ec, db.nodes[cur].first, db.nodes[cur].next, true, view, depth, out, fv);
             if voffs.len < voffs.cap {
                 voffs.push(vbuf.len as i32);
                 vlens.push(fv.len as i32);
@@ -2593,6 +2689,7 @@ recursive fn lower_array_lit(
             guard cur >= 0 && cur < db.nodes.len else { break; }
             var ev: u8[..4096] = [];
             lower_expr_buf(db, st, ec, cur, depth, out, ev);
+            hold_operand_buf(db, st, ec, cur, db.nodes[cur].next, true, false, depth, out, ev);
             if cur != db.nodes[node_id].first { bapp(ec, raw, ", "); }
             bapp(ec, raw, ev[..]);
             cur = db.nodes[cur].next;

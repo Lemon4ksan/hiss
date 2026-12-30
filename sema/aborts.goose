@@ -2560,6 +2560,270 @@ fn later_declares_name(db: const CompilerDb&, node_id: i32, name: const u8[:]) -
     return false;
 }
 
+// Evaluation order (goose_spec.md §2). Goose evaluates operands, arguments
+// and fields left to right, and reads a by-value operand before the
+// operands after it run. hiss writes a call that writes a variable (its
+// mutable reference arguments) or a buffer method that does (`xs.pop()`)
+// as statements before the one that holds it, so an operand before it
+// would read what it wrote: the emitter binds such an operand to a
+// temporary first (operand_read_before_write). A view (a slice, a
+// reference, the array an index or slice reads) is read where it is used,
+// after the operands that follow it, as hiss reads it, but keeps the
+// length the array had: of an array whose length can change, or of a slice
+// expression, which hiss copies, it skips the function
+// (check_view_before_write).
+
+// The variables written while `first` is evaluated and, with `chain`, the
+// operands after it: what hiss binds before the statement holding them
+// (collect_written_names).
+fn collect_operand_writes(db: const CompilerDb&, st: const AnalysisState&, first: i32, chain: bool, out: u8[..64][>..]&) {
+    var cur = first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        collect_written_names(db, st, cur, out);
+        guard chain else { break; }
+        cur = db.nodes[cur].next;
+    }
+}
+
+// Whether a subtree reads the variable `name` for its value: an
+// identifier, but not one passed to a mutable reference parameter, whose
+// call hiss writes before the value is used.
+recursive fn subtree_reads_name(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, name: const u8[:]) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.Ident { return trim_ascii_ws(text_of(db, db.nodes[node_id].span)) == name; }
+    var p = if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr { mut_ref_call_params(db, st, node_id) } else { -1 };
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        let in_param = p >= 0 && db.nodes[p].kind == AstKind.ParamDecl;
+        let by_ref = in_param && db.nodes[child].kind == AstKind.Ident && is_mut_ref_param_node(db, p);
+        if !by_ref && subtree_reads_name(db, st, child, name) { return true; }
+        p = if in_param { db.nodes[p].next } else { -1 };
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
+// Whether `node_id`, evaluated before `later` (and, with `chain`, the
+// operands after it), reads a variable one of them writes.
+fn operand_read_before_write(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, later: i32, chain: bool) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len && later >= 0 && later < db.nodes.len else { return false; }
+    var names: u8[..64][>..] = [];
+    collect_operand_writes(db, st, later, chain, names);
+    for n in names {
+        if subtree_reads_name(db, st, node_id, n[..]) { return true; }
+    }
+    return false;
+}
+
+// Whether evaluating `node_id` writes the variable `name`.
+fn operand_writes_name(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, name: const u8[:]) -> bool {
+    var names: u8[..64][>..] = [];
+    collect_operand_writes(db, st, node_id, false, names);
+    return str_in_list(names, name);
+}
+
+// Whether a destination of type `td` views its value instead of taking a
+// copy: a reference or a slice (goose_spec.md §4.1, §7.2).
+fn dest_is_view(td: TypeDesc) -> bool {
+    return td.is_ref || td.array_kind == ArrayKind.Slice;
+}
+
+// Whether a destination of type `td` is a slice, a view that keeps the
+// length its array had (goose_spec.md §3.10); a reference to a whole array
+// sees it grow (§5.1).
+fn dest_is_slice(td: TypeDesc) -> bool {
+    return td.array_kind == ArrayKind.Slice && !td.is_ref;
+}
+
+// The type of the parameter that a call's `i`-th argument (the receiver of
+// `x.f(a)` is the first) binds; Unknown for a builtin's.
+fn call_param_desc(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, i: i32) -> TypeDesc {
+    let pidx = find_plan_by_node(db, st, node_id);
+    guard pidx >= 0 && pidx < st.plans.len else { return unknown_ty(); }
+    var p = db.nodes[st.plans[pidx].fn_node].first;
+    var at: i32 = 0;
+    for step in db.nodes.len {
+        guard p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        if at == i {
+            let sp = db.nodes[p].aux_span;
+            return parse_type_desc(db, text_of(db, sp), sp.file_id);
+        }
+        at = inc_i32(at);
+        p = db.nodes[p].next;
+    }
+    return unknown_ty();
+}
+
+// Whether a call's argument `arg` is the array a buffer method (`push`,
+// `append`, `pop`...) works on: its destination, which Goose resolves
+// first and writes last (goose_spec.md §2), as hiss does.
+fn is_buf_method_recv(db: const CompilerDb&, node_id: i32, arg: i32) -> bool {
+    guard db.nodes[node_id].kind == AstKind.UfcsCallExpr && db.nodes[node_id].first == arg else { return false; }
+    return is_buf_ufcs_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span)));
+}
+
+// Whether a call's `i`-th argument `arg` is no copy of what it names: bound
+// to a reference or slice parameter, an array a builtin reads, or a buffer
+// method's array.
+fn call_arg_is_view(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, arg: i32, i: i32) -> bool {
+    if is_buf_method_recv(db, node_id, arg) { return true; }
+    let pidx = find_plan_by_node(db, st, node_id);
+    guard pidx >= 0 && pidx < st.plans.len else { return is_slice_or_buf_ty(db.nodes[arg].ty_kind); }
+    return dest_is_view(call_param_desc(db, st, node_id, i));
+}
+
+// Whether a call's `i`-th argument `arg` is a slice of what it names:
+// bound to a slice parameter, or an array a builtin reads (not a buffer
+// method's array).
+fn call_arg_is_slice(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, arg: i32, i: i32) -> bool {
+    if is_buf_method_recv(db, node_id, arg) { return false; }
+    let pidx = find_plan_by_node(db, st, node_id);
+    guard pidx >= 0 && pidx < st.plans.len else { return is_slice_or_buf_ty(db.nodes[arg].ty_kind); }
+    return dest_is_slice(call_param_desc(db, st, node_id, i));
+}
+
+// The declared type of the field that a struct literal's field `f` writes.
+fn lit_field_desc(db: const CompilerDb&, lit: i32, f: i32) -> TypeDesc {
+    let decl = struct_lit_decl(db, lit);
+    guard decl >= 0 else { return unknown_ty(); }
+    let fname = trim_ascii_ws(text_of(db, db.nodes[f].span));
+    var d = db.nodes[decl].first;
+    for step in db.nodes.len {
+        guard d >= 0 && d < db.nodes.len else { break; }
+        if db.nodes[d].kind == AstKind.FieldDecl && trim_ascii_ws(text_of(db, db.nodes[d].span)) == fname {
+            let sp = db.nodes[d].aux_span;
+            return parse_type_desc(db, text_of(db, sp), sp.file_id);
+        }
+        d = db.nodes[d].next;
+    }
+    return unknown_ty();
+}
+
+// The declared type of a function's `i`-th result.
+fn fn_result_desc(db: const CompilerDb&, fn_node: i32, i: i32) -> TypeDesc {
+    guard fn_node >= 0 && fn_node < db.nodes.len else { return unknown_ty(); }
+    let sp = db.nodes[fn_node].aux_span;
+    var rest = trim_ascii_ws(text_of(db, sp));
+    for at in inc_i32(i) {
+        guard rest.len > 0 else { break; }
+        let part, tail, has_comma = split_top_type_comma(rest);
+        if at == i { return parse_type_desc(db, part, sp.file_id); }
+        guard has_comma else { break; }
+        rest = tail;
+    }
+    return unknown_ty();
+}
+
+// The function a node is in.
+fn enclosing_fn(db: const CompilerDb&, node_id: i32) -> i32 {
+    var cur = node_id;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { return -1; }
+        if db.nodes[cur].kind == AstKind.FnDecl { return cur; }
+        cur = db.nodes[cur].parent;
+    }
+    return -1;
+}
+
+// Whether a view of an operand keeps its elements where hiss reads them:
+// a variable, field or element (not a slice expression, whose elements
+// hiss copies) of a fixed array or a slice, whose length never changes
+// (goose_spec.md §3.3), or of a value that is no array.
+fn view_keeps_length(db: const CompilerDb&, node_id: i32) -> bool {
+    guard db.nodes[node_id].kind != AstKind.SliceExpr else { return false; }
+    guard is_slice_or_buf_ty(db.nodes[node_id].ty_kind) else { return true; }
+    let ak = db.nodes[node_id].array_kind;
+    return ak == ArrayKind.Fixed || ak == ArrayKind.Slice;
+}
+
+// An operand `node_id`, a slice (`is_slice`) evaluated before `later`
+// (and, with `chain`, the operands after it), of an array one of them
+// writes, which hiss cannot give as Goose does (view_keeps_length): Goose
+// keeps the length the array had (goose_spec.md §2, §3.10), and the
+// elements of a slice expression as they are when it is used. Skips the
+// function.
+fn check_view_before_write(
+    db:       const CompilerDb&,
+    st:       const AnalysisState&,
+    plan:     FnPlan&,
+    node_id:  i32,
+    later:    i32,
+    chain:    bool,
+    is_slice: bool,
+) -> bool {
+    guard is_slice && node_id >= 0 && node_id < db.nodes.len && later >= 0 && !view_keeps_length(db, node_id) else { return true; }
+    let base = if db.nodes[node_id].kind == AstKind.SliceExpr { db.nodes[node_id].first } else { node_id };
+    let r = place_root(db, base);
+    guard r >= 0 else { return true; }
+    let root = trim_ascii_ws(text_of(db, db.nodes[r].span));
+    var names: u8[..64][>..] = [];
+    collect_operand_writes(db, st, later, chain, names);
+    guard str_in_list(names, root) else { return true; }
+    mark_skip_callee(plan, "view of an array before an operand that writes it: ", root, db.nodes[node_id].span);
+    return false;
+}
+
+// Whether `child`, the `i`-th operand of a call, a literal or a `return`,
+// is a slice of what it names: an argument bound to a slice
+// (call_arg_is_slice), a literal's slice field, a slice result, a slice
+// expression an array literal holds.
+fn listed_operand_is_slice(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, child: i32, i: i32) -> bool {
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.StructLit {
+        return db.nodes[child].kind == AstKind.FieldDecl && dest_is_slice(lit_field_desc(db, node_id, child));
+    }
+    if k == AstKind.ReturnStmt { return dest_is_slice(fn_result_desc(db, enclosing_fn(db, node_id), i)); }
+    if k == AstKind.ArrayLit { return db.nodes[child].kind == AstKind.SliceExpr; }
+    return call_arg_is_slice(db, st, node_id, child, i);
+}
+
+// The operands of a call, a literal or a `return`, in order
+// (check_view_before_write); a struct literal's field holds its value.
+fn check_listed_views(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
+    let is_lit = db.nodes[node_id].kind == AstKind.StructLit;
+    var c = db.nodes[node_id].first;
+    var i: i32 = 0;
+    for step in db.nodes.len {
+        guard c >= 0 && c < db.nodes.len else { break; }
+        let v = if is_lit { db.nodes[c].first } else { c };
+        let sl = listed_operand_is_slice(db, st, node_id, c, i);
+        guard check_view_before_write(db, st, plan, v, db.nodes[c].next, true, sl) else { return false; }
+        i = inc_i32(i);
+        c = db.nodes[c].next;
+    }
+    return true;
+}
+
+// The slices among a node's operands that a later operand writes
+// (check_view_before_write): the arguments a call binds to a slice, a
+// literal's slice fields, a slice result, an array operand of an operator,
+// the array an index or slice reads, and the array an element assignment
+// writes into, which Goose resolves before the right-hand side.
+fn check_operand_views(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr || k == AstKind.StructLit || k == AstKind.ReturnStmt
+        || k == AstKind.ArrayLit {
+        return check_listed_views(db, st, plan, node_id);
+    }
+    let c0 = db.nodes[node_id].first;
+    guard c0 >= 0 else { return true; }
+    let op = db.nodes[node_id].op_tok;
+    if k == AstKind.BinaryExpr && op != TOK_ANDAND && op != TOK_OROR {
+        return check_view_before_write(db, st, plan, c0, db.nodes[c0].next, false, is_slice_or_buf_ty(db.nodes[c0].ty_kind));
+    }
+    if k == AstKind.IndexExpr || k == AstKind.SliceExpr {
+        return check_view_before_write(db, st, plan, c0, db.nodes[c0].next, true, true);
+    }
+    if k == AstKind.AssignStmt && (db.nodes[node_id].flags & ASSIGN_FLAG_INDEX) != 0 {
+        // The right-hand side is the first child; the array and the index follow.
+        return check_view_before_write(db, st, plan, db.nodes[c0].next, c0, false, true);
+    }
+    return true;
+}
+
 // Whether values of a struct are of variable size (goose_spec.md §3.8,
 // §4.1): a field is a growable or variable-size array, a reference, or
 // such a struct. A slice is a fixed-size view: a struct holding one is
@@ -2873,6 +3137,7 @@ fn check_if_expr_return(plan: FnPlan&, db: const CompilerDb&, node_id: i32) -> b
 fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     let sp = db.nodes[node_id].span;
+    if !check_operand_views(db, st, plan, node_id) { return false; }
     if k == AstKind.IfExpr && !check_if_expr_return(plan, db, node_id) { return false; }
     if k == AstKind.ReturnStmt && (db.nodes[node_id].flags & RET_FLAG_FROM) != 0 {
         mark_skip(plan, "return ... from target", sp);
