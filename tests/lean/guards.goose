@@ -28,6 +28,9 @@
 // CHECK: empty_rest_ok
 // CHECK: empty_else_ok
 // CHECK: io_ok
+// CHECK: bounded_step_after_ok
+// CHECK: bounded_else_write_ok
+// CHECK: bounded_step_before_ok
 
 // A guard guards the rest of the block it is in (goose_spec.md §6.4):
 // `guard c; rest` is `if c { rest }`, and `guard c else { s } rest` is
@@ -213,5 +216,28 @@ fn main() {
         "      if i != 1 then\n        IO.println ((toString (i)))",
         "io_ok",
         io,
+    );
+    // --bounded-loops counts a loop only where every path round it steps
+    // the counter: not where a guard skips the step, or its else writes the
+    // counter otherwise.
+    var bl = hiss::default_emit_options();
+    bl.bounded_loops = true;
+    check_emit_opts(
+        "fn f(n: i64) -> i64 { var i: i64 = 0; var j: i64 = 0; while i < n { j += 1; guard j % 2 == 0; i += 1; } return j; }",
+        "  while i < n do\n    j := j + (1)\n    if (← Hiss.emod j 2) == 0 then\n      i := i + (1)",
+        "bounded_step_after_ok",
+        bl,
+    );
+    check_emit_opts(
+        "fn f(n: i64) -> i64 { var i: i64 = 0; var s: i64 = 0; while i < n { guard s != 2 else { i = 0; s += 1; continue; } i += 1; s += 1; } return s; }",
+        "  while i < n do\n    if !(s != 2) then",
+        "bounded_else_write_ok",
+        bl,
+    );
+    check_emit_opts(
+        "fn f(n: i64) -> i64 { var i: i64 = 0; var s: i64 = 0; while i < n { i += 1; guard i != 2; s += i; } return s; }",
+        "  for _h0 in [0 : Hiss.rangeCount (i) (n)] do\n    if !(i < n) then\n      break\n    i := i + (1)\n    if i != 2 then\n      s := s + (i)",
+        "bounded_step_before_ok",
+        bl,
     );
 }

@@ -2006,20 +2006,47 @@ recursive fn body_advances_var(db: const CompilerDb&, node_id: i32, var_name: co
         let ea, eok = body_advances_var(db, else_n, var_name);
         return ta && ea, eok;
     }
-    if k == AstKind.Block {
-        var did_inc = false;
-        var cur = db.nodes[node_id].first;
-        for step in db.nodes.len {
-            guard cur >= 0 && cur < db.nodes.len else { break; }
-            if db.nodes[cur].kind == AstKind.ContinueStmt && !did_inc { return false, false; }
+    if k == AstKind.Block { return stmts_advance_var(db, db.nodes[node_id].first, var_name, false); }
+    return false, true;
+}
+
+// The statements from `first` to the end of their block, as
+// body_advances_var; `did_inc`: the counter stepped before them.
+recursive fn stmts_advance_var(db: const CompilerDb&, first: i32, var_name: const u8[:], did_inc_in: bool) -> bool, bool {
+    var did_inc = did_inc_in;
+    var cur = first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if db.nodes[cur].kind == AstKind.ContinueStmt && !did_inc { return false, false; }
+        if db.nodes[cur].kind == AstKind.GuardStmt {
+            let ga, gok, ends = guard_advances_var(db, cur, var_name, did_inc);
+            if ends { return ga, gok; }
+        } else {
             let ca, cok = body_advances_var(db, cur, var_name);
             if !cok { return false, false; }
             if ca { did_inc = true; }
-            cur = db.nodes[cur].next;
         }
-        return did_inc, true;
+        cur = db.nodes[cur].next;
     }
-    return false, true;
+    return did_inc, true;
+}
+
+// A guard among a loop body's statements (stmts_advance_var). Its else
+// runs as a branch does. One that skips the rest of the block
+// (guard_skips_rest) ends it (`ends`): the counter steps on every path
+// where both the rest and the else step it, or it stepped before.
+recursive fn guard_advances_var(db: const CompilerDb&, node_id: i32, var_name: const u8[:], did_inc: bool) -> bool, bool, bool {
+    let cond_n = db.nodes[node_id].first;
+    let else_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+    var ea = did_inc;
+    if else_n >= 0 {
+        let a, ok = stmts_advance_var(db, db.nodes[else_n].first, var_name, did_inc);
+        if !ok { return false, false, true; }
+        ea = a;
+    }
+    if !guard_skips_rest(db, node_id) { return did_inc, true, false; }
+    let ra, rok = stmts_advance_var(db, db.nodes[node_id].next, var_name, did_inc);
+    return ra && ea, rok, true;
 }
 
 fn match_bounded_while(db: const CompilerDb&, st: const AnalysisState&, cond_n: i32, body_n: i32) -> i32, i32, bool, bool {
