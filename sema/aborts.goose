@@ -1647,6 +1647,24 @@ fn match_has_arm(db: const CompilerDb&, match_id: i32) -> bool {
     return false;
 }
 
+// Whether no path through a block reaches its end: a statement of it
+// leaves (stmt_leaves), with only guards whose else leaves before it. A
+// guard without an else, or with one that reaches its end, skips the
+// rest of the block where its condition is false (goose_spec.md §6.4),
+// and the block then ends.
+recursive fn block_leaves(db: const CompilerDb&, blk: i32) -> bool {
+    guard blk >= 0 && blk < db.nodes.len else { return false; }
+    if db.nodes[blk].kind != AstKind.Block { return stmt_leaves(db, blk); }
+    var cur = db.nodes[blk].first;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if db.nodes[cur].kind == AstKind.GuardStmt && !guard_else_leaves(db, cur) { return false; }
+        if stmt_leaves(db, cur) { return true; }
+        cur = db.nodes[cur].next;
+    }
+    return false;
+}
+
 // Whether a `break`'s innermost construct it leaves is a `block { ... }`
 // expression (goose_spec.md §6.4), not a loop.
 fn breaks_out_of_block_expr(db: const CompilerDb&, node_id: i32) -> bool {
@@ -1690,6 +1708,45 @@ fn check_arm_const_construct(db: const CompilerDb&, plan: FnPlan&, arm: i32) -> 
         pat = db.nodes[pat].next;
     }
     return true;
+}
+
+// Whether a statement never reaches its end: a `return`, `break` or
+// `continue`, `abort()` or `panic()`, an `if` whose branches all leave,
+// a block that does. A loop is not looked into: a `break` in it leaves
+// the loop, not the block holding it.
+recursive fn stmt_leaves(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.ReturnStmt || k == AstKind.BreakStmt || k == AstKind.ContinueStmt { return true; }
+    if k == AstKind.Block { return block_leaves(db, node_id); }
+    if k == AstKind.CallExpr {
+        let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+        return name == "abort" || name == "panic";
+    }
+    guard k == AstKind.IfStmt else { return false; }
+    let c = db.nodes[node_id].first;
+    let t = if c >= 0 { db.nodes[c].next } else { -1 };
+    let e = if t >= 0 { db.nodes[t].next } else { -1 };
+    return e >= 0 && block_leaves(db, t) && block_leaves(db, e);
+}
+
+// Whether a guard's else block leaves (block_leaves), as in `guard c
+// else { return; }`.
+recursive fn guard_else_leaves(db: const CompilerDb&, node_id: i32) -> bool {
+    let cond_n = db.nodes[node_id].first;
+    let else_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+    return else_n >= 0 && block_leaves(db, else_n);
+}
+
+// Whether a statement is a guard that skips statements after it in its
+// block: `guard c; rest` is `if c { rest }`, and `guard c else { s }
+// rest` is `if c { rest } else { s }` (goose_spec.md §6.4). Where `s`
+// leaves, that is `if !c { s }` followed by `rest`.
+fn guard_skips_rest(db: const CompilerDb&, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len && db.nodes[node_id].kind == AstKind.GuardStmt else {
+        return false;
+    }
+    return db.nodes[node_id].next >= 0 && !guard_else_leaves(db, node_id);
 }
 
 // An index or a slice of a value hiss does not take for an array: "index
