@@ -28,6 +28,16 @@
 // CHECK: type_args_variant_literal_ok
 // CHECK: type_args_in_argument_list_ok
 // CHECK: type_args_in_array_literal_ok
+// CHECK: keyword_variable_rejected_ok
+// CHECK: type_name_variable_rejected_ok
+// CHECK: pad_global_rejected_ok
+// CHECK: keyword_parameter_rejected_ok
+// CHECK: keyword_field_rejected_ok
+// CHECK: keyword_variant_rejected_ok
+// CHECK: keyword_for_binding_rejected_ok
+// CHECK: keyword_operand_rejected_ok
+// CHECK: keyword_field_access_rejected_ok
+// CHECK: contextual_keyword_names_ok
 
 // hiss's front end takes what goose takes and reports what goose rejects as
 // an error. The verdicts are those of goose v2026.6, the goose hiss's CI
@@ -153,6 +163,32 @@ fn check_type_args() {
     check_accepted("fn pick<A, B>(a: A, b: B) -> A { return a; }\nfn g() -> i64 { let xs = [pick<i64, u8>(5, 6), 7]; return xs[0] + xs[1]; }", "let xs := #[pick__i64_u8 5 6, 7]", "type_args_in_array_literal_ok");
 }
 
+// `type`, `simd`, `reusable`, `block`, `pad` and the primitive type names
+// are goose keywords, never names. A word goose reads as a keyword only in
+// its place (`inline`, `from`, `yield`, `root`, ...) is a name elsewhere.
+fn check_keyword_names() {
+    // goose: "expected identifier in variable declaration, found 'type'"
+    check_rejected("fn f() -> i64 { let type = 1; return 2; }", "expected identifier in variable declaration, found 'type'", "keyword_variable_rejected_ok");
+    // goose: "expected identifier in variable declaration, found 'i64'"
+    check_rejected("fn f() -> i64 { let a, i64 = g(); return a; }\nfn g() -> i64, i64 { return 1, 2; }", "expected identifier in variable declaration, found 'i64'", "type_name_variable_rejected_ok");
+    // goose: "expected identifier in global declaration, found 'pad'"
+    check_rejected("let pad = 1;", "expected identifier in global declaration, found 'pad'", "pad_global_rejected_ok");
+    // goose: "expected identifier in parameter list, found 'simd'"
+    check_rejected("fn f(simd: i64) -> i64 { return 1; }", "expected identifier in parameter list, found 'simd'", "keyword_parameter_rejected_ok");
+    // goose: "expected identifier in struct body, found 'block'"
+    check_rejected("struct S { block: i64 }", "expected identifier in struct body, found 'block'", "keyword_field_rejected_ok");
+    // goose: "expected identifier in enum variant, found 'reusable'"
+    check_rejected("enum E { A, reusable }", "expected identifier in enum variant, found 'reusable'", "keyword_variant_rejected_ok");
+    // goose: "expected identifier in for binding, found 'type'"
+    check_rejected("fn f(xs: const i64[:]) -> i64 { for type in xs { } return 1; }", "expected identifier in for binding, found 'type'", "keyword_for_binding_rejected_ok");
+    // goose: "expression expected, found 'type'"
+    check_rejected("fn f() -> i64 { return type; }", "expression expected, found 'type'", "keyword_operand_rejected_ok");
+    // goose: "expected identifier in field access, found 'type'"
+    check_rejected("struct S { a: i64 }\nfn f(s: S) -> i64 { return s.type; }", "expected identifier in field access, found 'type'", "keyword_field_access_rejected_ok");
+    // goose: accepted.
+    check_accepted("fn f() -> i64 { let inline = 1; let from = 2; let root = 3; let yield = 4; let linear = 5; return inline + from + root + yield + linear; }", "def f : Int64", "contextual_keyword_names_ok");
+}
+
 fn main() {
     check_numbers();
     check_operators();
@@ -160,4 +196,5 @@ fn main() {
     check_strings();
     check_characters();
     check_type_args();
+    check_keyword_names();
 }

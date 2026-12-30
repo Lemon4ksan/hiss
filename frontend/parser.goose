@@ -136,11 +136,77 @@ fn strip_outer_parens(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i3
     return s, e;
 }
 
+// A name, or a word goose reads as a keyword only in context, which is a
+// name everywhere else (`from`, `inline`, `yield`, ...). `type`, `simd`,
+// `reusable` and `block` are keywords everywhere.
 fn is_ident_like(k: u8) -> bool {
     if k == TOK_IDENT || k == TOK_FROM || k == TOK_INLINE || k == TOK_CHECKFREE { return true; }
-    if k == TOK_ROOT || k == TOK_TYPE || k == TOK_SIMD || k == TOK_DEPRECATED { return true; }
-    if k == TOK_TRUSTED || k == TOK_CORO || k == TOK_LINEAR || k == TOK_REUSABLE { return true; }
-    return k == TOK_BLOCK || k == TOK_YIELD || k == TOK_RESUME;
+    if k == TOK_ROOT || k == TOK_DEPRECATED || k == TOK_TRUSTED || k == TOK_CORO { return true; }
+    return k == TOK_LINEAR || k == TOK_YIELD || k == TOK_RESUME;
+}
+
+// goose's keywords that hiss lexes as names: `pad` and the primitive types
+// (goose's lexer.h, TOKENS_KEYWORDS).
+fn is_goose_keyword_text(t: const u8[:]) -> bool {
+    if t == "pad" || t == "bool" || t == "varint" { return true; }
+    if t == "i8" || t == "i16" || t == "i32" || t == "i64" { return true; }
+    if t == "u8" || t == "u16" || t == "u32" || t == "u64" { return true; }
+    return t == "f32" || t == "f64";
+}
+
+// Whether goose lexes the token as a keyword, which is never a name.
+fn is_goose_keyword_tok(db: const CompilerDb&, idx: i32) -> bool {
+    let k = tok_kind(db, idx);
+    if k == TOK_IDENT { return is_goose_keyword_text(text_of(db, tok_at(db, idx).span)); }
+    let keyword = (k >= TOK_NAMESPACE && k <= TOK_EXPORT) || (k >= TOK_SIMD && k <= TOK_RESUME);
+    return keyword && !is_ident_like(k);
+}
+
+// "<what> ..., found '<token>'", goose's words for a token it did not expect.
+fn record_found_diag(db: CompilerDb&, idx: i32, what: const u8[:]) {
+    var msg: u8[>..] = [];
+    msg.append(what);
+    msg.append(", found '");
+    msg.append(trim_ascii_ws(text_of(db, tok_at(db, idx).span)));
+    msg.append("'");
+    record_diag(db, tok_at(db, idx).span, msg[..]);
+}
+
+// A keyword where goose expects a name (ExpectIdent): goose's error. Whether
+// the token is no keyword.
+fn expect_goose_name(db: CompilerDb&, idx: i32, context: const u8[:]) -> bool {
+    guard is_goose_keyword_tok(db, idx) else { return true; }
+    var what: u8[>..] = [];
+    what.append("expected identifier in ");
+    what.append(context);
+    record_found_diag(db, idx, what[..]);
+    return false;
+}
+
+// The names of a declaration, comma-separated in [start_tok, end_tok): each
+// starts with a name.
+fn expect_goose_names(db: CompilerDb&, start_tok: i32, end_tok: i32, context: const u8[:]) {
+    var cur = start_tok;
+    for step in sub_i32(end_tok, start_tok) {
+        guard cur < end_tok else { break; }
+        expect_goose_name(db, cur, context);
+        let comma = find_top_level_tok(db, cur, end_tok, TOK_COMMA);
+        cur = if comma >= 0 { inc_i32(comma) } else { end_tok };
+    }
+}
+
+// A declaration's name as goose's ParseDeclName reads it: `name`,
+// `ns::name` or `::name`, each part a name.
+fn expect_goose_decl_name(db: CompilerDb&, start_tok: i32, limit_tok: i32, context: const u8[:]) {
+    guard start_tok < limit_tok else { return; }
+    if tok_kind(db, start_tok) == TOK_COLONCOLON {
+        if inc_i32(start_tok) < limit_tok { expect_goose_name(db, inc_i32(start_tok), context); }
+        return;
+    }
+    expect_goose_name(db, start_tok, context);
+    if add_i32(start_tok, 2) < limit_tok && tok_kind(db, inc_i32(start_tok)) == TOK_COLONCOLON {
+        expect_goose_name(db, add_i32(start_tok, 2), context);
+    }
 }
 
 fn is_assign_tok(k: u8) -> bool {
@@ -396,6 +462,9 @@ recursive fn parse_call_or_ufcs(db: CompilerDb&, s: i32, lparen: i32, e: i32) ->
     let args_end = dec_i32(e);
     let callee_end, gt_idx = find_generic_suffix_bounds(db, s, lparen);
     let pre_dot = sub_i32(callee_end, 2);
+    if pre_dot >= s && tok_kind(db, pre_dot) == TOK_DOT {
+        expect_goose_name(db, dec_i32(callee_end), "field access");
+    }
     if pre_dot >= s && tok_kind(db, pre_dot) == TOK_DOT && is_ident_like(tok_kind(db, dec_i32(callee_end))) {
         let m_span = tok_at(db, dec_i32(callee_end)).span;
         var gen_s: i32 = 0;
@@ -435,6 +504,9 @@ fn parse_struct_lit_fields(db: CompilerDb&, lit_id: i32, start_tok: i32, end_tok
             continue;
         }
         let colon = find_top_level_tok(db, cur, seg_end, TOK_COLON);
+        if colon == inc_i32(cur) && is_goose_keyword_tok(db, cur) {
+            record_found_diag(db, cur, "expression expected");
+        }
         if colon > cur && inc_i32(colon) < seg_end {
             let f_span = span_of_range(db, cur, colon);
             let v_span = span_of_range(db, inc_i32(colon), seg_end);
@@ -496,8 +568,19 @@ recursive fn parse_bracket_postfix(db: CompilerDb&, s: i32, lbrack: i32, e: i32)
     return id;
 }
 
+// A keyword that never starts an expression, where hiss took it for a name
+// (`return type;`); goose's "expression expected" for it.
+fn is_stray_keyword(db: const CompilerDb&, idx: i32) -> bool {
+    let k = tok_kind(db, idx);
+    if k == TOK_TYPE || k == TOK_SIMD || k == TOK_REUSABLE || k == TOK_BLOCK { return true; }
+    return k == TOK_IDENT && text_of(db, tok_at(db, idx).span) == "pad";
+}
+
 fn parse_leaf_atom(db: CompilerDb&, s: i32, e: i32, full_span: Span) -> i32 {
     let k0 = tok_kind(db, s);
+    if inc_i32(s) == e && is_stray_keyword(db, s) {
+        record_found_diag(db, s, "expression expected");
+    }
     if inc_i32(s) == e {
         if k0 == TOK_NUMBER { return new_node(db, AstKind.IntLit, full_span); }
         if k0 == TOK_FLOAT { return new_node(db, AstKind.FloatLit, full_span); }
@@ -557,6 +640,7 @@ recursive fn parse_postfix_or_leaf(db: CompilerDb&, s: i32, e: i32) -> i32 {
     }
     let dot_idx = find_last_top_dot(db, s, e);
     if dot_idx > s {
+        if add_i32(dot_idx, 2) == e { expect_goose_name(db, inc_i32(dot_idx), "field access"); }
         let id = new_node(db, AstKind.FieldExpr, full_span);
         db.nodes[id].aux_span = span_of_range(db, inc_i32(dot_idx), e);
         append_child(db, id, parse_expr(db, s, dot_idx));
@@ -807,6 +891,7 @@ fn parse_let_or_var_stmt(db: CompilerDb&, block_id: i32, raw_cur: i32, limit_tok
     if assign_idx < 0 {
         let colon_only = find_top_level_tok(db, inc_i32(cur), semi_idx, TOK_COLON);
         if kw_tok == TOK_VAR && colon_only > inc_i32(cur) && inc_i32(colon_only) < semi_idx {
+            expect_goose_names(db, inc_i32(cur), colon_only, "variable declaration");
             let lhs_span = span_of_range(db, inc_i32(cur), colon_only);
             let ty_sp = span_of_range(db, inc_i32(colon_only), semi_idx);
             let id = new_node(db, AstKind.LetDecl, lhs_span);
@@ -825,6 +910,7 @@ fn parse_let_or_var_stmt(db: CompilerDb&, block_id: i32, raw_cur: i32, limit_tok
     }
     let colon_idx = find_top_level_tok(db, inc_i32(cur), assign_idx, TOK_COLON);
     let name_end = if colon_idx > inc_i32(cur) { colon_idx } else { assign_idx };
+    expect_goose_names(db, inc_i32(cur), name_end, "variable declaration");
     let lhs_span = span_of_range(db, inc_i32(cur), name_end);
     let id = new_node(db, AstKind.LetDecl, lhs_span);
     let assign_k = tok_kind(db, assign_idx);
@@ -947,6 +1033,7 @@ fn parse_match_pat_item(db: CompilerDb&, s: i32, e: i32) -> i32 {
     }
     let amp = find_top_level_tok(db, s, e, TOK_AMP);
     if amp > s && inc_i32(amp) < e {
+        expect_goose_name(db, inc_i32(amp), "match binding");
         let vid = new_node(db, AstKind.PatVariant, span_of_range(db, s, amp));
         db.nodes[vid].extra_flags = PAT_FLAG_REF_BIND;
         db.nodes[vid].aux_span = span_of_range(db, inc_i32(amp), e);
@@ -955,8 +1042,9 @@ fn parse_match_pat_item(db: CompilerDb&, s: i32, e: i32) -> i32 {
     // A variant and its binder (`Circle c`, `Shape.Circle c`): two names in a
     // row. `world::GATE` is a constant (goose_spec.md §8.1).
     let last = dec_i32(e);
-    if sub_i32(e, s) >= 2 && is_ident_like(tok_kind(db, s)) && is_ident_like(tok_kind(db, last))
-        && is_ident_like(tok_kind(db, dec_i32(last))) {
+    let binder = is_ident_like(tok_kind(db, last)) || is_goose_keyword_tok(db, last);
+    if sub_i32(e, s) >= 2 && is_ident_like(tok_kind(db, s)) && binder && is_ident_like(tok_kind(db, dec_i32(last))) {
+        expect_goose_name(db, last, "match binding");
         let vid = new_node(db, AstKind.PatVariant, span_of_range(db, s, last));
         db.nodes[vid].aux_span = tok_at(db, dec_i32(e)).span;
         return vid;
@@ -1072,6 +1160,7 @@ fn parse_for_binders(db: CompilerDb&, for_id: i32, s: i32, e: i32) {
         let col = find_top_level_tok(db, bs, seg_e, TOK_COLON);
         let name_e = if col > bs { col } else { seg_e };
         if bs < name_e {
+            expect_goose_name(db, bs, if count == 0 { "for binding" } else { "for index binding" });
             let bid = new_node(db, AstKind.ParamDecl, span_of_range(db, bs, name_e));
             if is_ref { db.nodes[bid].extra_flags = PARAM_FLAG_VAR; }
             if col > bs && inc_i32(col) < seg_e {
@@ -1373,6 +1462,10 @@ recursive fn parse_block_range(db: CompilerDb&, start_tok: i32, end_tok: i32) ->
 fn parse_top_import(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
     let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
     let from_idx = find_top_level_tok(db, inc_i32(cur), semi, TOK_FROM);
+    let path_end = if from_idx > cur { from_idx } else { semi };
+    for step in sub_i32(path_end, inc_i32(cur)) {
+        expect_goose_name(db, add_i32(inc_i32(cur), step), "import");
+    }
     if from_idx > cur && inc_i32(from_idx) < semi {
         let pkg_span = span_of_range(db, inc_i32(cur), from_idx);
         let dir_span = unquote_span(tok_at(db, inc_i32(from_idx)).span);
@@ -1408,6 +1501,7 @@ fn parse_top_const_or_let(db: CompilerDb&, mod_id: i32, raw_cur: i32, limit_tok:
     let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
     let assign_idx = find_top_assign_op(db, inc_i32(cur), semi);
     let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(cur), semi);
+    expect_goose_decl_name(db, inc_i32(cur), semi, "global declaration");
     let kind = if kw == TOK_CONST { AstKind.ConstDecl } else { AstKind.LetDecl };
     let id = new_node(db, kind, name_sp);
     db.nodes[id].decl_ns_span = ns_sp;
@@ -1437,6 +1531,7 @@ fn parse_top_const_or_let(db: CompilerDb&, mod_id: i32, raw_cur: i32, limit_tok:
 
 fn parse_top_enum(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
     let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(cur), limit_tok);
+    expect_goose_decl_name(db, inc_i32(cur), limit_tok, "enum declaration");
     let after_gen, gen_s, gen_c = parse_generic_params_range(db, after_nm, limit_tok);
     let lcurly = find_top_level_tok(db, after_gen, limit_tok, TOK_LCURLY);
     guard lcurly > cur else { return limit_tok; }
@@ -1452,7 +1547,9 @@ fn parse_top_enum(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32
         guard p < rcurly else { break; }
         let comma = find_top_level_tok(db, p, rcurly, TOK_COMMA);
         let seg_e = if comma >= 0 { comma } else { rcurly };
-        if is_ident_like(tok_kind(db, p)) {
+        if !is_ident_like(tok_kind(db, p)) {
+            expect_goose_name(db, p, "enum variant");
+        } else {
             let v_id = new_node(db, AstKind.FieldDecl, tok_at(db, p).span);
             let pl = find_top_level_tok(db, inc_i32(p), seg_e, TOK_LCURLY);
             if pl > p {
@@ -1547,6 +1644,7 @@ fn parse_generic_params_range(db: CompilerDb&, after_name_tok: i32, limit_tok: i
                 aux_sp = tok_at(db, cur).span;
                 nm_sp = tok_at(db, inc_i32(cur)).span;
             }
+            expect_goose_name(db, if pflags == GEN_PARAM_FLAG_CONST { inc_i32(cur) } else { cur }, "generic parameter list");
             let gid = new_node(db, AstKind.GenericParam, nm_sp);
             db.nodes[gid].aux_span = aux_sp;
             db.nodes[gid].extra_flags = pflags;
@@ -1556,6 +1654,14 @@ fn parse_generic_params_range(db: CompilerDb&, after_name_tok: i32, limit_tok: i
         cur = if comma >= 0 { inc_i32(comma) } else { inner_e };
     }
     return after_gen, gen_start, gen_count;
+}
+
+// What goose calls the list a member is in, for its errors.
+fn member_list_context(db: const CompilerDb&, parent_id: i32) -> const u8[:] {
+    let pk = db.nodes[parent_id].kind;
+    if pk == AstKind.FnDecl { return "parameter list"; }
+    if pk == AstKind.StructDecl { return "struct body"; }
+    return "variant body";
 }
 
 fn parse_one_typed_member(db: CompilerDb&, parent_id: i32, kind: AstKind, raw_p: i32, end_tok: i32) -> i32 {
@@ -1589,6 +1695,7 @@ fn parse_one_typed_member(db: CompilerDb&, parent_id: i32, kind: AstKind, raw_p:
         append_child(db, parent_id, mid);
         return if comma >= 0 { inc_i32(comma) } else { end_tok };
     }
+    expect_goose_name(db, p, member_list_context(db, parent_id));
     let colon = find_top_level_tok(db, p, seg_end, TOK_COLON);
     if colon > p && inc_i32(colon) < seg_end {
         let eq_idx = find_top_level_tok(db, inc_i32(colon), seg_end, TOK_ASSIGN);
@@ -1622,6 +1729,7 @@ fn parse_top_struct(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i
     let is_root = tok_kind(db, cur) == TOK_ROOT;
     let s_tok = if is_root { inc_i32(cur) } else { cur };
     let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(s_tok), limit_tok);
+    expect_goose_decl_name(db, inc_i32(s_tok), limit_tok, "struct declaration");
     let after_gen, gen_s, gen_c = parse_generic_params_range(db, after_nm, limit_tok);
     let lcurly = find_top_level_tok(db, after_gen, limit_tok, TOK_LCURLY);
     guard lcurly > s_tok else { return limit_tok; }
@@ -1680,6 +1788,7 @@ recursive fn parse_top_fn_ext(
     ext_sym_n: i32,
 ) -> i32 {
     let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(fn_kw_tok), limit_tok);
+    expect_goose_decl_name(db, inc_i32(fn_kw_tok), limit_tok, "function declaration");
     let after_gen, gen_s, gen_c = parse_generic_params_range(db, after_nm, limit_tok);
     var all_mod = mod_flags;
     if gen_c > 0 { all_mod = all_mod | FN_MOD_GENERIC; }
@@ -1838,6 +1947,7 @@ fn parse_extern_block(db: CompilerDb&, mod_id: i32, lcurly: i32, limit_tok: i32,
 fn parse_top_type_alias(db: CompilerDb&, mod_id: i32, cur: i32, limit_tok: i32) -> i32 {
     let semi = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
     let name_sp, ns_sp, is_glob, after_nm = parse_decl_name(db, inc_i32(cur), semi);
+    expect_goose_decl_name(db, inc_i32(cur), semi, "type alias");
     let eq = find_top_level_tok(db, after_nm, semi, TOK_ASSIGN);
     let id = new_node(db, AstKind.TypeAlias, name_sp);
     db.nodes[id].decl_ns_span = ns_sp;
@@ -1856,6 +1966,7 @@ fn parse_top_item(db: CompilerDb&, file_id: i32, mod_id: i32, cur: i32, limit_to
         let ns_tok = inc_i32(cur);
         guard ns_tok < semi else { return inc_i32(semi); }
         let ns_span = tok_at(db, ns_tok).span;
+        expect_goose_name(db, ns_tok, "namespace declaration");
         let eq_tok = inc_i32(ns_tok);
         if eq_tok < semi && tok_kind(db, eq_tok) == TOK_ASSIGN && inc_i32(eq_tok) < semi {
             let alias_node = new_node(db, AstKind.Namespace, ns_span);
