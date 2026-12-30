@@ -1248,6 +1248,35 @@ fn write_for_elem_loop(
     let _ = ec.loop_defer_marks.pop();
 }
 
+// The start of a range `for`, which Goose evaluates once, before the end
+// (goose_spec.md §2, §6.5), and hiss reads again in each iteration (`let i
+// := lo + k`): held in a temporary where the end or the body writes a
+// variable it reads.
+fn hold_range_start(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    ec:     EmitCtx&,
+    lo_n:   i32,
+    hi_n:   i32,
+    body_n: i32,
+    depth:  i32,
+    out:    u8[>..]&,
+    lo_buf: u8[>..]&,
+) {
+    guard !is_tmp_val(lo_buf[..]) else { return; }
+    guard operand_read_before_write(db, st, lo_n, hi_n, false) || operand_read_before_write(db, st, lo_n, body_n, false) else { return; }
+    var tmp: u8[..64] = [];
+    write_tmp_name(ec, tmp);
+    write_indent(out, depth);
+    out.append("let ");
+    out.append(tmp[..]);
+    out.append(" := (");
+    out.append(lo_buf[..]);
+    out.append(")\n");
+    lo_buf.clear();
+    lo_buf.append(tmp[..]);
+}
+
 fn write_for_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1274,13 +1303,11 @@ fn write_for_stmt(
             let lo_n = db.nodes[node_id].first;
             let hi_n = if lo_n >= 0 { db.nodes[lo_n].next } else { -1 };
             body_n = if hi_n >= 0 { db.nodes[hi_n].next } else { -1 };
-            if ltk == TyKind.U64 {
-                emit_cond_val(db, st, ec, lo_n, depth, out, lo_buf);
-                emit_cond_val(db, st, ec, hi_n, depth, out, hi_buf);
-            } else {
-                emit_i64_bound(db, st, ec, lo_n, depth, out, lo_buf);
-                emit_i64_bound(db, st, ec, hi_n, depth, out, hi_buf);
-            }
+            if ltk == TyKind.U64 { emit_cond_val(db, st, ec, lo_n, depth, out, lo_buf); }
+            else { emit_i64_bound(db, st, ec, lo_n, depth, out, lo_buf); }
+            hold_range_start(db, st, ec, lo_n, hi_n, body_n, depth, out, lo_buf);
+            if ltk == TyKind.U64 { emit_cond_val(db, st, ec, hi_n, depth, out, hi_buf); }
+            else { emit_i64_bound(db, st, ec, hi_n, depth, out, hi_buf); }
         } else {
             let hi_n = db.nodes[node_id].first;
             body_n = if hi_n >= 0 { db.nodes[hi_n].next } else { -1 };
@@ -1927,7 +1954,7 @@ recursive fn body_advances_var(db: const CompilerDb&, node_id: i32, var_name: co
     return false, true;
 }
 
-fn match_bounded_while(db: const CompilerDb&, cond_n: i32, body_n: i32) -> i32, i32, bool, bool {
+fn match_bounded_while(db: const CompilerDb&, st: const AnalysisState&, cond_n: i32, body_n: i32) -> i32, i32, bool, bool {
     guard cond_n >= 0 && db.nodes[cond_n].kind == AstKind.BinaryExpr else { return -1, -1, false, false; }
     let op = db.nodes[cond_n].op_tok;
     guard op == TOK_LT || op == TOK_LE else { return -1, -1, false, false; }
@@ -1941,7 +1968,13 @@ fn match_bounded_while(db: const CompilerDb&, cond_n: i32, body_n: i32) -> i32, 
     guard var_n >= 0 && db.nodes[var_n].kind == AstKind.Ident else { return -1, -1, false, false; }
     guard db.nodes[var_n].ty_kind == TyKind.I64 else { return -1, -1, false, false; }
     guard !expr_reads_mutated(db, hi_n, body_n) else { return -1, -1, false, false; }
+    // Goose reads the bound in each iteration (goose_spec.md §6.4), where
+    // the range reads it once: no bound the body writes, through a field,
+    // an element, a buffer method or a mutable reference argument either,
+    // nor a variable the body writes other than by its steps.
+    guard !operand_read_before_write(db, st, hi_n, body_n, false) else { return -1, -1, false, false; }
     let vname = trim_ascii_ws(text_of(db, db.nodes[var_n].span));
+    guard !subtree_writes_root(db, st, body_n, vname, WRITES_NO_ASSIGN) else { return -1, -1, false, false; }
     let adv, ok = body_advances_var(db, body_n, vname);
     guard adv && ok else { return -1, -1, false, false; }
     return var_n, hi_n, op == TOK_LE, true;
@@ -1957,7 +1990,7 @@ fn write_while_stmt(
     out:    u8[>..]&,
 ) {
     if st.bounded_loops {
-        let var_n, hi_n, is_le, ok_b = match_bounded_while(db, cond_n, body_n);
+        let var_n, hi_n, is_le, ok_b = match_bounded_while(db, st, cond_n, body_n);
         if ok_b {
             {
                 var vb: u8[>..]  = [];
