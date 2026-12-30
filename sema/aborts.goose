@@ -3141,6 +3141,62 @@ fn node_self_may_abort(db: const CompilerDb&, st: const AnalysisState&, plan_fn:
     return false;
 }
 
+// Whether an integer `/` or `%` divides by a constant other than 0 and -1
+// (a literal, or a named constant), which never aborts in a release build
+// (goose_spec.md §6.2): neither by zero nor `MIN / -1`.
+fn divisor_never_aborts(db: const CompilerDb&, node_id: i32) -> bool {
+    let op = db.nodes[node_id].op_tok;
+    guard op == TOK_DIV || op == TOK_MOD else { return false; }
+    let c0 = db.nodes[node_id].first;
+    let d = if c0 >= 0 { db.nodes[c0].next } else { -1 };
+    guard d >= 0 && d < db.nodes.len else { return false; }
+    let k = db.nodes[d].kind;
+    let raw = trim_ascii_ws(text_of(db, db.nodes[d].span));
+    if k == AstKind.IntLit {
+        let v, ok = eval_int_literal_str(raw);
+        return ok && v != 0;
+    }
+    if k == AstKind.CharLit {
+        let v, ok = eval_char_literal_str(raw);
+        return ok && v != 0;
+    }
+    guard k == AstKind.Ident else { return false; }
+    let sym = find_symbol_in_file(db, db.nodes[d].span.file_id, raw);
+    guard sym >= 0 && sym < db.symbols.len && db.symbols[sym].has_const && db.symbols[sym].is_const_global else { return false; }
+    let v = db.symbols[sym].const_val;
+    return v != 0 && v != 0xFFFFFFFFFFFFFFFF;
+}
+
+// Whether a node may itself abort with another abort than an index, a
+// slice, a capacity or a buffer operation out of bounds (Abort.outOfBounds,
+// node_self_may_abort): a division, a checked operation, `assert`, `abort`,
+// a call of a function that may abort.
+fn node_self_may_abort_besides_bounds(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.BinaryExpr && !st.debug_mode && divisor_never_aborts(db, node_id) { return false; }
+    if k == AstKind.BinaryExpr || k == AstKind.UnaryExpr || k == AstKind.CastExpr {
+        return node_self_may_abort(db, st, -1, node_id);
+    }
+    guard k == AstKind.CallExpr || k == AstKind.UfcsCallExpr else { return false; }
+    guard k == AstKind.CallExpr || !is_buf_ufcs_name(trim_ascii_ws(text_of(db, db.nodes[node_id].span))) else { return false; }
+    return call_node_may_abort(db, st, -1, node_id);
+}
+
+// Whether evaluating a subtree may abort with another abort than out of
+// bounds (node_self_may_abort_besides_bounds). Where two checks can only
+// fail out of bounds, either order gives the same result.
+recursive fn subtree_may_abort_besides_bounds(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    guard node_may_abort(db, st, node_id) else { return false; }
+    if node_self_may_abort_besides_bounds(db, st, node_id) { return true; }
+    var child = db.nodes[node_id].first;
+    for step in db.nodes.len {
+        guard child >= 0 && child < db.nodes.len else { break; }
+        if subtree_may_abort_besides_bounds(db, st, child) { return true; }
+        child = db.nodes[child].next;
+    }
+    return false;
+}
+
 recursive fn compute_node_abort(db: const CompilerDb&, st: AnalysisState&, plan_fn: i32, node_id: i32) -> bool {
     guard node_id >= 0 && node_id < db.nodes.len else { return false; }
     if node_id < st.node_abort.len {

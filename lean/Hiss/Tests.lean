@@ -83,6 +83,9 @@ namespace Hiss.Tests
 #guard Hiss.set (#[1, 2, 3] : Array UInt8) 1 9 == .ok (#[1, 9, 3] : Array UInt8)
 #guard Hiss.set (#[1, 2, 3] : Array UInt8) (-1) 9 == .error .outOfBounds
 #guard Hiss.set (#[1, 2, 3] : Array UInt8) 3 9 == .error .outOfBounds
+#guard Hiss.checkIndex (#[1, 2, 3] : Array UInt8) 2 == .ok ()
+#guard Hiss.checkIndex (#[1, 2, 3] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.checkIndex (#[1, 2, 3] : Array UInt8) 3 == .error .outOfBounds
 #guard Hiss.resize (#[1, 2, 3] : Array UInt8) 2 == .ok (#[1, 2] : Array UInt8)
 #guard Hiss.resize (#[1, 2] : Array UInt8) 4 == .ok (#[1, 2, 0, 0] : Array UInt8)
 #guard Hiss.resize (#[1, 2] : Array UInt8) (-1) == .error .outOfBounds

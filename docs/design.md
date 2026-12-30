@@ -120,6 +120,14 @@ used, as Goose reads it; but a slice keeps the length its array had, so a slice
 of a growable or limited array, or a slice expression (which hiss copies),
 before an operand that writes the array skips the function.
 
+An element assignment resolves its destination first (§2), so Goose checks
+the index before the right-hand side runs, and `Hiss.set` checks it after.
+Where the right-hand side may abort otherwise than out of bounds (a division,
+`assert`, a call that may abort), the index is checked first
+(`Hiss.checkIndex`), and an index out of bounds is the abort reported, as Goose
+reports it. Where both can only fail out of bounds, either order gives
+`.outOfBounds`, and there is no check.
+
 ## Repository layout for downstream proofs
 
 `hiss` keeps `lean/Hiss/` (core Prelude and tests), `lean/HissTests/` (golden

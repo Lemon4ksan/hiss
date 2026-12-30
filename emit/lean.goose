@@ -702,6 +702,32 @@ fn write_field_assign_stmt(
     write_field_update(out, base, field, expr[..], depth);
 }
 
+// The bounds check of an element assignment whose right-hand side may
+// abort otherwise than out of bounds (subtree_may_abort_besides_bounds):
+// Goose checks the index before that side runs (goose_spec.md §2), and
+// `Hiss.set` after it. An index read through `←` is held first, so that
+// the check and the assignment read it once.
+fn write_index_check(ec: EmitCtx&, bv: const u8[:], depth: i32, out: u8[>..]&, iv: u8[>..]&) {
+    if slice_find(iv[..], "←") >= 0 {
+        var tmp: u8[..64] = [];
+        write_tmp_name(ec, tmp);
+        write_indent(out, depth);
+        out.append("let ");
+        out.append(tmp[..]);
+        out.append(" := ");
+        out.append(iv[..]);
+        out.append("\n");
+        iv.clear();
+        iv.append(tmp[..]);
+    }
+    write_indent(out, depth);
+    out.append("Hiss.checkIndex ");
+    out.append(bv);
+    out.append(" (");
+    out.append(iv[..]);
+    out.append(")\n");
+}
+
 fn write_index_assign_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -724,6 +750,7 @@ fn write_index_assign_stmt(
     // Goose resolves the element before the right-hand side runs
     // (goose_spec.md §2).
     if rhs >= 0 { hold_operand_dyn(db, st, ec, idx, rhs, false, false, depth, out, iv); }
+    if rhs >= 0 && subtree_may_abort_besides_bounds(db, st, rhs) { write_index_check(ec, bv[..], depth, out, iv); }
     if is_incdec { rv.append("1"); }
     else { emit_cond_val(db, st, ec, rhs, depth, out, rv); }
     var set_val: u8[>..] = [];

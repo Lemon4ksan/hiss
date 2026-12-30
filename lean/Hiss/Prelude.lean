@@ -914,6 +914,32 @@ theorem size_of_set {α : Type} {a a' : Array α} {i : Int64} {v : α}
     · cases h
   · cases h
 
+/-- The bounds check of an element assignment `a[i] = v`, which Goose makes
+before the right-hand side runs (`docs/goose_spec.md` §2: assignment resolves
+the destination first; §10.4). Returns `.error .outOfBounds` if `i < 0` or
+`i >= a.size`, as `Hiss.set a i v` does. -/
+def checkIndex {α : Type} (a : Array α) (i : Int64) : Res Unit :=
+  if 0 ≤ i.toInt ∧ i.toInt.toNat < a.size then .ok () else .error .outOfBounds
+
+@[simp] theorem checkIndex_of_bounds {α : Type} (a : Array α) (i : Int64)
+    (h1 : 0 ≤ i.toInt) (h2 : i.toInt.toNat < a.size) :
+    Hiss.checkIndex a i = .ok () := by
+  unfold Hiss.checkIndex
+  rw [if_pos ⟨h1, h2⟩]
+
+@[simp] theorem checkIndex_neg {α : Type} (a : Array α) (i : Int64) (h : i.toInt < 0) :
+    Hiss.checkIndex a i = .error .outOfBounds := by
+  have hn : ¬ (0 ≤ i.toInt) := by omega
+  unfold Hiss.checkIndex
+  rw [if_neg (fun hc => hn hc.1)]
+
+@[simp] theorem checkIndex_ge {α : Type} (a : Array α) (i : Int64)
+    (h : a.size ≤ i.toInt.toNat) :
+    Hiss.checkIndex a i = .error .outOfBounds := by
+  have hn : ¬ (i.toInt.toNat < a.size) := by omega
+  unfold Hiss.checkIndex
+  rw [if_neg (fun hc => hn hc.2)]
+
 /-- Resize an array/buffer to `n` elements, truncating or zero-filling (`docs/goose_spec.md` §10.4).
 Returns `.error .outOfBounds` if `n < 0`. -/
 def resize {α : Type} [Inhabited α] (a : Array α) (n : Int64) : Res (Array α) :=

@@ -31,3 +31,5 @@ import HissTests.Gen.LimitedArrays
 import HissTests.LimitedArraysProps
 import HissTests.Gen.FirstResult
 import HissTests.FirstResultProps
+import HissTests.Gen.AbortOrder
+import HissTests.AbortOrderProps
