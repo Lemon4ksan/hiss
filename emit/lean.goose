@@ -277,6 +277,38 @@ fn emit_mut_ref_rebind_lhs(
     }
 }
 
+// A call's `i`-th argument `arg`, lowered before the call where it needs
+// it (needs_sc_lower), else inline, appended to `args`: held in a
+// temporary where a later argument writes what it reads (hold_operand).
+fn write_call_arg(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    call:  i32,
+    arg:   i32,
+    i:     i32,
+    depth: i32,
+    out:   u8[>..]&,
+    args:  u8[>..]&,
+) {
+    var av: u8[>..] = [];
+    let lowered = needs_sc_lower(db, st, arg);
+    if lowered {
+        lower_expr_to_val(db, st, ec, arg, depth, out, av);
+    } else {
+        write_inline_expr(db, st, arg, av, true);
+    }
+    var tmp: u8[..64] = [];
+    let view = call_arg_is_view(db, st, call, arg, i);
+    if hold_operand(db, st, ec, arg, db.nodes[arg].next, true, view, av[..], depth, out, tmp) {
+        args.append(tmp[..]);
+        return;
+    }
+    if lowered { args.append("("); }
+    args.append(av[..]);
+    if lowered { args.append(")"); }
+}
+
 fn write_mut_ref_rebind_call(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -310,18 +342,12 @@ fn write_mut_ref_rebind_call(
     collect_mut_ref_bindings_dyn(db, st, ec, node_id, pidx, mr_buf, mr_offs, mr_lens, mr_nodes);
     var call_args: u8[>..] = [];
     var acur = db.nodes[node_id].first;
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard acur >= 0 && acur < db.nodes.len else { break; }
         call_args.append(" ");
-        if needs_sc_lower(db, st, acur) {
-            var av: u8[>..] = [];
-            lower_expr_to_val(db, st, ec, acur, depth, out, av);
-            call_args.append("(");
-            call_args.append(av[..]);
-            call_args.append(")");
-        } else {
-            write_inline_expr(db, st, acur, call_args, true);
-        }
+        write_call_arg(db, st, ec, node_id, acur, ai, depth, out, call_args);
+        ai = inc_i32(ai);
         acur = db.nodes[acur].next;
     }
     write_default_args(db, st, node_id, pidx, call_args);
@@ -554,9 +580,18 @@ fn write_field_assign_stmt(
         return;
     }
     let bin_op = compound_to_bin_op(op);
+    var old: u8[>..] = [];
+    write_lean_ident(old, base);
+    old.append(".");
+    write_lean_member_ident(old, field);
     var rv: u8[>..] = [];
-    if op != TOK_INC && op != TOK_DEC { emit_cond_val(db, st, ec, rhs, depth, out, rv); }
-    else { rv.append("1"); }
+    if op != TOK_INC && op != TOK_DEC {
+        let root, _, _ = next_assign_target(lhs, 0);
+        hold_written_old(db, st, ec, rhs, root, depth, out, old);
+        emit_cond_val(db, st, ec, rhs, depth, out, rv);
+    } else {
+        rv.append("1");
+    }
     let dbg_fn = if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
         debug_bin_helper(bin_op)
     } else {
@@ -565,9 +600,7 @@ fn write_field_assign_stmt(
     if is_float_ty(db.nodes[node_id].ty_kind) && (bin_op == TOK_DIV || bin_op == TOK_MOD) {
         var fexpr: u8[>..] = [];
         fexpr.append(float_or_int_div_fn(bin_op, true));
-        write_lean_ident(fexpr, base);
-        fexpr.append(".");
-        write_lean_member_ident(fexpr, field);
+        fexpr.append(old[..]);
         fexpr.append(if bin_op == TOK_DIV { " / (" } else { " (" });
         fexpr.append(rv[..]);
         fexpr.append(")");
@@ -584,9 +617,7 @@ fn write_field_assign_stmt(
         if dbg_fn.len > 0 { out.append(dbg_fn); }
         else { out.append(if bin_op == TOK_DIV { "Hiss.div" } else { "Hiss.emod" }); }
         out.append(" ");
-        write_lean_ident(out, base);
-        out.append(".");
-        write_lean_member_ident(out, field);
+        out.append(old[..]);
         out.append(" (");
         out.append(rv[..]);
         out.append(")\n");
@@ -596,16 +627,12 @@ fn write_field_assign_stmt(
     var expr: u8[>..] = [];
     if bin_op == TOK_SHL || bin_op == TOK_SHR {
         expr.append(if bin_op == TOK_SHL { "Hiss.shl " } else { "Hiss.shr " });
-        write_lean_ident(expr, base);
-        expr.append(".");
-        write_lean_member_ident(expr, field);
+        expr.append(old[..]);
         expr.append(" (");
         expr.append(rv[..]);
         expr.append(")");
     } else {
-        write_lean_ident(expr, base);
-        expr.append(".");
-        write_lean_member_ident(expr, field);
+        expr.append(old[..]);
         if !write_lean_bin_op_checked(expr, bin_op) {
             ec_set_err(ec, "unsupported compound operator");
         }
@@ -635,6 +662,9 @@ fn write_index_assign_stmt(
     var rv: u8[>..] = [];
     emit_cond_val(db, st, ec, base, depth, out, bv);
     emit_cond_val(db, st, ec, idx, depth, out, iv);
+    // Goose resolves the element before the right-hand side runs
+    // (goose_spec.md §2).
+    if rhs >= 0 { hold_operand_dyn(db, st, ec, idx, rhs, false, false, depth, out, iv); }
     if is_incdec { rv.append("1"); }
     else { emit_cond_val(db, st, ec, rhs, depth, out, rv); }
     var set_val: u8[>..] = [];
@@ -742,6 +772,33 @@ fn float_or_int_div_fn(op: u8, is_flt: bool) -> const u8[:] {
     return if op == TOK_DIV { "Hiss.div " } else { "Hiss.emod " };
 }
 
+// The old value `old` that a compound assignment combines with its
+// right-hand side: held in a temporary (`let _hN := x`) where that side
+// writes the variable `root` the assignment writes into, since Goose reads
+// the old value first (goose_spec.md §2).
+fn hold_written_old(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    rhs:   i32,
+    root:  const u8[:],
+    depth: i32,
+    out:   u8[>..]&,
+    old:   u8[>..]&,
+) {
+    guard operand_writes_name(db, st, rhs, root) else { return; }
+    var tmp: u8[..64] = [];
+    write_tmp_name(ec, tmp);
+    write_indent(out, depth);
+    out.append("let ");
+    out.append(tmp[..]);
+    out.append(" := ");
+    out.append(old[..]);
+    out.append("\n");
+    old.clear();
+    old.append(tmp[..]);
+}
+
 fn write_compound_assign_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -754,9 +811,17 @@ fn write_compound_assign_stmt(
     out:     u8[>..]&,
 ) {
     let bin_op = compound_to_bin_op(op);
+    // The old value, which Goose reads before the right-hand side runs
+    // (goose_spec.md §2): held first where that side writes the variable.
+    var old: u8[>..] = [];
+    write_lean_ident(old, lhs);
     var rv: u8[>..] = [];
-    if op != TOK_INC && op != TOK_DEC { emit_cond_val(db, st, ec, rhs, depth, out, rv); }
-    else { rv.append("1"); }
+    if op != TOK_INC && op != TOK_DEC {
+        hold_written_old(db, st, ec, rhs, lhs, depth, out, old);
+        emit_cond_val(db, st, ec, rhs, depth, out, rv);
+    } else {
+        rv.append("1");
+    }
     write_indent(out, depth);
     write_lean_ident(out, lhs);
     out.append(" := ");
@@ -769,7 +834,7 @@ fn write_compound_assign_stmt(
         out.append("(← ");
         out.append(dbg_fn);
         out.append(" ");
-        write_lean_ident(out, lhs);
+        out.append(old[..]);
         out.append(" (");
         out.append(rv[..]);
         out.append("))\n");
@@ -779,7 +844,7 @@ fn write_compound_assign_stmt(
         let is_flt = is_float_ty(db.nodes[node_id].ty_kind);
         out.append(if !is_flt { "(← " } else { "" });
         out.append(float_or_int_div_fn(bin_op, is_flt));
-        write_lean_ident(out, lhs);
+        out.append(old[..]);
         out.append(if is_flt && bin_op == TOK_DIV { " / (" } else { " (" });
         out.append(rv[..]);
         out.append(if is_flt { ")\n" } else { "))\n" });
@@ -787,13 +852,13 @@ fn write_compound_assign_stmt(
     }
     if bin_op == TOK_SHL || bin_op == TOK_SHR {
         out.append(if bin_op == TOK_SHL { "Hiss.shl " } else { "Hiss.shr " });
-        write_lean_ident(out, lhs);
+        out.append(old[..]);
         out.append(" (");
         out.append(rv[..]);
         out.append(")\n");
         return;
     }
-    write_lean_ident(out, lhs);
+    out.append(old[..]);
     if !write_lean_bin_op_checked(out, bin_op) {
         ec_set_err(ec, "unsupported compound operator");
     }
@@ -945,6 +1010,10 @@ recursive fn write_return_stmt(
         guard cur >= 0 && cur < db.nodes.len else { break; }
         var ev: u8[>..] = [];
         emit_cond_val(db, st, ec, cur, depth, out, ev);
+        // A later value does not change an earlier one (goose_spec.md
+        // §7.3), unless that one is a slice or reference.
+        let view = dest_is_view(fn_result_desc(db, ec.fn_node, total));
+        hold_operand_dyn(db, st, ec, cur, db.nodes[cur].next, true, view, depth, out, ev);
         if total > 0 { vals.append(", "); }
         vals.append(ev[..]);
         total = inc_i32(total);
@@ -1411,10 +1480,14 @@ fn write_io_print_stmt(
     }
     var expr: u8[>..] = [];
     var first = true;
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         var av: u8[>..] = [];
         emit_cond_val(db, st, ec, child, depth, out, av);
+        let view = call_arg_is_view(db, st, node_id, child, ai);
+        ai = inc_i32(ai);
+        hold_operand_dyn(db, st, ec, child, db.nodes[child].next, true, view, depth, out, av);
         if !first { expr.append(" ++ "); }
         if is_byte_arr_arg(db, child) {
             expr.append("(_ioFmtBytes (");
@@ -1484,18 +1557,12 @@ fn write_call_stmt(
         || bname == "Hiss.div_euclid" || bname == "Hiss.rem" || bname == "Hiss.abort";
     var call_args: u8[>..] = [];
     var child = db.nodes[node_id].first;
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         call_args.append(" ");
-        if needs_sc_lower(db, st, child) {
-            var av: u8[>..] = [];
-            lower_expr_to_val(db, st, ec, child, depth, out, av);
-            call_args.append("(");
-            call_args.append(av[..]);
-            call_args.append(")");
-        } else {
-            write_inline_expr(db, st, child, call_args, true);
-        }
+        write_call_arg(db, st, ec, node_id, child, ai, depth, out, call_args);
+        ai = inc_i32(ai);
         child = db.nodes[child].next;
     }
     if bname.len == 0 { write_default_args(db, st, node_id, pidx, call_args); }

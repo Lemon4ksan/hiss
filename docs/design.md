@@ -101,6 +101,17 @@ emitted code preserves exact Goose evaluation order. `defer` lowering uses a
 growable watermarked stack so nested blocks, `break`, `continue`, `return`, and
 tail expressions execute defers LIFO without leaking across sibling branches.
 
+A call that writes a variable through a mutable reference argument, and
+`xs.pop()`, are written as statements before the one holding them (`let (_h1,
+_h0) := f a` then `a := _h0`). Goose evaluates operands, arguments, fields and
+results left to right, and reads a by-value operand before the operands after
+it run (§2, §7.3), so an operand to their left that reads the variable is bound
+to a temporary first (`let _h0 := a`), as are a compound assignment's old value
+and an element assignment's index. A slice or a reference is read where it is
+used, as Goose reads it; but a slice keeps the length its array had, so a slice
+of a growable or limited array, or a slice expression (which hiss copies),
+before an operand that writes the array skips the function.
+
 ## Repository layout for downstream proofs
 
 `hiss` keeps `lean/Hiss/` (core Prelude and tests), `lean/HissTests/` (golden

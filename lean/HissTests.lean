@@ -25,3 +25,5 @@ import HissTests.Gen.StructNames
 import HissTests.StructNamesProps
 import HissTests.Gen.LeanNames
 import HissTests.LeanNamesProps
+import HissTests.Gen.EvaluationOrder
+import HissTests.EvaluationOrderProps
