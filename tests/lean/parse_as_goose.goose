@@ -38,6 +38,20 @@
 // CHECK: keyword_operand_rejected_ok
 // CHECK: keyword_field_access_rejected_ok
 // CHECK: contextual_keyword_names_ok
+// CHECK: inline_extern_rejected_ok
+// CHECK: extern_inline_rejected_ok
+// CHECK: extern_pure_rejected_ok
+// CHECK: checkfree_extern_rejected_ok
+// CHECK: inline_recursive_rejected_ok
+// CHECK: nested_extern_rejected_ok
+// CHECK: extern_block_member_extern_rejected_ok
+// CHECK: extern_block_no_library_rejected_ok
+// CHECK: symbol_not_extern_rejected_ok
+// CHECK: symbol_twice_rejected_ok
+// CHECK: extern_body_rejected_ok
+// CHECK: qualifiers_in_order_ok
+// CHECK: extern_recursive_ok
+// CHECK: checkfree_export_kept_ok
 
 // hiss's front end takes what goose takes and reports what goose rejects as
 // an error. The verdicts are those of goose v2026.6, the goose hiss's CI
@@ -69,6 +83,22 @@ fn check_rejected(src: const u8[:], diag: const u8[:], label: const u8[:]) {
     needle.append("hiss: error: ");
     needle.append(diag);
     if clean || !has_sub(diags[..], needle[..]) {
+        print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
+}
+
+// Goose v2026.6 rejects `src`, where hiss still reads what it can: hiss
+// reports `diag` as an error, and writes `needle`.
+fn check_rejected_kept(src: const u8[:], diag: const u8[:], needle: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    hiss::lean_of_source("bad.goose", src, "", out, diags);
+    var want: u8[>..] = [];
+    want.append("hiss: error: ");
+    want.append(diag);
+    if !has_sub(diags[..], want[..]) || !has_sub(out[..], needle) {
         print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
         exit(1);
     }
@@ -189,6 +219,43 @@ fn check_keyword_names() {
     check_accepted("fn f() -> i64 { let inline = 1; let from = 2; let root = 3; let yield = 4; let linear = 5; return inline + from + root + yield + linear; }", "def f : Int64", "contextual_keyword_names_ok");
 }
 
+// A function's qualifiers in goose v2026.6's order (deprecated, checkfree,
+// trusted, export or extern, trusted, checkfree, simd, inline, recursive,
+// coro, then fn or thread_fn), and the combinations goose takes, with
+// goose's words for the others.
+fn check_qualifiers() {
+    // goose: "top-level declaration expected, found 'inline'"
+    check_rejected("inline extern fn puts(s: const u8[:]) -> i32;", "top-level declaration expected, found 'inline'", "inline_extern_rejected_ok");
+    // goose: "extern fn cannot be inline: it has no body to copy"
+    check_rejected("extern inline fn puts(s: const u8[:]) -> i32;", "extern fn cannot be inline: it has no body to copy", "extern_inline_rejected_ok");
+    // goose: "expected 'fn' in function declaration, found 'pure'"; goose
+    // master takes `pure` before an extern's `fn`.
+    check_rejected("extern pure fn abs(x: i32) -> i32;", "expected 'fn' in function declaration, found 'pure'", "extern_pure_rejected_ok");
+    // goose: "extern fn cannot be checkfree: it has no body to check"
+    check_rejected("checkfree extern fn f() -> i64;", "extern fn cannot be checkfree: it has no body to check", "checkfree_extern_rejected_ok");
+    // goose: "recursive fn cannot be inline"
+    check_rejected("inline recursive fn f() -> i64 { return 1; }", "recursive fn cannot be inline", "inline_recursive_rejected_ok");
+    // goose: "extern fn must be declared at top level"
+    check_rejected("fn g() -> i64 { extern fn h() -> i64; return 1; }", "extern fn must be declared at top level", "nested_extern_rejected_ok");
+    // goose: "a declaration in an extern block is written without extern: ..."
+    check_rejected("extern \"libm\" { extern fn sqrtl(x: f64) -> f64; }", "a declaration in an extern block is written without extern: the block's extern covers it", "extern_block_member_extern_rejected_ok");
+    // goose: "an extern block names the library it binds from: extern \"lib\" {"
+    check_rejected("extern { fn sqrtl(x: f64) -> f64; }", "an extern block names the library it binds from: extern \"lib\" {", "extern_block_no_library_rejected_ok");
+    // goose: "only an extern fn takes a symbol after its signature: = \"symbol\" (§7.10)"
+    check_rejected("fn abs(x: i32) -> i32 = \"c_abs\";", "only an extern fn takes a symbol after its signature: = \"symbol\" (§7.10)", "symbol_not_extern_rejected_ok");
+    // goose: "extern fn f names its symbol twice, as \"a\" and \"b\": write only = \"b\""
+    check_rejected("extern \"a\" fn f() = \"b\";", "extern fn f names its symbol twice, as \"a\" and \"b\": write only = \"b\"", "symbol_twice_rejected_ok");
+    // goose: "expected ';' in extern declaration, found '{'"
+    check_rejected("extern fn f() -> i32 { return 0; }", "expected ';' in extern declaration, found '{'", "extern_body_rejected_ok");
+    // goose: accepted.
+    check_accepted("deprecated \"old\" checkfree trusted simd recursive fn f() -> i64 { return 1; }", "def f : Int64", "qualifiers_in_order_ok");
+    check_accepted("extern recursive fn f() -> i64;\nfn g() -> i64 { return 1; }", "def g : Int64", "extern_recursive_ok");
+    // goose: "top-level declaration expected, found 'checkfree'"; goose
+    // master takes checkfree before export. hiss still translates the
+    // function.
+    check_rejected_kept("checkfree export fn a(x: i64) -> i64 { return x; }", "top-level declaration expected, found 'checkfree'", "def a (x : Int64) : Int64", "checkfree_export_kept_ok");
+}
+
 fn main() {
     check_numbers();
     check_operators();
@@ -197,4 +264,5 @@ fn main() {
     check_characters();
     check_type_args();
     check_keyword_names();
+    check_qualifiers();
 }
