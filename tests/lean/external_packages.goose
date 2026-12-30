@@ -17,6 +17,9 @@
 // CHECK: pkg_entry_in_root_only_ok
 // CHECK: import_under_pkg_root_only_ok
 // CHECK: path_source_no_fallback_ok
+// CHECK: escaped_ref_cache_ok
+// CHECK: escaped_lock_suffix_cache_ok
+// CHECK: escaped_layout_first_ok
 
 import std;
 import os;
@@ -271,6 +274,51 @@ fn main() {
     print("missing_pkg_warns_ok");
 
     check_goose_lookup(base[..]);
+    check_cache_layouts(proj[..], cache[..]);
+}
+
+// A git source's directory in goose's cache: goose after v2026.6 escapes a
+// ref that is no commit (`V1` is `~561`), where goose v2026.6 wrote it as it
+// is, its separators made `_` (`release/v1` is `release_v1`, above). A
+// checkout in either is found, the escaped one first.
+fn check_cache_layouts(proj: const u8[:], cache: const u8[:]) {
+    var dir:   u8[>..] = [];
+    var p:     u8[>..] = [];
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    mkdir_p(cache, "github.com/Acme/tiny-math/~561", dir);
+    write_pkg_tree(dir[..], "45");
+    mkdir_p(cache, "github.com/Acme/tiny-math/v1~2elock", dir);
+    write_pkg_tree(dir[..], "46");
+    mkdir_p(cache, "github.com/Acme/tiny-math/~42eta", dir);
+    write_pkg_tree(dir[..], "47");
+    mkdir_p(cache, "github.com/Acme/tiny-math/Beta", dir);
+    write_pkg_tree(dir[..], "48");
+
+    // 15. `@V1` in the escaped layout.
+    join2(proj, "m_esc.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/tiny-math@V1\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io15, c15 = run_ext_case(proj, p[..], cache, "", out, diags);
+    assert(io15 && c15);
+    require_sub(out[..], "def K_VAL : UInt64 := 45", "escaped_ref_cache_ok");
+    print("escaped_ref_cache_ok");
+
+    // 16. A `.` before a reserved suffix is escaped too: `v1.lock` is
+    // `v1~2elock`.
+    join2(proj, "m_lock.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/tiny-math@v1.lock\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io16, c16 = run_ext_case(proj, p[..], cache, "", out, diags);
+    assert(io16 && c16);
+    require_sub(out[..], "def K_VAL : UInt64 := 46", "escaped_lock_suffix_cache_ok");
+    print("escaped_lock_suffix_cache_ok");
+
+    // 17. With a checkout in both, the escaped layout's.
+    join2(proj, "m_both.goose", p);
+    assert(write_file(p[..], "import tmath from \"Acme/tiny-math@Beta\";\nfn f(x: u64) -> u64 { return tmath::bump(x); }\n"));
+    let io17, c17 = run_ext_case(proj, p[..], cache, "", out, diags);
+    assert(io17 && c17);
+    require_sub(out[..], "def K_VAL : UInt64 := 47", "escaped_layout_first_ok");
+    print("escaped_layout_first_ok");
 }
 
 // Where goose looks for an import (goose's ParseProgram, goose_spec.md

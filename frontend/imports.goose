@@ -406,8 +406,10 @@ fn is_safe_cache_key(key: const u8[:]) -> bool {
     return slice_find(wrapped[..], "/./") < 0 && slice_find(wrapped[..], "/../") < 0;
 }
 
-fn compute_git_cache_key(url: const u8[:], ref_str: const u8[:], out: u8[>..]&) {
-    out.clear();
+// The repository's part of a git source's directory in goose's cache
+// (packages.h GitCacheKey): host/owner/repo for the usual URL, else the
+// repository's name and a hash of the URL.
+fn append_git_repo_key(url: const u8[:], out: u8[>..]&) {
     var k = url;
     let scheme = slice_find(k, "://");
     if scheme >= 0 && add_i64(scheme, 3) <= k.len {
@@ -435,6 +437,13 @@ fn compute_git_cache_key(url: const u8[:], ref_str: const u8[:], out: u8[>..]&) 
         out.push('-');
         append_hex8_fnv1a(url, out);
     }
+}
+
+// A git source's directory in the cache goose v2026.6 writes: a commit by
+// its first twelve digits, any other ref with its separators made `_`.
+fn compute_git_cache_key(url: const u8[:], ref_str: const u8[:], out: u8[>..]&) {
+    out.clear();
+    append_git_repo_key(url, out);
     out.push('/');
     let eff_ref = if is_commit_hash(ref_str) && ref_str.len > 12 { ref_str[..12] } else { ref_str };
     for b in eff_ref {
@@ -442,10 +451,53 @@ fn compute_git_cache_key(url: const u8[:], ref_str: const u8[:], out: u8[>..]&) 
     }
 }
 
+// The same in the cache of goose after v2026.6 (goose 55c1b442): a ref that
+// is no commit keeps its lower-case letters, digits and `-`, and a `.`
+// unless it is the last byte or the rest is `.tmp` or `.lock`; any other
+// byte is `~` and its two hex digits (`V1` is `~561`, `release/v1`
+// `release~2fv1`).
+fn compute_git_cache_key_escaped(url: const u8[:], ref_str: const u8[:], out: u8[>..]&) {
+    out.clear();
+    append_git_repo_key(url, out);
+    out.push('/');
+    if is_commit_hash(ref_str) {
+        out.append(if ref_str.len > 12 { ref_str[..12] } else { ref_str });
+        return;
+    }
+    let hex: const u8[:] = "0123456789abcdef";
+    for i in ref_str.len {
+        let c = ref_str[i];
+        let tail = ref_str[i..];
+        let dot = c == '.' && inc_i64(i) < ref_str.len && tail != ".tmp" && tail != ".lock";
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || dot {
+            out.push(c);
+        } else {
+            out.push('~');
+            out.push(hex[c >> 4]);
+            out.push(hex[c & 15]);
+        }
+    }
+}
+
+fn try_cache_dir_pkg(
+    dir:      const u8[:],
+    key:      const u8[:],
+    imp_text: const u8[:],
+    pkg_out:  u8[>..]&,
+    file_out: u8[>..]&,
+) -> bool {
+    var pkg_dir: u8[>..] = [];
+    join_path_2(dir, key, pkg_dir);
+    return try_pkg_candidates_with_root(pkg_dir[..], imp_text, pkg_out, file_out);
+}
+
+// A git source's checkout under one cache base: in the directory goose
+// after v2026.6 writes, else in the one goose v2026.6 wrote.
 fn try_cache_base_pkg(
     base:      const u8[:],
     sub_pkg:   bool,
     cache_key: const u8[:],
+    old_key:   const u8[:],
     imp_text:  const u8[:],
     pkg_out:   u8[>..]&,
     file_out:  u8[>..]&,
@@ -457,42 +509,42 @@ fn try_cache_base_pkg(
     } else {
         norm_dir_clean(base, dir1);
     }
-    var dir2: u8[>..] = [];
-    join_path_2(dir1[..], cache_key, dir2);
-    return try_pkg_candidates_with_root(dir2[..], imp_text, pkg_out, file_out);
+    if try_cache_dir_pkg(dir1[..], cache_key, imp_text, pkg_out, file_out) { return true; }
+    return old_key != cache_key && try_cache_dir_pkg(dir1[..], old_key, imp_text, pkg_out, file_out);
 }
 
 fn locate_git_cached_pkg(
     cache_dir: const u8[:],
     cache_key: const u8[:],
+    old_key:   const u8[:],
     imp_text:  const u8[:],
     pkg_out:   u8[>..]&,
     file_out:  u8[>..]&,
 ) -> bool {
     if cache_dir.len > 0 {
-        if try_cache_base_pkg(cache_dir, false, cache_key, imp_text, pkg_out, file_out) { return true; }
-        if try_cache_base_pkg(cache_dir, true, cache_key, imp_text, pkg_out, file_out) { return true; }
+        if try_cache_base_pkg(cache_dir, false, cache_key, old_key, imp_text, pkg_out, file_out) { return true; }
+        if try_cache_base_pkg(cache_dir, true, cache_key, old_key, imp_text, pkg_out, file_out) { return true; }
     }
     var env_val: u8[>..] = [];
     if env("GOOSE_CACHE", env_val) && env_val.len > 0 {
-        if try_cache_base_pkg(env_val[..], false, cache_key, imp_text, pkg_out, file_out) { return true; }
-        if try_cache_base_pkg(env_val[..], true, cache_key, imp_text, pkg_out, file_out) { return true; }
+        if try_cache_base_pkg(env_val[..], false, cache_key, old_key, imp_text, pkg_out, file_out) { return true; }
+        if try_cache_base_pkg(env_val[..], true, cache_key, old_key, imp_text, pkg_out, file_out) { return true; }
     }
     env_val.clear();
     if env("GOOSE_HOME", env_val) && env_val.len > 0 {
-        if try_cache_base_pkg(env_val[..], true, cache_key, imp_text, pkg_out, file_out) { return true; }
+        if try_cache_base_pkg(env_val[..], true, cache_key, old_key, imp_text, pkg_out, file_out) { return true; }
     }
     env_val.clear();
     if env("USERPROFILE", env_val) && env_val.len > 0 {
         var gh: u8[>..] = [];
         join_path_2(env_val[..], ".goose", gh);
-        if try_cache_base_pkg(gh[..], true, cache_key, imp_text, pkg_out, file_out) { return true; }
+        if try_cache_base_pkg(gh[..], true, cache_key, old_key, imp_text, pkg_out, file_out) { return true; }
     }
     env_val.clear();
     if env("HOME", env_val) && env_val.len > 0 {
         var gh: u8[>..] = [];
         join_path_2(env_val[..], ".goose", gh);
-        if try_cache_base_pkg(gh[..], true, cache_key, imp_text, pkg_out, file_out) { return true; }
+        if try_cache_base_pkg(gh[..], true, cache_key, old_key, imp_text, pkg_out, file_out) { return true; }
     }
     return false;
 }
@@ -589,8 +641,10 @@ fn resolve_sourced_import(
     var ref_str: u8[>..] = [];
     if parse_git_source(from_text, url, ref_str) {
         var cache_key: u8[>..] = [];
-        compute_git_cache_key(url[..], ref_str[..], cache_key);
-        return locate_git_cached_pkg(env.cache_dir, cache_key[..], imp_text, pkg_out, file_out);
+        var old_key:   u8[>..] = [];
+        compute_git_cache_key_escaped(url[..], ref_str[..], cache_key);
+        compute_git_cache_key(url[..], ref_str[..], old_key);
+        return locate_git_cached_pkg(env.cache_dir, cache_key[..], old_key[..], imp_text, pkg_out, file_out);
     }
     // Neither a path nor a git source: goose rejects it.
     return false;
