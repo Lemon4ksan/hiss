@@ -1546,6 +1546,14 @@ fn parse_generic_params_range(db: CompilerDb&, after_name_tok: i32, limit_tok: i
     return after_gen, gen_start, gen_count;
 }
 
+// `distinct` before a parameter's type (goose_spec.md §7.1, goose
+// v2026.7): a word only where a type follows it.
+fn at_distinct(db: const CompilerDb&, t: i32, end_tok: i32) -> bool {
+    guard inc_i32(t) < end_tok && tok_kind(db, t) == TOK_IDENT && trim_ascii_ws(text_of(db, tok_at(db, t).span)) == "distinct" else { return false; }
+    let next = tok_kind(db, inc_i32(t));
+    return next == TOK_IDENT || next == TOK_CONST || next == TOK_COLONCOLON;
+}
+
 fn parse_one_typed_member(db: CompilerDb&, parent_id: i32, kind: AstKind, raw_p: i32, end_tok: i32) -> i32 {
     let eq_first = find_top_level_tok(db, raw_p, end_tok, TOK_ASSIGN);
     let comma = if eq_first >= 0 {
@@ -1581,8 +1589,13 @@ fn parse_one_typed_member(db: CompilerDb&, parent_id: i32, kind: AstKind, raw_p:
     if colon > p && inc_i32(colon) < seg_end {
         let eq_idx = find_top_level_tok(db, inc_i32(colon), seg_end, TOK_ASSIGN);
         let ty_end = if eq_idx > colon { eq_idx } else { seg_end };
+        var ty_start = inc_i32(colon);
+        if kind == AstKind.ParamDecl && at_distinct(db, ty_start, ty_end) {
+            pflags = pflags | PARAM_FLAG_DISTINCT;
+            ty_start = inc_i32(ty_start);
+        }
         let mid = new_node(db, kind, tok_at(db, p).span);
-        db.nodes[mid].aux_span = span_of_range(db, inc_i32(colon), ty_end);
+        db.nodes[mid].aux_span = span_of_range(db, ty_start, ty_end);
         if eq_idx > colon && inc_i32(eq_idx) < seg_end {
             pflags = pflags | PARAM_FLAG_HAS_DEFAULT;
             append_child(db, mid, parse_expr(db, inc_i32(eq_idx), seg_end));

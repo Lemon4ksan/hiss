@@ -15,6 +15,7 @@ import frontend.imports;
 import frontend.hir;
 import sema.types;
 import sema.aborts;
+import sema.terminates;
 import emit.lean_fmt;
 import emit.lean_ctrl;
 import emit.lean;
@@ -583,13 +584,15 @@ fn run_pipeline_on_db(
     out:       u8[>..]&,
     diags:     u8[>..]&,
 ) -> bool {
-    var plans:       FnPlan[>..] = [];
-    var callees:     i32[>..]    = [];
-    var topo:        i32[>..]    = [];
-    var used_types:  i32[>..]    = [];
-    var used_consts: i32[>..]    = [];
-    var sym_to_plan: i32[>..]    = [];
-    var node_abort:  u8[>..]     = [];
+    var plans:       FnPlan[>..]    = [];
+    var callees:     i32[>..]       = [];
+    var topo:        i32[>..]       = [];
+    var used_types:  i32[>..]       = [];
+    var used_consts: i32[>..]       = [];
+    var sym_to_plan: i32[>..]       = [];
+    var node_abort:  u8[>..]        = [];
+    var views:       ViewLocal[>..] = [];
+    var node_view:   i32[>..]       = [];
     var st = AnalysisState {
         plans:         plans,
         callees:       callees,
@@ -598,6 +601,8 @@ fn run_pipeline_on_db(
         used_consts:   used_consts,
         sym_to_plan:   sym_to_plan,
         node_abort:    node_abort,
+        views:         views,
+        node_view:     node_view,
         debug_mode:    opts.debug_mode,
         bounded_loops: opts.bounded_loops,
         allow_io:      opts.allow_io,
@@ -878,13 +883,15 @@ fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&
         report.append(": error: failed to read file\n");
         return false, false;
     }
-    var plans:       FnPlan[>..] = [];
-    var callees:     i32[>..]    = [];
-    var topo:        i32[>..]    = [];
-    var used_types:  i32[>..]    = [];
-    var used_consts: i32[>..]    = [];
-    var sym_to_plan: i32[>..]    = [];
-    var node_abort:  u8[>..]     = [];
+    var plans:       FnPlan[>..]    = [];
+    var callees:     i32[>..]       = [];
+    var topo:        i32[>..]       = [];
+    var used_types:  i32[>..]       = [];
+    var used_consts: i32[>..]       = [];
+    var sym_to_plan: i32[>..]       = [];
+    var node_abort:  u8[>..]        = [];
+    var views:       ViewLocal[>..] = [];
+    var node_view:   i32[>..]       = [];
     var st = AnalysisState {
         plans:         plans,
         callees:       callees,
@@ -893,6 +900,8 @@ fn check_file_opts(path: const u8[:], opts: const EmitOptions&, report: u8[>..]&
         used_consts:   used_consts,
         sym_to_plan:   sym_to_plan,
         node_abort:    node_abort,
+        views:         views,
+        node_view:     node_view,
         debug_mode:    opts.debug_mode,
         bounded_loops: opts.bounded_loops,
         allow_io:      opts.allow_io,

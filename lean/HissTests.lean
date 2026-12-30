@@ -25,3 +25,17 @@ import HissTests.Gen.StructNames
 import HissTests.StructNamesProps
 import HissTests.Gen.LeanNames
 import HissTests.LeanNamesProps
+import HissTests.Gen.EvaluationOrder
+import HissTests.EvaluationOrderProps
+import HissTests.Gen.LimitedArrays
+import HissTests.LimitedArraysProps
+import HissTests.Gen.FirstResult
+import HissTests.FirstResultProps
+import HissTests.Gen.AbortOrder
+import HissTests.AbortOrderProps
+import HissTests.Gen.Views
+import HissTests.ViewsProps
+import HissTests.Gen.OverlappingSlices
+import HissTests.OverlappingSlicesProps
+import HissTests.Gen.TerminatingLoops
+import HissTests.TerminatingLoopsProps

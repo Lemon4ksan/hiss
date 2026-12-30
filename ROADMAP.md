@@ -35,8 +35,11 @@
   types) and opt-in `--io` flag for `print`.
 - [x] Full `hex.goose` translation (10/10 functions under `--strict`, including
   5 monomorphized block specializations).
-- [ ] Recursion termination/fuel modes (`termination_by` / explicit `fuel`),
-  `extern fn` bodies, and `coro fn` lowering.
+- [x] Counted `while` loops as a `for` over their trips or a `let rec` with
+  `termination_by`, and recursion with a decreasing argument as a `def` with
+  `termination_by` (`Hiss.trips`, `Hiss.bits`, `Hiss.Step`).
+- [ ] Termination of the other shapes (a `decreases` measure, explicit
+  `fuel`), `extern fn` bodies, and `coro fn` lowering.
 
 ## Phase 2: Arrays, slices, and proof obligations
 

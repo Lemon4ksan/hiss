@@ -61,6 +61,9 @@
 // CHECK: const_str_array_ok
 // CHECK: gen_buf_fn_ok
 // CHECK: read_u64le_ok
+// CHECK: read_u64le_first_let_ok
+// CHECK: read_u64le_first_arg_ok
+// CHECK: read_u64le_both_ok
 // CHECK: mulhi_u64_extern_ok
 // CHECK: defer_rollback_ok
 // CHECK: overload_arity_ok
@@ -86,7 +89,7 @@
 // CHECK: resize_fill_ok
 // CHECK: block_defer_ok
 // CHECK: float_emit_ok
-// CHECK: rec_partial_ok
+// CHECK: rec_terminating_ok
 // CHECK: nested_slice_ok
 // CHECK: slice_ret_safe_ok
 // CHECK: mut_ref_call_widen_ok
@@ -517,6 +520,25 @@ fn main() {
         "read_u64le_ok",
         rel,
     );
+    // Where one value goes, a call gives its first result (goose_spec.md §7.1).
+    check_emit(
+        "fn rd(src: const u8[:]) -> u64 { let v = binary::read_u64le(src, 0); return v; }",
+        "  let v := (Hiss.read_u64le src 0).1",
+        "read_u64le_first_let_ok",
+        rel,
+    );
+    check_emit(
+        "fn id(v: u64) -> u64 { return v; } fn rd(src: const u8[:]) -> u64 { return id(binary::read_u64le(src, 0)) * 2; }",
+        "  return (id' (Hiss.read_u64le src 0).1) * 2",
+        "read_u64le_first_arg_ok",
+        rel,
+    );
+    check_emit(
+        "fn rd(src: const u8[:]) -> u64 { let v, ok = binary::read_u64le(src, 0); if !ok { return 0; } return v; }",
+        "  let (v, ok) := Hiss.read_u64le src 0",
+        "read_u64le_both_ok",
+        rel,
+    );
     check_emit(
         "extern fn mulhi_u64(a: u64, b: u64) -> u64 = \"gs_mulhi_u64\"; fn mul_w(a: u64, b: u64) -> u64, u64 { return a * b, mulhi_u64(a, b); }",
         "Hiss.mulhi_u64 a b",
@@ -669,8 +691,8 @@ fn main() {
     );
     check_emit(
         "recursive fn fact(n: i32) -> i32 { if n <= 1 { return 1; } return n * fact(n - 1); }",
-        "partial def fact",
-        "rec_partial_ok",
+        "def fact (n : Int32) : Int32 := Id.run do\n  if n <= 1 then\n    return 1\n  return n * (fact (n - 1))\ntermination_by Hiss.trips 1 n\ndecreasing_by all_goals hiss_down\n",
+        "rec_terminating_ok",
         rel,
     );
     check_emit(

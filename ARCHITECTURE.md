@@ -13,6 +13,7 @@ Lean 4 runtime library (`lean/Hiss`).
   -> frontend/hir.goose       (symbols, cast targets, function metadata)
   -> sema/types.goose         (type inference, §6.1 unification, §6.3 widening)
   -> sema/aborts.goose        (validation, --fn closure, cycle check, may-abort fixpoint, topo sort)
+  -> sema/terminates.goose    (counted while loops, decreasing recursion: what terminates)
   -> emit/lean_fmt.goose      (types, operators, literals, keyword mangling, namespaces)
   -> emit/lean_ctrl.goose     (inline expression emission + monadic short-circuit lowering)
   -> emit/lean.goose          (deterministic Lean 4 emission + diagnostics)
@@ -28,6 +29,7 @@ Lean 4 runtime library (`lean/Hiss`).
 | `frontend/` | Lexer, flat index-tree parser (`for`, `match`, struct defaults, `..`), import graph walker, and HIR symbol resolution |
 | `sema/types.goose` | Lexical type inference, operand unification (§6.1), and implicit integer widening annotations (`coerce_ty`, §6.3) |
 | `sema/aborts.goose` | Feature validator, `--fn` transitive closure, overload/cycle rejection, may-abort fixpoint (`release`/`debug`), topological sort |
+| `sema/terminates.goose` | Counted `while` loops and decreasing recursion (§6.4, §7.8): which loops become a `for` over their trips or a `let rec`, and which recursive functions a `def` with `termination_by` |
 | `emit/lean_fmt.goose` | Lean formatting helpers (types, operators, debug helpers, literals, `«keyword»` mangling, namespace derivation) |
 | `emit/lean_ctrl.goose` | Inline expression emitter (wrapping `coerce_ty` in `Hiss.cast`) and monadic lowering for aborting `&&`/`||`/`if` |
 | `emit/lean.goose` | Lean module emitter (`inductive`, `structure`, top-level `def` consts, `for`, `match`, mut-ref rebind, skip diagnostics) |

@@ -350,6 +350,7 @@ const PARAM_FLAG_HAS_DEFAULT: u8  = 4;
 const PARAM_FLAG_LET_FIELD:   u8  = 8;
 const PARAM_FLAG_CONST_FIELD: u8  = 16;
 const PARAM_FLAG_PAD_FIELD:   u8  = 32;
+const PARAM_FLAG_DISTINCT:    u8  = 64;
 const GEN_PARAM_FLAG_CONST:   u8  = 1;
 const GEN_PARAM_FLAG_BOUND:   u8  = 2;
 const PAT_FLAG_REF_BIND:      u8  = 1;
