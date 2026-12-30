@@ -41,6 +41,41 @@ helpers for `--mode debug`:
   checks equal lengths and preserves `src` (`Hiss.moveFrom`). Negative slice
   bounds (`val[^k..]`) emit `(Hiss.len base) - k`. `buf.cap` on growable buffers
   is skipped because `Array UInt8` has no static capacity.
+- **Limited arrays `T[..k]` (§4.2, §4.4, §5.3):** also an `Array`. Growing one,
+  a variable or a field, emits `Hiss.pushBounded`, `Hiss.appendBounded` or
+  `Hiss.resizeFillBounded` with its capacity `k`. A value of another kind that
+  builds or is assigned one (a `let`, an assignment, a by-value argument, a
+  literal's field, a result) and may be longer than `k` is checked with
+  `Hiss.toBounded`: `.error .outOfBounds` past the capacity, as Goose aborts. A
+  `T[..]` takes its capacity from its first value, which its type does not give:
+  assigning one is skipped.
+- **Slices and references bound to a variable (§2, §3.8, §3.10, §4.1):** a slice
+  views its array and a reference names its referent; "a reference or slice
+  retains its address or view, not a snapshot of its contents" (§2). Such a
+  local is the copy hiss takes where it is bound (`let s := (← Hiss.slice xs 0
+  2)`), which is the same as long as nothing writes the storage before the
+  local is read again, and stays so there, so that proofs over such code keep
+  their shape. Where the function writes the storage and then reads the local
+  (in the order statements run: a branch that returns leaves no write behind,
+  a loop runs its body again), a slice is a `Hiss.View`, the bounds it covers,
+  read out of the array at each use: `let s := (← Hiss.view xs 0 2)`, `(s.of
+  xs)`, `Hiss.View.sub` for a slice of it and `Hiss.View.whole` for a whole
+  array; a reference reads as its referent, and `&x` read as a value is `x`.
+  A whole array bound to a variable of a slice type (`let s: u8[:] = buf`) is
+  a slice of it too: a write through it, or a callee given it to write,
+  writes the array, which skips the function ("write through reference
+  binding", as for any slice local).
+  A resizable array does not shrink while a view of it is live (§5.1, §5.2), so
+  the array holds what the view covers. Skipped, the construct named: a view of
+  an element or of a construct's value, a limited array that shrinks while
+  viewed (its slots keep their values, §5.3, §9.4), a slice assigned another
+  while viewed, a slice variable bound to slices of two places, a name declared
+  again. A slice stored in a field or an element of a local is a copy hiss
+  cannot follow: the array written while that local is live, or written through
+  the local and then read, skips the function, as does a write into a
+  parameter taken by value that holds a slice, or through a slice in a field of
+  a value that is neither a mutable reference parameter (whose writes go back
+  to its callers) nor such a local.
 - **Assertions and built-ins:** `assert(c)` lowers to `Hiss.assert c : Res Unit`,
   returning `.error .assertFailed` when `c` is false. `min`, `max`, `div_euclid`,
   `rem`, `abort`, and `panic` map to `Hiss` helpers. `print` stays skipped by
@@ -100,6 +135,36 @@ branching `do` blocks using fixed-capacity `u8[..4096]` scratch buffers so
 emitted code preserves exact Goose evaluation order. `defer` lowering uses a
 growable watermarked stack so nested blocks, `break`, `continue`, `return`, and
 tail expressions execute defers LIFO without leaking across sibling branches.
+
+A call that writes a variable through a mutable reference argument, and
+`xs.pop()`, are written as statements before the one holding them (`let (_h1,
+_h0) := f a` then `a := _h0`). Goose evaluates operands, arguments, fields and
+results left to right, and reads a by-value operand before the operands after
+it run (§2, §7.3), so an operand to their left that reads the variable is bound
+to a temporary first (`let _h0 := a`), as are a compound assignment's old value
+and an element assignment's index. A slice or a reference is read where it is
+used, as Goose reads it; but a slice keeps the length its array had, so a slice
+of a growable or limited array, or a slice expression (which hiss copies),
+before an operand that writes the array skips the function.
+
+An element assignment resolves its destination first (§2), so Goose checks
+the index before the right-hand side runs, and `Hiss.set` checks it after.
+Where the right-hand side may abort otherwise than out of bounds (a division,
+`assert`, a call that may abort), the index is checked first
+(`Hiss.checkIndex`), and an index out of bounds is the abort reported, as Goose
+reports it. Where both can only fail out of bounds, either order gives
+`.outOfBounds`, and there is no check.
+
+A `for` over an array iterates it in place (§6.5): each element is read at
+its iteration, and a resizable or limited array's length before each
+iteration, while Lean's `for x in xs do` iterates the `Array` it starts with.
+Where the body writes the array, the loop goes over the indices and reads each
+element there (`for _h0 in [0 : (xs).size] do let x := (← Hiss.get xs ...)`).
+That needs a variable or field path whose length the body leaves alone; a body
+that grows or shrinks the array, or writes an element or a slice expression it
+walks, skips the function. A `for &x` loop writes `x` back at the end of each
+iteration, where Goose writes through it at once, so a body that names the
+array otherwise (but for its length) skips it too.
 
 ## Repository layout for downstream proofs
 

@@ -61,6 +61,9 @@
 // CHECK: const_str_array_ok
 // CHECK: gen_buf_fn_ok
 // CHECK: read_u64le_ok
+// CHECK: read_u64le_first_let_ok
+// CHECK: read_u64le_first_arg_ok
+// CHECK: read_u64le_both_ok
 // CHECK: mulhi_u64_extern_ok
 // CHECK: defer_rollback_ok
 // CHECK: overload_arity_ok
@@ -515,6 +518,25 @@ fn main() {
         "fn rd(src: const u8[:], pos: i64) -> u64, bool { return binary::read_u64le(src, pos); }",
         "Hiss.read_u64le src pos",
         "read_u64le_ok",
+        rel,
+    );
+    // Where one value goes, a call gives its first result (goose_spec.md §7.1).
+    check_emit(
+        "fn rd(src: const u8[:]) -> u64 { let v = binary::read_u64le(src, 0); return v; }",
+        "  let v := (Hiss.read_u64le src 0).1",
+        "read_u64le_first_let_ok",
+        rel,
+    );
+    check_emit(
+        "fn id(v: u64) -> u64 { return v; } fn rd(src: const u8[:]) -> u64 { return id(binary::read_u64le(src, 0)) * 2; }",
+        "  return (id' (Hiss.read_u64le src 0).1) * 2",
+        "read_u64le_first_arg_ok",
+        rel,
+    );
+    check_emit(
+        "fn rd(src: const u8[:]) -> u64 { let v, ok = binary::read_u64le(src, 0); if !ok { return 0; } return v; }",
+        "  let (v, ok) := Hiss.read_u64le src 0",
+        "read_u64le_both_ok",
         rel,
     );
     check_emit(

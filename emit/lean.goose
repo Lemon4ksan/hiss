@@ -277,6 +277,52 @@ fn emit_mut_ref_rebind_lhs(
     }
 }
 
+// A call's `i`-th argument `arg`, lowered before the call where it needs
+// it (needs_sc_lower), else inline, appended to `args`: held in a
+// temporary where a later argument writes what it reads (hold_operand).
+fn write_call_arg(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    call:  i32,
+    arg:   i32,
+    i:     i32,
+    depth: i32,
+    out:   u8[>..]&,
+    args:  u8[>..]&,
+) {
+    var av: u8[>..] = [];
+    let lowered = needs_sc_lower(db, st, arg);
+    if lowered {
+        lower_expr_to_val(db, st, ec, arg, depth, out, av);
+    } else {
+        write_inline_expr(db, st, arg, av, true);
+    }
+    var tmp: u8[..64] = [];
+    let view = call_arg_is_view(db, st, call, arg, i);
+    let held = hold_operand(db, st, ec, arg, db.nodes[arg].next, true, view, av[..], depth, out, tmp);
+    if held {
+        av.clear();
+        av.append(tmp[..]);
+    }
+    // A limited array parameter checks the value against its capacity, as
+    // a statement where the argument is lowered.
+    let cap = call_arg_fit_cap(db, st, call, arg, i);
+    if cap >= 0 && (lowered || held) {
+        fit_lowered_dyn(ec, depth, out, cap, av);
+        args.append(av[..]);
+        return;
+    }
+    if cap >= 0 {
+        write_fit_check(args, av[..], cap);
+        return;
+    }
+    let paren = lowered && !held;
+    if paren { args.append("("); }
+    args.append(av[..]);
+    if paren { args.append(")"); }
+}
+
 fn write_mut_ref_rebind_call(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -310,18 +356,12 @@ fn write_mut_ref_rebind_call(
     collect_mut_ref_bindings_dyn(db, st, ec, node_id, pidx, mr_buf, mr_offs, mr_lens, mr_nodes);
     var call_args: u8[>..] = [];
     var acur = db.nodes[node_id].first;
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard acur >= 0 && acur < db.nodes.len else { break; }
         call_args.append(" ");
-        if needs_sc_lower(db, st, acur) {
-            var av: u8[>..] = [];
-            lower_expr_to_val(db, st, ec, acur, depth, out, av);
-            call_args.append("(");
-            call_args.append(av[..]);
-            call_args.append(")");
-        } else {
-            write_inline_expr(db, st, acur, call_args, true);
-        }
+        write_call_arg(db, st, ec, node_id, acur, ai, depth, out, call_args);
+        ai = inc_i32(ai);
         acur = db.nodes[acur].next;
     }
     write_default_args(db, st, node_id, pidx, call_args);
@@ -477,7 +517,163 @@ fn let_binds_written(db: const CompilerDb&, ec: const EmitCtx&, node_id: i32, lh
     return false;
 }
 
+// After a `let`/`var` or an assignment of a limited array `T[..k]` from a
+// value that may be longer, the check that Goose makes while it builds the
+// array (bounded_fit_cap): `x := (← Hiss.toBounded x k)`, or a new `let`
+// for an immutable binding.
+fn write_fit_after(name: const u8[:], cap: i32, rebind: bool, depth: i32, out: u8[>..]&) {
+    guard cap >= 0 else { return; }
+    write_indent(out, depth);
+    if rebind {
+        out.append("let ");
+        write_lean_ident(out, name);
+        out.append(" ← Hiss.toBounded ");
+        write_lean_ident(out, name);
+    } else {
+        write_lean_ident(out, name);
+        out.append(" := (← Hiss.toBounded ");
+        write_lean_ident(out, name);
+    }
+    out.append(" ");
+    format_int(out, cap);
+    out.append(if rebind { "\n" } else { ")\n" });
+}
+
+// The local a `let` (`is_let`) or an assignment binds, hiss reading it
+// out of the storage it names at each use (plan_views): a slice as the
+// view `let s := (← Hiss.view xs lo hi)`. A reference binds nothing: its
+// reads are its referent's.
+fn write_view_binding(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    lhs_raw: const u8[:],
+    is_mut:  bool,
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let vi = st.node_view[node_id];
+    guard !st.views[vi].is_ref else { return; }
+    var val: u8[>..] = [];
+    write_view_value(db, st, ec, db.nodes[node_id].first, vi, depth, out, val);
+    write_indent(out, depth);
+    if db.nodes[node_id].kind == AstKind.LetDecl { out.append(if is_mut { "let mut " } else { "let " }); }
+    write_lean_ident(out, lhs_raw);
+    out.append(" := ");
+    out.append(val[..]);
+    out.append("\n");
+}
+
+// The slice local a value slices or copies, if hiss reads it as a view
+// (plan_views): its entry in views, or -1.
+fn view_source(db: const CompilerDb&, st: const AnalysisState&, rhs: i32) -> i32 {
+    guard rhs >= 0 && rhs < db.nodes.len else { return -1; }
+    let src = if db.nodes[rhs].kind == AstKind.SliceExpr { db.nodes[rhs].first } else { rhs };
+    guard src >= 0 && src < st.node_view.len && db.nodes[src].kind == AstKind.Ident else { return -1; }
+    let vi = st.node_view[src];
+    return if vi >= 0 && !st.views[vi].is_ref { vi } else { -1 };
+}
+
+// A bound of a view's slice expression, as Hiss.slice takes it: the bound,
+// `(Hiss.len s) - k` for `^k`, or the default, `dflt` or, if that is "",
+// the length of the value sliced (`sv`).
+fn write_view_bound(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    n:     i32,
+    neg:   bool,
+    sv:    const u8[:],
+    dflt:  const u8[:],
+    depth: i32,
+    out:   u8[>..]&,
+    bv:    u8[>..]&,
+) {
+    bv.clear();
+    if n < 0 {
+        if dflt.len > 0 { bv.append(dflt); }
+        else { bv.append("Hiss.len "); bv.append(sv); }
+        return;
+    }
+    var raw: u8[>..] = [];
+    emit_cond_val(db, st, ec, n, depth, out, raw);
+    if neg {
+        bv.append("(Hiss.len ");
+        bv.append(sv);
+        bv.append(") - (");
+        bv.append(raw[..]);
+        bv.append(")");
+    } else {
+        bv.append(raw[..]);
+    }
+}
+
+// The view a slice local `vi` is bound or assigned (plan_views):
+// `(← Hiss.view xs lo hi)` for a slice of its array, `(← Hiss.View.sub t
+// xs lo hi)` for a slice of another such local `t`, `Hiss.View.whole xs`
+// for the whole array, `t` for another such local; a slice expression's
+// bounds as Hiss.slice takes them.
+fn write_view_value(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    rhs:   i32,
+    vi:    i32,
+    depth: i32,
+    out:   u8[>..]&,
+    val:   u8[>..]&,
+) {
+    let src = view_source(db, st, rhs);
+    var arr: u8[>..] = [];
+    write_inline_expr(db, st, st.views[vi].base_node, arr, true);
+    val.clear();
+    if rhs < 0 || db.nodes[rhs].kind != AstKind.SliceExpr {
+        if src >= 0 { write_lean_ident(val, st.views[src].name[..]); }
+        else { val.append("Hiss.View.whole "); val.append(arr[..]); }
+        return;
+    }
+    let flags = db.nodes[rhs].flags;
+    let base, lo_n, hi_n = slice_bound_nodes(db, rhs);
+    var sv: u8[>..] = [];
+    emit_cond_val(db, st, ec, base, depth, out, sv);
+    var lv: u8[>..] = [];
+    var hv: u8[>..] = [];
+    write_view_bound(db, st, ec, lo_n, (flags & SLICE_FLAG_NEG_LO) != 0, sv[..], "0", depth, out, lv);
+    write_view_bound(db, st, ec, hi_n, (flags & SLICE_FLAG_NEG_HI) != 0, sv[..], "", depth, out, hv);
+    val.append("(← ");
+    if src >= 0 {
+        val.append("Hiss.View.sub ");
+        write_lean_ident(val, st.views[src].name[..]);
+        val.append(" ");
+    } else {
+        val.append("Hiss.view ");
+    }
+    val.append(arr[..]);
+    val.append(" (");
+    val.append(lv[..]);
+    val.append(") (");
+    val.append(hv[..]);
+    val.append("))");
+}
+
 fn write_let_stmt(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    write_let_stmt_value(db, st, ec, node_id, depth, out);
+    let lhs_raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    let is_mut = db.nodes[node_id].op_tok == TOK_VAR || let_binds_written(db, ec, node_id, lhs_raw);
+    let rhs = db.nodes[node_id].first;
+    let via_mut = rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].kind == AstKind.IfExpr && if_expr_has_return(db, rhs);
+    write_fit_after(lhs_raw, let_fit_cap(db, node_id), !is_mut && !via_mut, depth, out);
+}
+
+fn write_let_stmt_value(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
     ec:      EmitCtx&,
@@ -488,6 +684,10 @@ fn write_let_stmt(
     let rhs = db.nodes[node_id].first;
     let lhs_raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let is_mut = db.nodes[node_id].op_tok == TOK_VAR || let_binds_written(db, ec, node_id, lhs_raw);
+    if node_id < st.node_view.len && st.node_view[node_id] >= 0 {
+        write_view_binding(db, st, ec, node_id, lhs_raw, is_mut, depth, out);
+        return;
+    }
     if write_mut_ref_rebind_call(db, st, ec, rhs, lhs_raw, true, depth, out, is_mut) {
         return;
     }
@@ -550,13 +750,29 @@ fn write_field_assign_stmt(
     if op == TOK_ASSIGN {
         var rv: u8[>..] = [];
         emit_cond_val(db, st, ec, rhs, depth, out, rv);
+        let cap = assign_fit_cap(db, node_id);
+        if cap >= 0 {
+            var fv: u8[>..] = [];
+            write_fit_check(fv, rv[..], cap);
+            write_field_update(out, base, field, fv[..], depth);
+            return;
+        }
         write_field_update(out, base, field, rv[..], depth);
         return;
     }
     let bin_op = compound_to_bin_op(op);
+    var old: u8[>..] = [];
+    write_lean_ident(old, base);
+    old.append(".");
+    write_lean_member_ident(old, field);
     var rv: u8[>..] = [];
-    if op != TOK_INC && op != TOK_DEC { emit_cond_val(db, st, ec, rhs, depth, out, rv); }
-    else { rv.append("1"); }
+    if op != TOK_INC && op != TOK_DEC {
+        let root, _, _ = next_assign_target(lhs, 0);
+        hold_written_old(db, st, ec, rhs, root, depth, out, old);
+        emit_cond_val(db, st, ec, rhs, depth, out, rv);
+    } else {
+        rv.append("1");
+    }
     let dbg_fn = if st.debug_mode && is_signed_ty(db.nodes[node_id].ty_kind) {
         debug_bin_helper(bin_op)
     } else {
@@ -565,9 +781,7 @@ fn write_field_assign_stmt(
     if is_float_ty(db.nodes[node_id].ty_kind) && (bin_op == TOK_DIV || bin_op == TOK_MOD) {
         var fexpr: u8[>..] = [];
         fexpr.append(float_or_int_div_fn(bin_op, true));
-        write_lean_ident(fexpr, base);
-        fexpr.append(".");
-        write_lean_member_ident(fexpr, field);
+        fexpr.append(old[..]);
         fexpr.append(if bin_op == TOK_DIV { " / (" } else { " (" });
         fexpr.append(rv[..]);
         fexpr.append(")");
@@ -584,9 +798,7 @@ fn write_field_assign_stmt(
         if dbg_fn.len > 0 { out.append(dbg_fn); }
         else { out.append(if bin_op == TOK_DIV { "Hiss.div" } else { "Hiss.emod" }); }
         out.append(" ");
-        write_lean_ident(out, base);
-        out.append(".");
-        write_lean_member_ident(out, field);
+        out.append(old[..]);
         out.append(" (");
         out.append(rv[..]);
         out.append(")\n");
@@ -596,16 +808,12 @@ fn write_field_assign_stmt(
     var expr: u8[>..] = [];
     if bin_op == TOK_SHL || bin_op == TOK_SHR {
         expr.append(if bin_op == TOK_SHL { "Hiss.shl " } else { "Hiss.shr " });
-        write_lean_ident(expr, base);
-        expr.append(".");
-        write_lean_member_ident(expr, field);
+        expr.append(old[..]);
         expr.append(" (");
         expr.append(rv[..]);
         expr.append(")");
     } else {
-        write_lean_ident(expr, base);
-        expr.append(".");
-        write_lean_member_ident(expr, field);
+        expr.append(old[..]);
         if !write_lean_bin_op_checked(expr, bin_op) {
             ec_set_err(ec, "unsupported compound operator");
         }
@@ -614,6 +822,32 @@ fn write_field_assign_stmt(
         expr.append(")");
     }
     write_field_update(out, base, field, expr[..], depth);
+}
+
+// The bounds check of an element assignment whose right-hand side may
+// abort otherwise than out of bounds (subtree_may_abort_besides_bounds):
+// Goose checks the index before that side runs (goose_spec.md §2), and
+// `Hiss.set` after it. An index read through `←` is held first, so that
+// the check and the assignment read it once.
+fn write_index_check(ec: EmitCtx&, bv: const u8[:], depth: i32, out: u8[>..]&, iv: u8[>..]&) {
+    if slice_find(iv[..], "←") >= 0 {
+        var tmp: u8[..64] = [];
+        write_tmp_name(ec, tmp);
+        write_indent(out, depth);
+        out.append("let ");
+        out.append(tmp[..]);
+        out.append(" := ");
+        out.append(iv[..]);
+        out.append("\n");
+        iv.clear();
+        iv.append(tmp[..]);
+    }
+    write_indent(out, depth);
+    out.append("Hiss.checkIndex ");
+    out.append(bv);
+    out.append(" (");
+    out.append(iv[..]);
+    out.append(")\n");
 }
 
 fn write_index_assign_stmt(
@@ -635,6 +869,10 @@ fn write_index_assign_stmt(
     var rv: u8[>..] = [];
     emit_cond_val(db, st, ec, base, depth, out, bv);
     emit_cond_val(db, st, ec, idx, depth, out, iv);
+    // Goose resolves the element before the right-hand side runs
+    // (goose_spec.md §2).
+    if rhs >= 0 { hold_operand_dyn(db, st, ec, idx, rhs, false, false, depth, out, iv); }
+    if rhs >= 0 && subtree_may_abort_besides_bounds(db, st, rhs) { write_index_check(ec, bv[..], depth, out, iv); }
     if is_incdec { rv.append("1"); }
     else { emit_cond_val(db, st, ec, rhs, depth, out, rv); }
     var set_val: u8[>..] = [];
@@ -742,6 +980,33 @@ fn float_or_int_div_fn(op: u8, is_flt: bool) -> const u8[:] {
     return if op == TOK_DIV { "Hiss.div " } else { "Hiss.emod " };
 }
 
+// The old value `old` that a compound assignment combines with its
+// right-hand side: held in a temporary (`let _hN := x`) where that side
+// writes the variable `root` the assignment writes into, since Goose reads
+// the old value first (goose_spec.md §2).
+fn hold_written_old(
+    db:    const CompilerDb&,
+    st:    const AnalysisState&,
+    ec:    EmitCtx&,
+    rhs:   i32,
+    root:  const u8[:],
+    depth: i32,
+    out:   u8[>..]&,
+    old:   u8[>..]&,
+) {
+    guard operand_writes_name(db, st, rhs, root) else { return; }
+    var tmp: u8[..64] = [];
+    write_tmp_name(ec, tmp);
+    write_indent(out, depth);
+    out.append("let ");
+    out.append(tmp[..]);
+    out.append(" := ");
+    out.append(old[..]);
+    out.append("\n");
+    old.clear();
+    old.append(tmp[..]);
+}
+
 fn write_compound_assign_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -754,9 +1019,17 @@ fn write_compound_assign_stmt(
     out:     u8[>..]&,
 ) {
     let bin_op = compound_to_bin_op(op);
+    // The old value, which Goose reads before the right-hand side runs
+    // (goose_spec.md §2): held first where that side writes the variable.
+    var old: u8[>..] = [];
+    write_lean_ident(old, lhs);
     var rv: u8[>..] = [];
-    if op != TOK_INC && op != TOK_DEC { emit_cond_val(db, st, ec, rhs, depth, out, rv); }
-    else { rv.append("1"); }
+    if op != TOK_INC && op != TOK_DEC {
+        hold_written_old(db, st, ec, rhs, lhs, depth, out, old);
+        emit_cond_val(db, st, ec, rhs, depth, out, rv);
+    } else {
+        rv.append("1");
+    }
     write_indent(out, depth);
     write_lean_ident(out, lhs);
     out.append(" := ");
@@ -769,7 +1042,7 @@ fn write_compound_assign_stmt(
         out.append("(← ");
         out.append(dbg_fn);
         out.append(" ");
-        write_lean_ident(out, lhs);
+        out.append(old[..]);
         out.append(" (");
         out.append(rv[..]);
         out.append("))\n");
@@ -779,7 +1052,7 @@ fn write_compound_assign_stmt(
         let is_flt = is_float_ty(db.nodes[node_id].ty_kind);
         out.append(if !is_flt { "(← " } else { "" });
         out.append(float_or_int_div_fn(bin_op, is_flt));
-        write_lean_ident(out, lhs);
+        out.append(old[..]);
         out.append(if is_flt && bin_op == TOK_DIV { " / (" } else { " (" });
         out.append(rv[..]);
         out.append(if is_flt { ")\n" } else { "))\n" });
@@ -787,13 +1060,13 @@ fn write_compound_assign_stmt(
     }
     if bin_op == TOK_SHL || bin_op == TOK_SHR {
         out.append(if bin_op == TOK_SHL { "Hiss.shl " } else { "Hiss.shr " });
-        write_lean_ident(out, lhs);
+        out.append(old[..]);
         out.append(" (");
         out.append(rv[..]);
         out.append(")\n");
         return;
     }
-    write_lean_ident(out, lhs);
+    out.append(old[..]);
     if !write_lean_bin_op_checked(out, bin_op) {
         ec_set_err(ec, "unsupported compound operator");
     }
@@ -817,6 +1090,10 @@ fn write_assign_stmt(
     let lhs = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let op = db.nodes[node_id].op_tok;
     let rhs = db.nodes[node_id].first;
+    if node_id < st.node_view.len && st.node_view[node_id] >= 0 {
+        write_view_binding(db, st, ec, node_id, lhs, false, depth, out);
+        return;
+    }
     if (db.nodes[node_id].flags & ASSIGN_FLAG_INDEX) != 0 {
         write_index_assign_stmt(db, st, ec, node_id, depth, out);
         return;
@@ -826,7 +1103,10 @@ fn write_assign_stmt(
         return;
     }
     if op == TOK_ASSIGN {
-        if write_mut_ref_rebind_call(db, st, ec, rhs, lhs, false, depth, out) { return; }
+        if write_mut_ref_rebind_call(db, st, ec, rhs, lhs, false, depth, out) {
+            write_fit_after(lhs, assign_fit_cap(db, node_id), false, depth, out);
+            return;
+        }
         var rv: u8[>..] = [];
         emit_cond_val(db, st, ec, rhs, depth, out, rv);
         if slice_find(lhs, ",") >= 0 {
@@ -838,6 +1118,7 @@ fn write_assign_stmt(
         out.append(" := ");
         out.append(rv[..]);
         out.append("\n");
+        write_fit_after(lhs, assign_fit_cap(db, node_id), false, depth, out);
         return;
     }
     write_compound_assign_stmt(db, st, ec, node_id, lhs, op, rhs, depth, out);
@@ -909,6 +1190,7 @@ recursive fn write_return_stmt(
             {
                 var ev: u8[>..] = [];
                 emit_cond_val(db, st, ec, cur, depth, out, ev);
+                fit_lowered_dyn(ec, depth, out, result_fit_cap(db, ec.fn_node, r_ids.len as i32, cur), ev);
                 tid = ec.tmp_counter;
                 var tb: u8[..64] = [];
                 write_tmp_name(ec, tb);
@@ -945,6 +1227,11 @@ recursive fn write_return_stmt(
         guard cur >= 0 && cur < db.nodes.len else { break; }
         var ev: u8[>..] = [];
         emit_cond_val(db, st, ec, cur, depth, out, ev);
+        // A later value does not change an earlier one (goose_spec.md
+        // §7.3), unless that one is a slice or reference.
+        let view = dest_is_view(fn_result_desc(db, ec.fn_node, total));
+        hold_operand_dyn(db, st, ec, cur, db.nodes[cur].next, true, view, depth, out, ev);
+        fit_lowered_dyn(ec, depth, out, result_fit_cap(db, ec.fn_node, total, cur), ev);
         if total > 0 { vals.append(", "); }
         vals.append(ev[..]);
         total = inc_i32(total);
@@ -1023,10 +1310,64 @@ fn pop_for_ref_writeback(ec: EmitCtx&) {
     }
 }
 
+// A loop over the indices of the array a `for` iterates, `x` the element
+// read at each iteration (`let mut` with `is_mut`) and `i` its index:
+// `for _hN in [0 : (xs).size] do`, over the length the loop starts with.
+// Its index's name is put in `idx_t`.
+fn write_for_index_head(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    bn:      const u8[:],
+    iname:   const u8[:],
+    is_mut:  bool,
+    depth:   i32,
+    out:     u8[>..]&,
+    idx_t:   u8[..64]&,
+) {
+    let iter_n = db.nodes[node_id].first;
+    var iv: u8[>..] = [];
+    emit_cond_val(db, st, ec, iter_n, depth, out, iv);
+    write_tmp_name(ec, idx_t);
+    write_indent(out, depth);
+    out.append("for ");
+    out.append(idx_t[..]);
+    out.append(" in [0 : (");
+    out.append(iv[..]);
+    out.append(").size] do\n");
+    write_indent(out, add_i32(depth, 1));
+    out.append(if is_mut { "let mut " } else { "let " });
+    write_lean_ident(out, bn);
+    out.append(" := ");
+    if ec.in_abort_fn {
+        out.append("(← Hiss.get ");
+        out.append(iv[..]);
+        out.append(" (Int64.ofNat ");
+        out.append(idx_t[..]);
+        out.append("))\n");
+    } else {
+        out.append("(");
+        out.append(iv[..]);
+        out.append(").getD ");
+        out.append(idx_t[..]);
+        out.append(" default\n");
+    }
+    if iname.len > 0 && iname != "_" {
+        write_indent(out, add_i32(depth, 1));
+        out.append("let ");
+        write_lean_ident(out, iname);
+        out.append(" : Int64 := Int64.ofNat ");
+        out.append(idx_t[..]);
+        out.append("\n");
+    }
+}
+
 // `for &x in xs` (or `for &x, i in xs`) whose body writes `x`: a loop over
 // the indices, `x` a mutable copy of the element, written back to `xs` at
 // the end of each iteration and before each exit from it. The sema allows
-// it over a variable or field path only.
+// it over a variable or field path only, whose length the body leaves
+// alone, and which the body does not name otherwise.
 fn write_for_ref_loop(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1040,42 +1381,7 @@ fn write_for_ref_loop(
     let iter_n = db.nodes[node_id].first;
     let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
     var idx_t: u8[..64] = [];
-    {
-        var iv: u8[>..] = [];
-        emit_cond_val(db, st, ec, iter_n, depth, out, iv);
-        write_tmp_name(ec, idx_t);
-        write_indent(out, depth);
-        out.append("for ");
-        out.append(idx_t[..]);
-        out.append(" in [0 : (");
-        out.append(iv[..]);
-        out.append(").size] do\n");
-        write_indent(out, add_i32(depth, 1));
-        out.append("let mut ");
-        write_lean_ident(out, bn);
-        out.append(" := ");
-        if ec.in_abort_fn {
-            out.append("(← Hiss.get ");
-            out.append(iv[..]);
-            out.append(" (Int64.ofNat ");
-            out.append(idx_t[..]);
-            out.append("))\n");
-        } else {
-            out.append("(");
-            out.append(iv[..]);
-            out.append(").getD ");
-            out.append(idx_t[..]);
-            out.append(" default\n");
-        }
-        if iname.len > 0 && iname != "_" {
-            write_indent(out, add_i32(depth, 1));
-            out.append("let ");
-            write_lean_ident(out, iname);
-            out.append(" : Int64 := Int64.ofNat ");
-            out.append(idx_t[..]);
-            out.append("\n");
-        }
-    }
+    write_for_index_head(db, st, ec, node_id, bn, iname, true, depth, out, idx_t);
     ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
     push_str_list(ec.wb_buf, ec.wb_offs, ec.wb_lens, idx_t[..]);
     push_str_list(ec.wb_buf, ec.wb_offs, ec.wb_lens, bn);
@@ -1083,6 +1389,29 @@ fn write_for_ref_loop(
     ec.wb_loops.push(ec.loop_defer_marks.len as i32);
     write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false, dec_i64(ec.wb_nodes.len));
     pop_for_ref_writeback(ec);
+    let _ = ec.loop_defer_marks.pop();
+}
+
+// A `for` over an array whose body writes it (for_reads_in_place): Goose
+// reads each element at its iteration (goose_spec.md §6.5), so a loop over
+// the indices reads it there, over the length the loop starts with, which
+// the sema allows only where the body leaves it alone.
+fn write_for_in_place_loop(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    bn:      const u8[:],
+    iname:   const u8[:],
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let iter_n = db.nodes[node_id].first;
+    let body_n = if iter_n >= 0 { db.nodes[iter_n].next } else { -1 };
+    var idx_t: u8[..64] = [];
+    write_for_index_head(db, st, ec, node_id, bn, iname, false, depth, out, idx_t);
+    ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
+    write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false);
     let _ = ec.loop_defer_marks.pop();
 }
 
@@ -1106,6 +1435,10 @@ fn write_for_elem_loop(
     let iname = if is_idx { trim_ascii_ws(iraw) } else { "" };
     if (flags & FOR_FLAG_REF) != 0 && bn != "_" && field_path_root(db, iter_n) >= 0 && subtree_writes_root(db, st, body_n, bn, WRITES_ANY_ASSIGN) {
         write_for_ref_loop(db, st, ec, node_id, bn, iname, depth, out);
+        return;
+    }
+    if bn != "_" && for_reads_in_place(db, st, node_id) {
+        write_for_in_place_loop(db, st, ec, node_id, bn, iname, depth, out);
         return;
     }
     if is_idx {
@@ -1166,6 +1499,35 @@ fn write_for_elem_loop(
     let _ = ec.loop_defer_marks.pop();
 }
 
+// The start of a range `for`, which Goose evaluates once, before the end
+// (goose_spec.md §2, §6.5), and hiss reads again in each iteration (`let i
+// := lo + k`): held in a temporary where the end or the body writes a
+// variable it reads.
+fn hold_range_start(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    ec:     EmitCtx&,
+    lo_n:   i32,
+    hi_n:   i32,
+    body_n: i32,
+    depth:  i32,
+    out:    u8[>..]&,
+    lo_buf: u8[>..]&,
+) {
+    guard !is_tmp_val(lo_buf[..]) else { return; }
+    guard operand_read_before_write(db, st, lo_n, hi_n, false) || operand_read_before_write(db, st, lo_n, body_n, false) else { return; }
+    var tmp: u8[..64] = [];
+    write_tmp_name(ec, tmp);
+    write_indent(out, depth);
+    out.append("let ");
+    out.append(tmp[..]);
+    out.append(" := (");
+    out.append(lo_buf[..]);
+    out.append(")\n");
+    lo_buf.clear();
+    lo_buf.append(tmp[..]);
+}
+
 fn write_for_stmt(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
@@ -1192,13 +1554,11 @@ fn write_for_stmt(
             let lo_n = db.nodes[node_id].first;
             let hi_n = if lo_n >= 0 { db.nodes[lo_n].next } else { -1 };
             body_n = if hi_n >= 0 { db.nodes[hi_n].next } else { -1 };
-            if ltk == TyKind.U64 {
-                emit_cond_val(db, st, ec, lo_n, depth, out, lo_buf);
-                emit_cond_val(db, st, ec, hi_n, depth, out, hi_buf);
-            } else {
-                emit_i64_bound(db, st, ec, lo_n, depth, out, lo_buf);
-                emit_i64_bound(db, st, ec, hi_n, depth, out, hi_buf);
-            }
+            if ltk == TyKind.U64 { emit_cond_val(db, st, ec, lo_n, depth, out, lo_buf); }
+            else { emit_i64_bound(db, st, ec, lo_n, depth, out, lo_buf); }
+            hold_range_start(db, st, ec, lo_n, hi_n, body_n, depth, out, lo_buf);
+            if ltk == TyKind.U64 { emit_cond_val(db, st, ec, hi_n, depth, out, hi_buf); }
+            else { emit_i64_bound(db, st, ec, hi_n, depth, out, hi_buf); }
         } else {
             let hi_n = db.nodes[node_id].first;
             body_n = if hi_n >= 0 { db.nodes[hi_n].next } else { -1 };
@@ -1411,10 +1771,14 @@ fn write_io_print_stmt(
     }
     var expr: u8[>..] = [];
     var first = true;
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         var av: u8[>..] = [];
         emit_cond_val(db, st, ec, child, depth, out, av);
+        let view = call_arg_is_view(db, st, node_id, child, ai);
+        ai = inc_i32(ai);
+        hold_operand_dyn(db, st, ec, child, db.nodes[child].next, true, view, depth, out, av);
         if !first { expr.append(" ++ "); }
         if is_byte_arr_arg(db, child) {
             expr.append("(_ioFmtBytes (");
@@ -1484,18 +1848,12 @@ fn write_call_stmt(
         || bname == "Hiss.div_euclid" || bname == "Hiss.rem" || bname == "Hiss.abort";
     var call_args: u8[>..] = [];
     var child = db.nodes[node_id].first;
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         call_args.append(" ");
-        if needs_sc_lower(db, st, child) {
-            var av: u8[>..] = [];
-            lower_expr_to_val(db, st, ec, child, depth, out, av);
-            call_args.append("(");
-            call_args.append(av[..]);
-            call_args.append(")");
-        } else {
-            write_inline_expr(db, st, child, call_args, true);
-        }
+        write_call_arg(db, st, ec, node_id, child, ai, depth, out, call_args);
+        ai = inc_i32(ai);
         child = db.nodes[child].next;
     }
     if bname.len == 0 { write_default_args(db, st, node_id, pidx, call_args); }
@@ -1594,11 +1952,13 @@ recursive fn emit_tail_return_expr(
     depth:   i32,
     out:     u8[>..]&,
 ) {
+    let cap = if ec.ret_count == 1 { result_fit_cap(db, ec.fn_node, 0, expr_id) } else { -1 };
     if !ec.in_defer && ec.defer_nodes.len > 0 {
         var tb: u8[..64] = [];
         {
             var ev: u8[>..] = [];
             emit_cond_val(db, st, ec, expr_id, depth, out, ev);
+            fit_lowered_dyn(ec, depth, out, cap, ev);
             write_tmp_name(ec, tb);
             write_indent(out, depth);
             out.append("let ");
@@ -1613,6 +1973,7 @@ recursive fn emit_tail_return_expr(
     }
     var ev: u8[>..] = [];
     emit_cond_val(db, st, ec, expr_id, depth, out, ev);
+    fit_lowered_dyn(ec, depth, out, cap, ev);
     emit_return_vals(ec, ev[..], 1, depth, out);
 }
 
@@ -1823,7 +2184,7 @@ recursive fn body_advances_var(db: const CompilerDb&, node_id: i32, var_name: co
     return false, true;
 }
 
-fn match_bounded_while(db: const CompilerDb&, cond_n: i32, body_n: i32) -> i32, i32, bool, bool {
+fn match_bounded_while(db: const CompilerDb&, st: const AnalysisState&, cond_n: i32, body_n: i32) -> i32, i32, bool, bool {
     guard cond_n >= 0 && db.nodes[cond_n].kind == AstKind.BinaryExpr else { return -1, -1, false, false; }
     let op = db.nodes[cond_n].op_tok;
     guard op == TOK_LT || op == TOK_LE else { return -1, -1, false, false; }
@@ -1837,7 +2198,13 @@ fn match_bounded_while(db: const CompilerDb&, cond_n: i32, body_n: i32) -> i32, 
     guard var_n >= 0 && db.nodes[var_n].kind == AstKind.Ident else { return -1, -1, false, false; }
     guard db.nodes[var_n].ty_kind == TyKind.I64 else { return -1, -1, false, false; }
     guard !expr_reads_mutated(db, hi_n, body_n) else { return -1, -1, false, false; }
+    // Goose reads the bound in each iteration (goose_spec.md §6.4), where
+    // the range reads it once: no bound the body writes, through a field,
+    // an element, a buffer method or a mutable reference argument either,
+    // nor a variable the body writes other than by its steps.
+    guard !operand_read_before_write(db, st, hi_n, body_n, false) else { return -1, -1, false, false; }
     let vname = trim_ascii_ws(text_of(db, db.nodes[var_n].span));
+    guard !subtree_writes_root(db, st, body_n, vname, WRITES_NO_ASSIGN) else { return -1, -1, false, false; }
     let adv, ok = body_advances_var(db, body_n, vname);
     guard adv && ok else { return -1, -1, false, false; }
     return var_n, hi_n, op == TOK_LE, true;
@@ -1853,7 +2220,7 @@ fn write_while_stmt(
     out:    u8[>..]&,
 ) {
     if st.bounded_loops {
-        let var_n, hi_n, is_le, ok_b = match_bounded_while(db, cond_n, body_n);
+        let var_n, hi_n, is_le, ok_b = match_bounded_while(db, st, cond_n, body_n);
         if ok_b {
             {
                 var vb: u8[>..]  = [];
