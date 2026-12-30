@@ -67,7 +67,6 @@ let TOK_AS_BANG:    u8 = 60;
 let TOK_REBIND:     u8 = 61;
 let TOK_REF_EQ:     u8 = 62;
 let TOK_REF_NE:     u8 = 63;
-let TOK_TILDE_EQ:   u8 = 64;
 let TOK_SHL:        u8 = 65;
 let TOK_SHR:        u8 = 66;
 let TOK_LE:         u8 = 67;

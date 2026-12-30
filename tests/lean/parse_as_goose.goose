@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// RUN: goose build -O2 -o %t.exe %s
+// RUN: %t.exe
+// CHECK: binary_literal_rejected_ok
+// CHECK: number_name_suffix_rejected_ok
+// CHECK: number_keyword_suffix_ok
+// CHECK: number_else_suffix_ok
+// CHECK: u64_max_literal_ok
+// CHECK: decimal_literal_range_rejected_ok
+// CHECK: hex_literal_range_rejected_ok
+// CHECK: tilde_eq_rejected_ok
+// CHECK: bang_after_operand_rejected_ok
+// CHECK: prefix_operators_ok
+// CHECK: char_two_bytes_rejected_ok
+// CHECK: char_utf8_rejected_ok
+// CHECK: char_quote_ok
+// CHECK: string_line_break_rejected_ok
+// CHECK: raw_open_line_rejected_ok
+// CHECK: raw_margin_rejected_ok
+// CHECK: raw_close_line_rejected_ok
+// CHECK: raw_open_line_spaces_ok
+// CHECK: raw_blank_lines_ok
+// CHECK: illegal_char_rejected_ok
+// CHECK: illegal_utf8_rejected_ok
+
+// hiss's front end takes what goose takes and reports what goose rejects as
+// an error. The verdicts are those of goose v2026.6, the goose hiss's CI
+// builds with; a comment says where goose master (55c1b442) differs. A
+// construct hiss cannot translate is still skipped: these are errors in the
+// source.
+
+import std;
+import hiss from "../..";
+
+fn has_sub(s: const u8[:], sub: const u8[:]) -> bool {
+    guard sub.len <= s.len else { return false; }
+    for i in s.len {
+        let tail = s[i..];
+        guard sub.len <= tail.len else { return false; }
+        if tail[..sub.len] == sub {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Goose rejects `src`: hiss reports `diag` as an error.
+fn check_rejected(src: const u8[:], diag: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    let clean = hiss::lean_of_source("bad.goose", src, "", out, diags);
+    var needle: u8[>..] = [];
+    needle.append("hiss: error: ");
+    needle.append(diag);
+    if clean || !has_sub(diags[..], needle[..]) {
+        print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
+}
+
+// Goose accepts `src`: hiss reports no error, and writes `needle`.
+fn check_accepted(src: const u8[:], needle: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    hiss::lean_of_source("good.goose", src, "", out, diags);
+    if has_sub(diags[..], "hiss: error:") || !has_sub(out[..], needle) {
+        print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
+}
+
+// Numbers: decimal and 0x hex, `_` between digits, at most 64 bits. Goose
+// has no 0b binary literals: `0b101` is `0` and then the name `b101`.
+fn check_numbers() {
+    // goose: "';' expected after expression, found 'b101'"
+    check_rejected("fn f() -> i64 { return 0b101; }", "invalid numeric literal: Goose has no 0b binary literals", "binary_literal_rejected_ok");
+    // goose: "';' expected after expression, found 'ab'"
+    check_rejected("fn f() -> i64 { return 12ab; }", "invalid numeric literal", "number_name_suffix_rejected_ok");
+    // goose: accepted; a keyword after the digits starts the next token.
+    check_accepted("fn f() -> u8 { let v = 1as u8; return v; }", "let v := (1 : UInt8)", "number_keyword_suffix_ok");
+    check_accepted("fn f(n: i64) -> i64 { guard n == 0else { return 1; } return 2; }", "def f (n : Int64)", "number_else_suffix_ok");
+    check_accepted("fn f() -> u64 { return 18446744073709551615; }", "18446744073709551615", "u64_max_literal_ok");
+    // goose: "integer literal too large for 64 bits: 18446744073709551616"
+    check_rejected("fn f() -> u64 { return 18446744073709551616; }", "integer literal too large for 64 bits", "decimal_literal_range_rejected_ok");
+    // goose: "hex literal too large for 64 bits"
+    check_rejected("fn f() -> u64 { return 0x1_0000_0000_0000_0000; }", "hex literal too large for 64 bits", "hex_literal_range_rejected_ok");
+}
+
+// `!` and `~` only start an operand (goose_spec.md Appendix D); Goose has
+// no `~=`, which is `~` and then `=`.
+fn check_operators() {
+    // goose: "';' expected after expression, found '~'"
+    check_rejected("fn f(x: i64, y: i64) -> bool { return x ~= y; }", "';' expected after expression, found '~'", "tilde_eq_rejected_ok");
+    // goose: "';' expected after expression, found '!'"
+    check_rejected("fn f(x: bool) -> bool { return x !x; }", "';' expected after expression, found '!'", "bang_after_operand_rejected_ok");
+    // goose: accepted.
+    check_accepted("fn f(a: bool, b: bool, x: i64) -> bool { return a && !b && x == ~x; }", "def f (a : Bool)", "prefix_operators_ok");
+}
+
+// A character literal is one byte, or one escape.
+fn check_chars() {
+    // goose: "expected closing ' of character literal"
+    check_rejected("fn f() -> u8 { return 'ab'; }", "expected closing ' of character literal", "char_two_bytes_rejected_ok");
+    check_rejected("fn f() -> u8 { return 'é'; }", "expected closing ' of character literal", "char_utf8_rejected_ok");
+    // goose: accepted, 39.
+    check_accepted("fn f() -> u8 { return '''; }", "return 39", "char_quote_ok");
+}
+
+// A string ends on its line; a """ string spans lines only as goose_spec.md
+// §2 says.
+fn check_strings() {
+    // goose: "unterminated string literal"
+    check_rejected("fn f() -> const u8[:] { return \"ab\ncd\"; }", "unterminated string or character literal", "string_line_break_rejected_ok");
+    // goose: "a multi-line string's text starts on the line after its opening \"\"\""
+    check_rejected("fn f() -> const u8[:] { return \"\"\"ab\ncd\"\"\"; }", "a multi-line string's text starts on the line after its opening \"\"\"", "raw_open_line_rejected_ok");
+    // goose: "a line of a multi-line string must start with the indentation of its closing \"\"\""
+    check_rejected("fn f() -> const u8[:] { return \"\"\"\n  ab\n x\n  \"\"\"; }", "a line of a multi-line string must start with the indentation of its closing \"\"\"", "raw_margin_rejected_ok");
+    // goose: "only indentation may come before the closing \"\"\" of a multi-line string"
+    check_rejected("fn f() -> const u8[:] { return \"\"\"\n  ab\n  x\"\"\"; }", "only indentation may come before the closing \"\"\" of a multi-line string", "raw_close_line_rejected_ok");
+    // goose: accepted, "ab\n  c": spaces may end the opening line.
+    check_accepted("fn f() -> const u8[:] { return \"\"\"   \n    ab\n      c\n    \"\"\"; }", "(#[97, 98, 10, 32, 32, 99] : Array UInt8)", "raw_open_line_spaces_ok");
+    // goose: accepted, "ab\n\n\n\n x ": a blank line holds nothing.
+    check_accepted("fn f() -> const u8[:] { return \"\"\"\n  ab\n\n \n\t\t\t\n   x \n  \"\"\"; }", "(#[97, 98, 10, 10, 10, 10, 32, 120, 32] : Array UInt8)", "raw_blank_lines_ok");
+}
+
+// Outside strings and comments, goose takes ASCII letters, digits, spaces
+// and its punctuation only.
+fn check_characters() {
+    // goose: "illegal character: '@' (64)"
+    check_rejected("fn f() -> i64 { return 1 @ 2; }", "illegal character: '@'", "illegal_char_rejected_ok");
+    // goose: "illegal character: 'é' (U+00E9)"
+    check_rejected("fn f() -> i64 { let é = 1; return 2; }", "illegal character: byte 0xc3", "illegal_utf8_rejected_ok");
+}
+
+fn main() {
+    check_numbers();
+    check_operators();
+    check_chars();
+    check_strings();
+    check_characters();
+}

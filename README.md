@@ -75,7 +75,7 @@ Run `lake update && lake build`. Download prebuilt `linux-x64`, `macos-arm64`, o
 
 - Types: `bool`, `i8..i64`, `u8..u64`, `void`, multi-returns, value-field `struct`, plain `enum`, scalar `const`, `const u8[:]`, `u8[>..]&`, mutable scalar `T&`.
 - Statements: `let`, `var`, assignments, `++`/`--`, `if`/`else`, `guard ... else`, `for`, `while`, `loop`, `break`, `continue`, `match`, `return`, `assert(c)`.
-- Expressions: integer/hex/binary/char/bool literals, unary/binary ops, implicit widening (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`, calls, UFCS.
+- Expressions: integer/hex/char/bool literals, unary/binary ops, implicit widening (§6.3), `as`/`as!`, `if`/`match` expressions, byte indexing, `push`/`append`, calls, UFCS.
 - Skipped with stderr diagnostic: generics, overloads, recursion, `defer`, `return from`, floats, externs, `const for`, non-byte indexing, reference rebinding `.=`, field/index assignment.
 
 </details>
