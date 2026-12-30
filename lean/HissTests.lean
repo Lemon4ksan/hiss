@@ -35,3 +35,5 @@ import HissTests.Gen.ReportDrops
 import HissTests.ReportDropsProps
 import HissTests.Gen.EvaluationOrder
 import HissTests.EvaluationOrderProps
+import HissTests.Gen.LimitedArrays
+import HissTests.LimitedArraysProps

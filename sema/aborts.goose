@@ -1406,7 +1406,9 @@ fn check_call_mut_ref_aliasing(
 }
 
 fn recv_is_bounded_buf(db: const CompilerDb&, plan_fn: i32, recv: i32) -> bool {
-    guard recv >= 0 && recv < db.nodes.len && db.nodes[recv].kind == AstKind.Ident else { return false; }
+    guard recv >= 0 && recv < db.nodes.len else { return false; }
+    // A field or element: the type the type checker recorded on it.
+    guard db.nodes[recv].kind == AstKind.Ident else { return is_bounded_arr_kind(db.nodes[recv].array_kind); }
     let rname = trim_ascii_ws(text_of(db, db.nodes[recv].span));
     var cur = plan_fn;
     for step in db.nodes.len {
@@ -1425,7 +1427,10 @@ fn recv_is_bounded_buf(db: const CompilerDb&, plan_fn: i32, recv: i32) -> bool {
 // for `T[..]`, whose capacity the type does not give, and for a receiver
 // that is not a bounded buffer (recv_is_bounded_buf tells which).
 fn bounded_buf_cap(db: const CompilerDb&, plan_fn: i32, recv: i32) -> i32 {
-    guard recv >= 0 && recv < db.nodes.len && db.nodes[recv].kind == AstKind.Ident else { return -1; }
+    guard recv >= 0 && recv < db.nodes.len else { return -1; }
+    guard db.nodes[recv].kind == AstKind.Ident else {
+        return if db.nodes[recv].array_kind == ArrayKind.StaticCap { db.nodes[recv].arr_len } else { -1 };
+    }
     let rname = trim_ascii_ws(text_of(db, db.nodes[recv].span));
     var cur = plan_fn;
     for step in db.nodes.len {
@@ -1574,6 +1579,7 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
             return;
         }
     }
+    if call_needs_fit(db, st, node_id) { st.plans[plan_idx].may_abort = true; }
     if st.record_callees {
         st.callees.push(callee_idx);
     }
@@ -1833,6 +1839,8 @@ fn check_assign_stmt(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&, n
             plan.may_abort = true;
         }
     }
+    if !check_limited_assign(db, plan, node_id) { return false; }
+    if assign_fit_cap(db, node_id) >= 0 { plan.may_abort = true; }
     return true;
 }
 
@@ -2824,6 +2832,179 @@ fn check_operand_views(db: const CompilerDb&, st: const AnalysisState&, plan: Fn
     return true;
 }
 
+// Limited arrays (goose_spec.md §4.2, §4.4, §5.3). A `T[..k]` built or
+// assigned from an array of another kind takes its elements, and aborts
+// past its capacity: hiss holds it as an `Array`, so it checks such a value
+// with Hiss.toBounded where its length may exceed `k` (bounded_fit_cap).
+// A `T[..]` takes its capacity from the value it is built from, which its
+// type does not give: assigning one skips the function.
+
+// The most elements a value can have, where its form or type says: an
+// array literal's count, a string literal's length (escapes counted in
+// full), a fixed array's length, a limited array's capacity; -1 where
+// nothing does.
+fn value_max_len(db: const CompilerDb&, node_id: i32) -> i64 {
+    guard node_id >= 0 && node_id < db.nodes.len else { return -1; }
+    let k = db.nodes[node_id].kind;
+    let ak = db.nodes[node_id].array_kind;
+    let n = db.nodes[node_id].arr_len;
+    if (ak == ArrayKind.Fixed || ak == ArrayKind.StaticCap || k == AstKind.StringLit) && n >= 0 { return n; }
+    if k == AstKind.ArrayLit && (db.nodes[node_id].flags & ARRAY_LIT_FLAG_REPEAT) == 0 {
+        return count_call_args(db, node_id);
+    }
+    if k == AstKind.Ident && trim_ascii_ws(text_of(db, db.nodes[node_id].span)) == "[]" { return 0; }
+    return -1;
+}
+
+// The capacity `k` a value must fit at a destination of type `td`, a
+// limited array `T[..k]`, where the value may be longer (value_max_len);
+// -1 for another destination, or a value that fits.
+fn bounded_fit_cap(db: const CompilerDb&, td: TypeDesc, val: i32) -> i32 {
+    guard td.array_kind == ArrayKind.StaticCap && td.static_len >= 0 else { return -1; }
+    let n = value_max_len(db, val);
+    return if n >= 0 && n <= td.static_len { -1 } else { td.static_len };
+}
+
+// The capacity a `let` or `var`'s value must fit, of the type it is
+// written with (bounded_fit_cap).
+fn let_fit_cap(db: const CompilerDb&, node_id: i32) -> i32 {
+    let sp = db.nodes[node_id].aux_span;
+    let ann = trim_ascii_ws(text_of(db, sp));
+    guard ann.len > 0 && slice_find(text_of(db, db.nodes[node_id].span), ",") < 0 else { return -1; }
+    return bounded_fit_cap(db, parse_type_desc(db, ann, sp.file_id), db.nodes[node_id].first);
+}
+
+// The capacity a whole assignment's value must fit, of the variable or
+// field it assigns (bounded_fit_cap; the type checker records the
+// destination's array kind and length on the assignment).
+fn assign_fit_cap(db: const CompilerDb&, node_id: i32) -> i32 {
+    guard db.nodes[node_id].op_tok == TOK_ASSIGN && (db.nodes[node_id].flags & (ASSIGN_FLAG_INDEX | ASSIGN_FLAG_MULTI)) == 0 else { return -1; }
+    let td = TypeDesc { array_kind: db.nodes[node_id].array_kind, static_len: db.nodes[node_id].arr_len, .. };
+    return bounded_fit_cap(db, td, db.nodes[node_id].first);
+}
+
+// The declared type of the variable `name` of a function, a parameter or a
+// `let`/`var` (the first of that name).
+fn decl_type_by_name(db: const CompilerDb&, fn_node: i32, name: const u8[:]) -> TypeDesc {
+    var cur = fn_node;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        let k = db.nodes[cur].kind;
+        if (k == AstKind.ParamDecl || k == AstKind.LetDecl) && trim_ascii_ws(text_of(db, db.nodes[cur].span)) == name {
+            let sp = db.nodes[cur].aux_span;
+            return parse_type_desc(db, text_of(db, sp), sp.file_id);
+        }
+        cur = advance_preorder(db, fn_node, cur);
+    }
+    return unknown_ty();
+}
+
+// A limited array an assignment writes as a whole that hiss cannot check:
+// a `T[..]`, whose capacity is the length of the value it was built from,
+// or one of several targets (`b, ok = f()`). Marks the skip.
+fn check_limited_assign(db: const CompilerDb&, plan: FnPlan&, node_id: i32) -> bool {
+    guard db.nodes[node_id].op_tok == TOK_ASSIGN && (db.nodes[node_id].flags & ASSIGN_FLAG_INDEX) == 0 else { return true; }
+    let sp = db.nodes[node_id].span;
+    if db.nodes[node_id].array_kind == ArrayKind.Bounded {
+        mark_skip_callee(plan, "assignment to a limited array of unknown capacity: ", trim_ascii_ws(text_of(db, sp)), sp);
+        return false;
+    }
+    let lhs = text_of(db, sp);
+    guard slice_find(lhs, ",") >= 0 else { return true; }
+    var at: i64 = 0;
+    for step in inc_i64(lhs.len) {
+        guard at <= lhs.len else { break; }
+        let root, whole, next = next_assign_target(lhs, at);
+        if whole && is_bounded_arr_kind(decl_type_by_name(db, plan.fn_node, root).array_kind) {
+            mark_skip_callee(plan, "several results assigned to a limited array: ", root, sp);
+            return false;
+        }
+        at = next;
+    }
+    return true;
+}
+
+// The capacity a call's `i`-th argument must fit, bound by value to a
+// limited array parameter (bounded_fit_cap).
+fn call_arg_fit_cap(db: const CompilerDb&, st: const AnalysisState&, node_id: i32, arg: i32, i: i32) -> i32 {
+    let td = call_param_desc(db, st, node_id, i);
+    return if td.is_ref { -1 } else { bounded_fit_cap(db, td, arg) };
+}
+
+fn call_needs_fit(db: const CompilerDb&, st: const AnalysisState&, node_id: i32) -> bool {
+    var a = db.nodes[node_id].first;
+    var i: i32 = 0;
+    for step in db.nodes.len {
+        guard a >= 0 && a < db.nodes.len else { break; }
+        if call_arg_fit_cap(db, st, node_id, a, i) >= 0 { return true; }
+        i = inc_i32(i);
+        a = db.nodes[a].next;
+    }
+    return false;
+}
+
+// The capacity a struct literal's field `f` must fit (bounded_fit_cap).
+fn lit_field_fit_cap(db: const CompilerDb&, lit: i32, f: i32) -> i32 {
+    return bounded_fit_cap(db, lit_field_desc(db, lit, f), db.nodes[f].first);
+}
+
+fn lit_needs_fit(db: const CompilerDb&, lit: i32) -> bool {
+    var f = db.nodes[lit].first;
+    for step in db.nodes.len {
+        guard f >= 0 && f < db.nodes.len else { break; }
+        if db.nodes[f].kind == AstKind.FieldDecl && lit_field_fit_cap(db, lit, f) >= 0 { return true; }
+        f = db.nodes[f].next;
+    }
+    return false;
+}
+
+// The capacity a function's `i`-th result `val` must fit (bounded_fit_cap).
+fn result_fit_cap(db: const CompilerDb&, fn_node: i32, i: i32, val: i32) -> i32 {
+    return bounded_fit_cap(db, fn_result_desc(db, fn_node, i), val);
+}
+
+fn return_needs_fit(db: const CompilerDb&, node_id: i32) -> bool {
+    let fn_n = enclosing_fn(db, node_id);
+    var v = db.nodes[node_id].first;
+    var i: i32 = 0;
+    for step in db.nodes.len {
+        guard v >= 0 && v < db.nodes.len else { break; }
+        if result_fit_cap(db, fn_n, i, v) >= 0 { return true; }
+        i = inc_i32(i);
+        v = db.nodes[v].next;
+    }
+    return false;
+}
+
+// Whether a value a function with one result gives by its last statement
+// (an expression there, or the last statement of a block, or of a branch of
+// an `if` or `match`, there) must fit a limited array result.
+recursive fn tail_needs_fit(db: const CompilerDb&, fn_node: i32, node_id: i32) -> bool {
+    guard node_id >= 0 && node_id < db.nodes.len else { return false; }
+    let k = db.nodes[node_id].kind;
+    if k == AstKind.Block || k == AstKind.BlockExpr || k == AstKind.MatchStmt {
+        var c = db.nodes[node_id].first;
+        var last: i32 = -1;
+        for step in db.nodes.len {
+            guard c >= 0 && c < db.nodes.len else { break; }
+            if k == AstKind.MatchStmt && db.nodes[c].kind == AstKind.MatchArm && tail_needs_fit(db, fn_node, db.nodes[c].first) {
+                return true;
+            }
+            last = c;
+            c = db.nodes[c].next;
+        }
+        return k != AstKind.MatchStmt && tail_needs_fit(db, fn_node, last);
+    }
+    if k == AstKind.IfStmt {
+        let cond_n = db.nodes[node_id].first;
+        let then_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+        let else_n = if then_n >= 0 { db.nodes[then_n].next } else { -1 };
+        return tail_needs_fit(db, fn_node, then_n) || tail_needs_fit(db, fn_node, else_n);
+    }
+    guard !is_stmt_only_kind(k) else { return false; }
+    return result_fit_cap(db, fn_node, 0, node_id) >= 0;
+}
+
 // Whether values of a struct are of variable size (goose_spec.md §3.8,
 // §4.1): a field is a growable or variable-size array, a reference, or
 // such a struct. A slice is a fixed-size view: a struct holding one is
@@ -2929,6 +3110,7 @@ fn check_let_constraint(db: const CompilerDb&, st: AnalysisState&, plan: FnPlan&
         mark_skip_callee(plan, "local of a type hiss does not translate: ", text_of(db, sp), sp);
         return false;
     }
+    if let_fit_cap(db, node_id) >= 0 { plan.may_abort = true; }
     return check_reference_binding(db, st, plan, node_id);
 }
 
@@ -3143,6 +3325,8 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
         mark_skip(plan, "return ... from target", sp);
         return false;
     }
+    if k == AstKind.ReturnStmt && return_needs_fit(db, node_id) { plan.may_abort = true; }
+    if node_id == plan.body_node && plan.ret_count == 1 && tail_needs_fit(db, plan.fn_node, node_id) { plan.may_abort = true; }
     if k == AstKind.FloatLit || is_float_ty(db.nodes[node_id].ty_kind) { plan.has_float = true; }
     if k == AstKind.StringLit { return true; }
     if k == AstKind.LetDecl { return check_let_constraint(db, st, plan, node_id); }
@@ -3190,6 +3374,7 @@ fn check_struct_lit_constraint(db: const CompilerDb&, st: AnalysisState&, plan: 
         record_used_type(db, st, TypeDesc { kind: TyKind.Enum, sym_id: db.symbols[vsym].ty_sym, .. }, 0);
     }
     record_used_type(db, st, TypeDesc { kind: TyKind.Struct, sym_id: sym, .. }, 0);
+    if lit_needs_fit(db, node_id) { plan.may_abort = true; }
     return true;
 }
 
@@ -3772,7 +3957,10 @@ fn call_node_may_abort(db: const CompilerDb&, st: const AnalysisState&, plan_fn:
 fn node_self_may_abort(db: const CompilerDb&, st: const AnalysisState&, plan_fn: i32, node_id: i32) -> bool {
     let k = db.nodes[node_id].kind;
     if k == AstKind.IndexExpr || k == AstKind.SliceExpr { return true; }
-    if k == AstKind.AssignStmt { return assign_may_abort(db, st, node_id); }
+    if k == AstKind.AssignStmt { return assign_may_abort(db, st, node_id) || assign_fit_cap(db, node_id) >= 0; }
+    if k == AstKind.LetDecl { return let_fit_cap(db, node_id) >= 0; }
+    if k == AstKind.ReturnStmt { return return_needs_fit(db, node_id); }
+    if k == AstKind.StructLit { return lit_needs_fit(db, node_id); }
     if k == AstKind.BinaryExpr {
         let op = db.nodes[node_id].op_tok;
         // Float `/` and `%` never abort (goose_spec.md §6.1).
@@ -3786,7 +3974,7 @@ fn node_self_may_abort(db: const CompilerDb&, st: const AnalysisState&, plan_fn:
         return st.debug_mode && db.nodes[node_id].cast_mode == CastMode.CheckedAs && !is_float_ty(db.nodes[node_id].ty_kind);
     }
     if k == AstKind.CallExpr || k == AstKind.UfcsCallExpr {
-        return call_node_may_abort(db, st, plan_fn, node_id);
+        return call_node_may_abort(db, st, plan_fn, node_id) || call_needs_fit(db, st, node_id);
     }
     return false;
 }

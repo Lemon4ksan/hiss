@@ -300,13 +300,27 @@ fn write_call_arg(
     }
     var tmp: u8[..64] = [];
     let view = call_arg_is_view(db, st, call, arg, i);
-    if hold_operand(db, st, ec, arg, db.nodes[arg].next, true, view, av[..], depth, out, tmp) {
-        args.append(tmp[..]);
+    let held = hold_operand(db, st, ec, arg, db.nodes[arg].next, true, view, av[..], depth, out, tmp);
+    if held {
+        av.clear();
+        av.append(tmp[..]);
+    }
+    // A limited array parameter checks the value against its capacity, as
+    // a statement where the argument is lowered.
+    let cap = call_arg_fit_cap(db, st, call, arg, i);
+    if cap >= 0 && (lowered || held) {
+        fit_lowered_dyn(ec, depth, out, cap, av);
+        args.append(av[..]);
         return;
     }
-    if lowered { args.append("("); }
+    if cap >= 0 {
+        write_fit_check(args, av[..], cap);
+        return;
+    }
+    let paren = lowered && !held;
+    if paren { args.append("("); }
     args.append(av[..]);
-    if lowered { args.append(")"); }
+    if paren { args.append(")"); }
 }
 
 fn write_mut_ref_rebind_call(
@@ -503,7 +517,45 @@ fn let_binds_written(db: const CompilerDb&, ec: const EmitCtx&, node_id: i32, lh
     return false;
 }
 
+// After a `let`/`var` or an assignment of a limited array `T[..k]` from a
+// value that may be longer, the check that Goose makes while it builds the
+// array (bounded_fit_cap): `x := (← Hiss.toBounded x k)`, or a new `let`
+// for an immutable binding.
+fn write_fit_after(name: const u8[:], cap: i32, rebind: bool, depth: i32, out: u8[>..]&) {
+    guard cap >= 0 else { return; }
+    write_indent(out, depth);
+    if rebind {
+        out.append("let ");
+        write_lean_ident(out, name);
+        out.append(" ← Hiss.toBounded ");
+        write_lean_ident(out, name);
+    } else {
+        write_lean_ident(out, name);
+        out.append(" := (← Hiss.toBounded ");
+        write_lean_ident(out, name);
+    }
+    out.append(" ");
+    format_int(out, cap);
+    out.append(if rebind { "\n" } else { ")\n" });
+}
+
 fn write_let_stmt(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    write_let_stmt_value(db, st, ec, node_id, depth, out);
+    let lhs_raw = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
+    let is_mut = db.nodes[node_id].op_tok == TOK_VAR || let_binds_written(db, ec, node_id, lhs_raw);
+    let rhs = db.nodes[node_id].first;
+    let via_mut = rhs >= 0 && rhs < db.nodes.len && db.nodes[rhs].kind == AstKind.IfExpr && if_expr_has_return(db, rhs);
+    write_fit_after(lhs_raw, let_fit_cap(db, node_id), !is_mut && !via_mut, depth, out);
+}
+
+fn write_let_stmt_value(
     db:      const CompilerDb&,
     st:      const AnalysisState&,
     ec:      EmitCtx&,
@@ -589,6 +641,13 @@ fn write_field_assign_stmt(
     if op == TOK_ASSIGN {
         var rv: u8[>..] = [];
         emit_cond_val(db, st, ec, rhs, depth, out, rv);
+        let cap = assign_fit_cap(db, node_id);
+        if cap >= 0 {
+            var fv: u8[>..] = [];
+            write_fit_check(fv, rv[..], cap);
+            write_field_update(out, base, field, fv[..], depth);
+            return;
+        }
         write_field_update(out, base, field, rv[..], depth);
         return;
     }
@@ -904,7 +963,10 @@ fn write_assign_stmt(
         return;
     }
     if op == TOK_ASSIGN {
-        if write_mut_ref_rebind_call(db, st, ec, rhs, lhs, false, depth, out) { return; }
+        if write_mut_ref_rebind_call(db, st, ec, rhs, lhs, false, depth, out) {
+            write_fit_after(lhs, assign_fit_cap(db, node_id), false, depth, out);
+            return;
+        }
         var rv: u8[>..] = [];
         emit_cond_val(db, st, ec, rhs, depth, out, rv);
         if slice_find(lhs, ",") >= 0 {
@@ -916,6 +978,7 @@ fn write_assign_stmt(
         out.append(" := ");
         out.append(rv[..]);
         out.append("\n");
+        write_fit_after(lhs, assign_fit_cap(db, node_id), false, depth, out);
         return;
     }
     write_compound_assign_stmt(db, st, ec, node_id, lhs, op, rhs, depth, out);
@@ -987,6 +1050,7 @@ recursive fn write_return_stmt(
             {
                 var ev: u8[>..] = [];
                 emit_cond_val(db, st, ec, cur, depth, out, ev);
+                fit_lowered_dyn(ec, depth, out, result_fit_cap(db, ec.fn_node, r_ids.len as i32, cur), ev);
                 tid = ec.tmp_counter;
                 var tb: u8[..64] = [];
                 write_tmp_name(ec, tb);
@@ -1027,6 +1091,7 @@ recursive fn write_return_stmt(
         // §7.3), unless that one is a slice or reference.
         let view = dest_is_view(fn_result_desc(db, ec.fn_node, total));
         hold_operand_dyn(db, st, ec, cur, db.nodes[cur].next, true, view, depth, out, ev);
+        fit_lowered_dyn(ec, depth, out, result_fit_cap(db, ec.fn_node, total, cur), ev);
         if total > 0 { vals.append(", "); }
         vals.append(ev[..]);
         total = inc_i32(total);
@@ -1725,11 +1790,13 @@ recursive fn emit_tail_return_expr(
     depth:   i32,
     out:     u8[>..]&,
 ) {
+    let cap = if ec.ret_count == 1 { result_fit_cap(db, ec.fn_node, 0, expr_id) } else { -1 };
     if !ec.in_defer && ec.defer_nodes.len > 0 {
         var tb: u8[..64] = [];
         {
             var ev: u8[>..] = [];
             emit_cond_val(db, st, ec, expr_id, depth, out, ev);
+            fit_lowered_dyn(ec, depth, out, cap, ev);
             write_tmp_name(ec, tb);
             write_indent(out, depth);
             out.append("let ");
@@ -1744,6 +1811,7 @@ recursive fn emit_tail_return_expr(
     }
     var ev: u8[>..] = [];
     emit_cond_val(db, st, ec, expr_id, depth, out, ev);
+    fit_lowered_dyn(ec, depth, out, cap, ev);
     emit_return_vals(ec, ev[..], 1, depth, out);
 }
 
