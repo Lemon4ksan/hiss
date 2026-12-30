@@ -2150,6 +2150,9 @@ recursive fn write_stmt(
     if k == AstKind.ForStmt { write_for_stmt(db, st, ec, node_id, depth, out); return; }
     if k == AstKind.ConstAssert { return; }
     if k == AstKind.GuardStmt {
+        // One whose else leaves, or that ends its block: `if !(c) then s`.
+        // A guard that skips the rest of its block is written with that
+        // rest (write_guard_rest).
         let cond_n = db.nodes[node_id].first;
         let else_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
         {
@@ -2237,29 +2240,32 @@ recursive fn write_block_stmts(
     in_tail:  bool = false,
     wb_end:   i64  = -1,
 ) {
-    guard block_id >= 0 && block_id < db.nodes.len else {
+    let first = if block_id >= 0 && block_id < db.nodes.len { db.nodes[block_id].first } else { -1 };
+    if first < 0 {
         write_indent(out, depth);
         out.append("pure ()\n");
         return;
     }
-    var cur = db.nodes[block_id].first;
-    if cur < 0 {
-        write_indent(out, depth);
-        out.append("pure ()\n");
-        return;
-    }
+    write_stmt_block(db, st, ec, first, depth, out, in_tail, wb_end);
+}
+
+// The statements from `first` to the end of their block, as a block: the
+// defers declared among them run at its end, after the write-back wb_end.
+recursive fn write_stmt_block(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    first:   i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    in_tail: bool,
+    wb_end:  i64,
+) {
     let mark = ec.defer_nodes.len as i32;
     ec.defer_marks.push(mark);
-    var last_st: i32 = -1;
-    for step in db.nodes.len {
-        guard cur >= 0 && cur < db.nodes.len else { break; }
-        let is_last = db.nodes[cur].next < 0;
-        write_stmt(db, st, ec, cur, depth, out, in_tail && is_last);
-        last_st = cur;
-        cur = db.nodes[cur].next;
-    }
+    let last_st, ended = write_stmts_from(db, st, ec, first, depth, out, in_tail, wb_end);
     let _ = ec.defer_marks.pop();
-    if wb_end >= 0 && wb_end < ec.wb_nodes.len && !stmt_is_exit(db, last_st) {
+    if !ended && wb_end >= 0 && wb_end < ec.wb_nodes.len && !stmt_is_exit(db, last_st) {
         emit_for_ref_writeback(db, st, ec, wb_end, depth, out);
     }
     let emit_tail_defers = !ec.in_defer && !stmt_is_exit(db, last_st) && !(in_tail && !ec.ret_is_void);
@@ -2269,6 +2275,86 @@ recursive fn write_block_stmts(
     if ec.defer_nodes.len > mark {
         ec.defer_nodes.resize(mark);
     }
+}
+
+// Writes the statements from `first` to the end of their block, and gives
+// the last one written at this level. A guard that skips the rest of the
+// block (guard_skips_rest) is written as the `if` it is, the rest inside
+// it (write_guard_rest): it ends the block (`ended`), and its branches
+// write the write-back wb_end.
+recursive fn write_stmts_from(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    first:   i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    in_tail: bool,
+    wb_end:  i64,
+) -> i32, bool {
+    var cur = first;
+    var last_st: i32 = -1;
+    for step in db.nodes.len {
+        guard cur >= 0 && cur < db.nodes.len else { break; }
+        if guard_skips_rest(db, cur) {
+            write_guard_rest(db, st, ec, cur, depth, out, in_tail, wb_end);
+            return cur, true;
+        }
+        write_stmt(db, st, ec, cur, depth, out, in_tail && db.nodes[cur].next < 0);
+        last_st = cur;
+        cur = db.nodes[cur].next;
+    }
+    return last_st, false;
+}
+
+// `guard c; rest` as `if c then rest`, and `guard c else { s } rest`,
+// where `s` may reach its end, as `if c then rest else s` (goose_spec.md
+// §6.4): the rest of the block runs only where `c` holds. The rest is a
+// block of its own, for the defers declared in it. Each branch ends as
+// the block does, with the write-back wb_end, and is `pure ()` where
+// nothing else is written in it.
+recursive fn write_guard_rest(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+    in_tail: bool,
+    wb_end:  i64,
+) {
+    let cond_n = db.nodes[node_id].first;
+    let else_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
+    let has_else = else_n >= 0 && db.nodes[else_n].first >= 0;
+    {
+        var cv: u8[>..] = [];
+        emit_cond_val(db, st, ec, cond_n, depth, out, cv);
+        write_indent(out, depth);
+        out.append("if ");
+        out.append(cv[..]);
+        out.append(" then\n");
+    }
+    let inner = add_i32(depth, 1);
+    var start = out.len;
+    write_stmt_block(db, st, ec, db.nodes[node_id].next, inner, out, in_tail, wb_end);
+    write_pure_if_empty(out, start, inner);
+    guard has_else || (wb_end >= 0 && wb_end < ec.wb_nodes.len) else { return; }
+    write_indent(out, depth);
+    out.append("else\n");
+    start = out.len;
+    if has_else {
+        write_stmt_block(db, st, ec, db.nodes[else_n].first, inner, out, in_tail, wb_end);
+    } else {
+        emit_for_ref_writeback(db, st, ec, wb_end, inner, out);
+    }
+    write_pure_if_empty(out, start, inner);
+}
+
+// `pure ()` for a branch that nothing was written into since `start`.
+fn write_pure_if_empty(out: u8[>..]&, start: i64, depth: i32) {
+    guard out.len == start else { return; }
+    write_indent(out, depth);
+    out.append("pure ()\n");
 }
 
 fn write_ret_tuple_type(
