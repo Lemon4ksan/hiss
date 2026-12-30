@@ -61,6 +61,10 @@ helpers for `--mode debug`:
   read out of the array at each use: `let s := (← Hiss.view xs 0 2)`, `(s.of
   xs)`, `Hiss.View.sub` for a slice of it and `Hiss.View.whole` for a whole
   array; a reference reads as its referent, and `&x` read as a value is `x`.
+  A whole array bound to a variable of a slice type (`let s: u8[:] = buf`) is
+  a slice of it too: a write through it, or a callee given it to write,
+  writes the array, which skips the function ("write through reference
+  binding", as for any slice local).
   A resizable array does not shrink while a view of it is live (§5.1, §5.2), so
   the array holds what the view covers. Skipped, the construct named: a view of
   an element or of a construct's value, a limited array that shrinks while

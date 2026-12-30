@@ -40,6 +40,8 @@
 // CHECK: holder_through_skip_ok
 // CHECK: value_param_skip_ok
 // CHECK: field_copy_skip_ok
+// CHECK: whole_view_written_skip_ok
+// CHECK: whole_view_passed_skip_ok
 
 // A `for` over an array iterates it in place (goose_spec.md §6.5): an
 // element is read at its iteration, and a resizable or limited array's
@@ -317,5 +319,21 @@ fn main() {
         "-- hiss: skipped f:",
         "write through a slice in a field: w.s (in f)",
         "field_copy_skip_ok",
+    );
+    // A whole array bound to a variable of a slice type is a slice of it: a
+    // write through the variable, or giving it to be written, writes the
+    // array, which hiss's copy would miss, and a view of it written back
+    // would be no array.
+    check_skip(
+        "fn f() -> u8 { var buf: u8[3] = [1, 2, 3]; let s: u8[:] = buf; s[0] = 9; return buf[0]; }",
+        "-- hiss: skipped f:",
+        "write through reference binding s (in f)",
+        "whole_view_written_skip_ok",
+    );
+    check_skip(
+        "fn two(a: u8[:], b: u8[:]) { a[0] = 9; b[1] = a[0] + 1; } fn f() -> u8 { var buf: u8[5] = [1, 2, 3, 4, 5]; let s: u8[:] = buf; two(buf, s); return buf[1]; }",
+        "-- hiss: skipped f:",
+        "write through reference binding s (in f)",
+        "whole_view_passed_skip_ok",
     );
 }

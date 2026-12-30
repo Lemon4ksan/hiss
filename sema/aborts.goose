@@ -2337,10 +2337,12 @@ fn node_is_nonfixed(db: const CompilerDb&, node_id: i32) -> bool {
 
 // A `let` or `var` that names another variable's storage (goose_spec.md
 // §4.1), which hiss writes as a copy:
-// - a view: a slice of an array, or a copy of a slice variable or field; a
-//   write into its elements reaches the array (assigning it another slice
-//   does not). An element assigned through a slice expression's binding is
-//   refused already, as a field or index assignment (sema/types.goose).
+// - a view: a slice of an array, a copy of a slice variable or field, or a
+//   whole array bound to a variable of a slice type (`let s: u8[:] = buf`,
+//   §3.10); a write into its elements reaches the array (assigning it
+//   another slice does not). An element assigned through a slice
+//   expression's binding is refused already, as a field or index
+//   assignment (sema/types.goose).
 // - a reference: taken with `&`, or a variable-size variable, field or
 //   element bound without a written type; every write reaches the original.
 fn check_reference_binding(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32) -> bool {
@@ -2349,7 +2351,8 @@ fn check_reference_binding(db: const CompilerDb&, st: const AnalysisState&, plan
     guard rhs >= 0 && rhs < db.nodes.len && slice_find(name, ",") < 0 else { return true; }
     let rk = db.nodes[rhs].kind;
     let is_place = rk == AstKind.Ident || rk == AstKind.FieldExpr || rk == AstKind.IndexExpr;
-    let is_slice_copy = is_place && db.nodes[rhs].array_kind == ArrayKind.Slice;
+    let slice_ty = db.nodes[rhs].array_kind == ArrayKind.Slice || db.nodes[node_id].array_kind == ArrayKind.Slice;
+    let is_slice_copy = is_place && slice_ty;
     let is_addr = rk == AstKind.UnaryExpr && db.nodes[rhs].op_tok == TOK_AMP;
     let has_ann = trim_ascii_ws(text_of(db, db.nodes[node_id].aux_span)).len > 0;
     let is_ref = is_addr || (!has_ann && is_place && node_is_nonfixed(db, rhs));
