@@ -8,6 +8,7 @@ import model.db;
 import config.loader;
 import sema.types;
 import sema.aborts;
+import sema.terminates;
 import .lean_fmt;
 import .lean_ctrl;
 
@@ -1152,18 +1153,55 @@ fn emit_return_vals(ec: const EmitCtx&, vals: const u8[:], total: i32, depth: i3
         write_lean_ident(combined, ec_mr_at(ec, i));
         n = inc_i32(n);
     }
-    write_indent(out, depth);
+    var value: u8[>..] = [];
     if n == 0 {
-        out.append("return ()\n");
+        value.append("()");
     } else if n == 1 {
-        out.append("return ");
-        out.append(combined[..]);
-        out.append("\n");
+        value.append(combined[..]);
     } else {
-        out.append("return (");
-        out.append(combined[..]);
-        out.append(")\n");
+        value.append("(");
+        value.append(combined[..]);
+        value.append(")");
     }
+    emit_fn_return(ec, value[..], depth, out);
+}
+
+// `return v` of the function. Inside a `while` written as a `let rec`
+// (write_rec_while), which gives back the function's `return`s, it gives
+// back `some v` with the loop's state; its caller returns `v` in turn.
+fn emit_fn_return(ec: const EmitCtx&, value: const u8[:], depth: i32, out: u8[>..]&) {
+    write_indent(out, depth);
+    out.append("return ");
+    guard ec.rec_loops.len > 0 else {
+        out.append(value);
+        out.append("\n");
+        return;
+    }
+    out.append("(some ");
+    let wrap = !is_atomic_lean(value);
+    if wrap { out.append("("); }
+    out.append(value);
+    if wrap { out.append(")"); }
+    out.append(", ");
+    out.append(rec_loop_state(ec, dec_i64(ec.rec_loops.len)));
+    out.append(")\n");
+}
+
+// Whether a Lean expression is one atom: a name or a literal other than a
+// negative one (no space, no leading `-`), or a group that one pair of
+// parentheses holds.
+fn is_atomic_lean(e: const u8[:]) -> bool {
+    guard slice_find(e, " ") >= 0 || (e.len > 0 && e[0] == '-') else { return true; }
+    guard e.len >= 2 && e[0] == '(' && e[dec_i64(e.len)] == ')' else { return false; }
+    var depth: i32 = 0;
+    for i in e.len {
+        if e[i] == '(' { depth = inc_i32(depth); }
+        if e[i] == ')' {
+            depth = dec_i32(depth);
+            if depth == 0 && i < dec_i64(e.len) { return false; }
+        }
+    }
+    return true;
 }
 
 recursive fn write_return_stmt(
@@ -2210,15 +2248,264 @@ fn match_bounded_while(db: const CompilerDb&, st: const AnalysisState&, cond_n: 
     return var_n, hi_n, op == TOK_LE, true;
 }
 
-fn write_while_stmt(
+// An integer literal as Lean reads it at any integer type: `(-1)` for a
+// negative one.
+fn write_lean_int_lit(out: u8[>..]&, v: i64) {
+    if v >= 0 {
+        format_int(out, v);
+        return;
+    }
+    out.append("(-");
+    format_int(out, sub_i64(0, v));
+    out.append(")");
+}
+
+// The arguments of `Hiss.trips` for a counted loop: the counter and its
+// bound, lower first.
+fn write_trips_args(db: const CompilerDb&, st: const AnalysisState&, cl: const CountedLoop, out: u8[>..]&) {
+    var ctr: u8[>..] = [];
+    write_inline_expr(db, st, cl.ctr, ctr, true);
+    var bnd: u8[>..] = [];
+    if cl.bound >= 0 { write_inline_expr(db, st, cl.bound, bnd, true); } else { write_lean_int_lit(bnd, cl.adj); }
+    out.append(if cl.dir == COUNT_UP { ctr[..] } else { bnd[..] });
+    out.append(" ");
+    out.append(if cl.dir == COUNT_UP { bnd[..] } else { ctr[..] });
+}
+
+// A counted `while` that is exactly a counted range (counted_while): the
+// comparison is its condition, and every iteration steps the counter once
+// toward the fixed bound, without `break`, `continue` or `return`. It runs
+// `Hiss.trips` times, so it is a `for` over that many trips, whose body
+// steps the counter as before (goose_spec.md §6.4, §6.5).
+fn write_range_while(
     db:     const CompilerDb&,
     st:     const AnalysisState&,
     ec:     EmitCtx&,
-    cond_n: i32,
+    cl:     const CountedLoop,
     body_n: i32,
     depth:  i32,
     out:    u8[>..]&,
 ) {
+    var kn: u8[..64] = [];
+    write_tmp_name(ec, kn);
+    write_indent(out, depth);
+    out.append("for ");
+    out.append(kn[..]);
+    out.append(" in [0 : Hiss.trips ");
+    write_trips_args(db, st, cl, out);
+    out.append("] do\n");
+    ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
+    write_block_stmts(db, st, ec, body_n, add_i32(depth, 1), out, false);
+    let _ = ec.loop_defer_marks.pop();
+}
+
+// Whether a `while` may be written as a `let rec` here: the function is
+// neither `partial`, nor under `--io`, nor holds a `defer` (rec_ok), and no
+// `for &x` loop around it writes its element back.
+fn rec_loops_allowed(ec: const EmitCtx&) -> bool {
+    return ec.rec_ok && ec.wb_nodes.len == 0;
+}
+
+// Whether control can reach the end of a block: its last statement is not
+// a `return`, `break` or `continue`.
+fn block_falls_through(db: const CompilerDb&, blk: i32) -> bool {
+    guard blk >= 0 && blk < db.nodes.len else { return true; }
+    let last = db.nodes[blk].last;
+    guard last >= 0 else { return true; }
+    let k = db.nodes[last].kind;
+    return k != AstKind.ReturnStmt && k != AstKind.BreakStmt && k != AstKind.ContinueStmt;
+}
+
+// The `let rec` header of a loop: its state taken as parameters of their
+// own types, and given back, after `Option` of the function's result
+// where a `return` in it gives that back.
+fn write_rec_header(ec: const EmitCtx&, fname: const u8[:], state: const u8[..64][:], has_ret: bool, depth: i32, out: u8[>..]&) {
+    write_indent(out, depth);
+    out.append("let rec ");
+    out.append(fname);
+    for nm in state {
+        out.append(" (");
+        write_lean_ident(out, nm[..]);
+        out.append(" : type_of% ");
+        write_lean_ident(out, nm[..]);
+        out.append(")");
+    }
+    out.append(" : ");
+    if ec.in_abort_fn { out.append("Res ("); }
+    if has_ret {
+        out.append("Option (");
+        out.append(ec.ret_ty[..]);
+        out.append(") × ");
+    }
+    for i in state.len {
+        if i > 0 { out.append(" × "); }
+        out.append("type_of% ");
+        write_lean_ident(out, state[i][..]);
+    }
+    if ec.in_abort_fn { out.append(")"); }
+    out.append(if ec.in_abort_fn { " := do\n" } else { " := Id.run do\n" });
+    for nm in state {
+        write_indent(out, add_i32(depth, 1));
+        out.append("let mut ");
+        write_lean_ident(out, nm[..]);
+        out.append(" := ");
+        write_lean_ident(out, nm[..]);
+        out.append("\n");
+    }
+}
+
+// The call that runs a loop's `let rec` from its state and takes the state
+// back, then returns what a `return` in the loop gave back.
+fn write_rec_call_site(ec: EmitCtx&, fname: const u8[:], state: const u8[..64][:], has_ret: bool, depth: i32, out: u8[>..]&) {
+    var tmps: u8[>..] = [];
+    var rt:   u8[>..] = [];
+    if has_ret {
+        fresh_tmp(ec, rt);
+        tmps.append(rt[..]);
+    }
+    var names: u8[>..]  = [];
+    var offs:  i32[>..] = [];
+    var lens:  i32[>..] = [];
+    for i in state.len {
+        var t: u8[>..] = [];
+        fresh_tmp(ec, t);
+        push_str_list(names, offs, lens, t[..]);
+        if tmps.len > 0 { tmps.append(", "); }
+        tmps.append(t[..]);
+    }
+    write_indent(out, depth);
+    out.append("let ");
+    let tuple = state.len > 1 || has_ret;
+    if tuple { out.append("("); }
+    out.append(tmps[..]);
+    if tuple { out.append(")"); }
+    out.append(if ec.in_abort_fn { " ← " } else { " := " });
+    out.append(fname);
+    for nm in state {
+        out.append(" ");
+        write_lean_ident(out, nm[..]);
+    }
+    out.append("\n");
+    for i in state.len {
+        write_indent(out, depth);
+        write_lean_ident(out, state[i][..]);
+        out.append(" := ");
+        out.append(get_str_list(names[..], offs[..], lens[..], i));
+        out.append("\n");
+    }
+    guard has_ret else { return; }
+    var vt: u8[>..] = [];
+    fresh_tmp(ec, vt);
+    write_indent(out, depth);
+    out.append("if let some ");
+    out.append(vt[..]);
+    out.append(" := ");
+    out.append(rt[..]);
+    out.append(" then\n");
+    emit_fn_return(ec, vt[..], add_i32(depth, 1), out);
+}
+
+// Pushes the `let rec` loop `fname` over the state `names`: its call and
+// its state, for the `break`s, `continue`s and `return`s in it.
+fn push_rec_loop(ec: EmitCtx&, fname: const u8[:], names: const u8[..64][:], has_ret: bool) {
+    var call:  u8[>..] = [];
+    var svars: u8[>..] = [];
+    call.append(fname);
+    for i in names.len {
+        call.append(" ");
+        write_lean_ident(call, names[i][..]);
+        if i > 0 { svars.append(", "); }
+        write_lean_ident(svars, names[i][..]);
+    }
+    push_str_list(ec.rec_buf, ec.rec_offs, ec.rec_lens, call[..]);
+    push_str_list(ec.rec_buf, ec.rec_offs, ec.rec_lens, svars[..]);
+    ec.rec_rets.push(has_ret);
+}
+
+// `return` of what the innermost `let rec` loop gives back when it stops,
+// or of its call for the next iteration.
+fn write_rec_return(ec: const EmitCtx&, again: bool, depth: i32, out: u8[>..]&) {
+    write_indent(out, depth);
+    out.append("return ");
+    let ri = dec_i64(ec.rec_loops.len);
+    if again { write_rec_loop_call(ec, ri, out); } else { write_rec_loop_exit(ec, ri, out); }
+    out.append("\n");
+}
+
+// A counted `while` other than a counted range, where rec_loops_allowed:
+// a `let rec` that runs one iteration and calls itself for the next, its
+// state (loop_state_vars) passed and given back. `break` gives back the
+// state and `continue` calls it; a `return` gives back `some` of the
+// function's result. Lean checks that each call is made with fewer
+// `Hiss.trips` left (termination_by, decreasing_by): the counter's step
+// against the bound the condition compared it with. false, writing
+// nothing, where the loop's state is not plain.
+fn write_rec_while(
+    db:     const CompilerDb&,
+    st:     const AnalysisState&,
+    ec:     EmitCtx&,
+    loop_n: i32,
+    cl:     const CountedLoop,
+    depth:  i32,
+    out:    u8[>..]&,
+) -> bool {
+    var names: u8[..64][..32] = [];
+    {
+        var state: u8[..64][>..] = [];
+        guard loop_state_vars(db, st, ec.fn_node, loop_n, state) && state.len <= names.cap else { return false; }
+        for nm in state { names.push(nm); }
+    }
+    let body_n = db.nodes[db.nodes[loop_n].first].next;
+    let has_ret = subtree_has_kind(db, body_n, AstKind.ReturnStmt);
+    var fname: u8[..32] = [];
+    fname.append("_loop");
+    format_int(fname, ec.tmp_counter);
+    ec.tmp_counter = inc_i32(ec.tmp_counter);
+    write_rec_header(ec, fname[..], names[..], has_ret, depth, out);
+    let d2 = add_i32(depth, 2);
+    write_indent(out, add_i32(depth, 1));
+    out.append("if ");
+    write_inline_expr(db, st, cl.cmp, out, false);
+    out.append(" then\n");
+    push_rec_loop(ec, fname[..], names[..], has_ret);
+    ec.loop_defer_marks.push(ec.defer_nodes.len as i32);
+    ec.rec_loops.push(ec.loop_defer_marks.len as i32);
+    if cl.rest >= 0 {
+        {
+            var rv: u8[>..] = [];
+            emit_cond_val(db, st, ec, cl.rest, d2, out, rv);
+            write_indent(out, d2);
+            out.append("if !(");
+            out.append(rv[..]);
+            out.append(") then\n");
+        }
+        write_rec_return(ec, false, add_i32(depth, 3), out);
+    }
+    write_block_stmts(db, st, ec, body_n, d2, out, false);
+    if block_falls_through(db, body_n) { write_rec_return(ec, true, d2, out); }
+    write_rec_return(ec, false, add_i32(depth, 1), out);
+    let _ = ec.loop_defer_marks.pop();
+    pop_rec_loop(ec);
+    write_indent(out, depth);
+    out.append("termination_by Hiss.trips ");
+    write_trips_args(db, st, cl, out);
+    out.append("\n");
+    write_indent(out, depth);
+    out.append(if cl.dir == COUNT_UP { "decreasing_by all_goals hiss_up\n" } else { "decreasing_by all_goals hiss_down\n" });
+    write_rec_call_site(ec, fname[..], names[..], has_ret, depth, out);
+    return true;
+}
+
+fn write_while_stmt(
+    db:      const CompilerDb&,
+    st:      const AnalysisState&,
+    ec:      EmitCtx&,
+    node_id: i32,
+    depth:   i32,
+    out:     u8[>..]&,
+) {
+    let cond_n = db.nodes[node_id].first;
+    let body_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
     if st.bounded_loops {
         let var_n, hi_n, is_le, ok_b = match_bounded_while(db, st, cond_n, body_n);
         if ok_b {
@@ -2266,6 +2553,12 @@ fn write_while_stmt(
             return;
         }
     }
+    let cl = counted_while(db, st, node_id, rec_loops_allowed(ec));
+    if cl.shape == LOOP_RANGE {
+        write_range_while(db, st, ec, cl, body_n, depth, out);
+        return;
+    }
+    if cl.shape == LOOP_RECURSE && write_rec_while(db, st, ec, node_id, cl, depth, out) { return; }
     if needs_sc_lower(db, st, cond_n) || node_may_abort(db, st, cond_n) {
         write_indent(out, depth);
         out.append("repeat\n");
@@ -2326,9 +2619,7 @@ recursive fn write_stmt(
         return;
     }
     if k == AstKind.WhileStmt {
-        let cond_n = db.nodes[node_id].first;
-        let body_n = if cond_n >= 0 { db.nodes[cond_n].next } else { -1 };
-        write_while_stmt(db, st, ec, cond_n, body_n, depth, out);
+        write_while_stmt(db, st, ec, node_id, depth, out);
         return;
     }
     if k == AstKind.LoopStmt {
@@ -2345,6 +2636,20 @@ recursive fn write_stmt(
     }
     if k == AstKind.DeferStmt {
         ec.defer_nodes.push(db.nodes[node_id].first);
+        return;
+    }
+    if k == AstKind.BreakStmt && rec_loop_is_innermost(ec) {
+        write_indent(out, depth);
+        out.append("return ");
+        write_rec_loop_exit(ec, dec_i64(ec.rec_loops.len), out);
+        out.append("\n");
+        return;
+    }
+    if k == AstKind.ContinueStmt && rec_loop_is_innermost(ec) {
+        write_indent(out, depth);
+        out.append("return ");
+        write_rec_loop_call(ec, dec_i64(ec.rec_loops.len), out);
+        out.append("\n");
         return;
     }
     if k == AstKind.BreakStmt {
@@ -2542,12 +2847,18 @@ fn write_fn_def(
     var wb_offs:  i32[>..]      = [];
     var wb_lens:  i32[>..]      = [];
     collect_written_names(db, st, plan.body_node, written);
-    var mr_buf:           u8[>..]  = [];
-    var mr_offs:          i32[>..] = [];
-    var mr_lens:          i32[>..] = [];
-    var defer_nodes:      i32[>..] = [];
-    var defer_marks:      i32[>..] = [];
-    var loop_defer_marks: i32[>..] = [];
+    var mr_buf:           u8[>..]   = [];
+    var mr_offs:          i32[>..]  = [];
+    var mr_lens:          i32[>..]  = [];
+    var defer_nodes:      i32[>..]  = [];
+    var defer_marks:      i32[>..]  = [];
+    var loop_defer_marks: i32[>..]  = [];
+    var rec_loops:        i32[>..]  = [];
+    var rec_rets:         bool[>..] = [];
+    var rec_buf:          u8[>..]   = [];
+    var rec_offs:         i32[>..]  = [];
+    var rec_lens:         i32[>..]  = [];
+    var ret_ty:           u8[>..]   = [];
     let use_io = st.allow_io && fn_uses_io(db, plan.body_node);
     var ec = EmitCtx {
         tmp_counter:      0,
@@ -2569,10 +2880,18 @@ fn write_fn_def(
         wb_buf:           wb_buf,
         wb_offs:          wb_offs,
         wb_lens:          wb_lens,
+        rec_loops:        rec_loops,
+        rec_rets:         rec_rets,
+        rec_buf:          rec_buf,
+        rec_offs:         rec_offs,
+        rec_lens:         rec_lens,
+        ret_ty:           ret_ty,
     };
     let is_rec = plan.is_recursive
         || (db.nodes[plan.fn_node].mod_flags & FN_MOD_RECURSIVE) != 0
         || (db.nodes[plan.fn_node].flags & FN_FLAG_RECURSIVE) != 0;
+    // A `let rec` in a `partial def` is partial too.
+    ec.rec_ok = !use_io && !is_rec && !subtree_has_kind(db, plan.body_node, AstKind.DeferStmt);
     out.append(if is_rec { "partial def " } else { "def " });
     let ns_col = fn_has_emitted_ns_collision(db, st, plan.fn_sym);
     write_mangled_fn_ident(db, plan.fn_node, plan.fn_sym, plan.mangle_arity, plan.mangle_types, ns_col, out);
@@ -2597,6 +2916,7 @@ fn write_fn_def(
     let total_outs = add_i32(plan.ret_count, plan.mut_ref_count);
     var ret_buf: u8[>..] = [];
     write_ret_tuple_type(db, st, plan, ret_buf);
+    ec.ret_ty.append(ret_buf[..]);
     let mr_n = ec_mr_count(ec);
     if use_io {
         let need_paren = total_outs > 1 || slice_find(ret_buf[..], " ") >= 0;

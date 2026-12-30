@@ -39,6 +39,20 @@ struct EmitCtx {
     wb_buf:   u8[>..]&,
     wb_offs:  i32[>..]&,
     wb_lens:  i32[>..]&,
+    // The enclosing `while` loops written as a `let rec` (write_rec_while):
+    // each one's loop depth (loop_defer_marks.len), whether it gives back
+    // the function's `return`s, and two strings each in rec_buf, its call
+    // (`_loop3 i s`) and its state (`i, s`).
+    rec_loops: i32[>..]&,
+    rec_rets:  bool[>..]&,
+    rec_buf:   u8[>..]&,
+    rec_offs:  i32[>..]&,
+    rec_lens:  i32[>..]&,
+    // The function's result type, an `Option` of which such a loop gives
+    // back for a `return` in it; and whether such loops may be written in
+    // the function (rec_loops_allowed).
+    ret_ty: u8[>..]&,
+    rec_ok: bool = false,
 }
 
 fn ec_set_err(ec: EmitCtx&, msg: const u8[:]) {
@@ -60,6 +74,60 @@ fn get_str_list(buf: const u8[:], offs: const i32[:], lens: const i32[:], idx: i
     let ln = lens[idx] as i64;
     guard off >= 0 && ln >= 0 && add_i64(off, ln) <= buf.len else { return ""; }
     return buf[off..add_i64(off, ln)];
+}
+
+// Whether the innermost loop is a `while` written as a `let rec`, which a
+// `break` leaves and a `continue` goes round by returning.
+fn rec_loop_is_innermost(ec: const EmitCtx&) -> bool {
+    guard ec.rec_loops.len > 0 else { return false; }
+    return ec.rec_loops[dec_i64(ec.rec_loops.len)] == ec.loop_defer_marks.len as i32;
+}
+
+fn rec_loop_call(ec: const EmitCtx&, idx: i64) -> const u8[:] {
+    return get_str_list(ec.rec_buf[..], ec.rec_offs[..], ec.rec_lens[..], add_i64(idx, idx));
+}
+
+fn rec_loop_state(ec: const EmitCtx&, idx: i64) -> const u8[:] {
+    return get_str_list(ec.rec_buf[..], ec.rec_offs[..], ec.rec_lens[..], inc_i64(add_i64(idx, idx)));
+}
+
+// What the `let rec` of loop `idx` gives back when it stops: its state,
+// with `none` before it where it gives back the function's `return`s.
+fn write_rec_loop_exit(ec: const EmitCtx&, idx: i64, out: u8[>..]&) {
+    let state = rec_loop_state(ec, idx);
+    if ec.rec_rets[idx] {
+        out.append("(none, ");
+        out.append(state);
+        out.append(")");
+    } else if slice_find(state, ",") >= 0 {
+        out.append("(");
+        out.append(state);
+        out.append(")");
+    } else {
+        out.append(state);
+    }
+}
+
+// The `let rec` of loop `idx` called on its state, as a value.
+fn write_rec_loop_call(ec: const EmitCtx&, idx: i64, out: u8[>..]&) {
+    if ec.in_abort_fn {
+        out.append("(← ");
+        out.append(rec_loop_call(ec, idx));
+        out.append(")");
+    } else {
+        out.append(rec_loop_call(ec, idx));
+    }
+}
+
+// Pops the innermost `let rec` loop; rec_buf keeps its text, as wb_buf.
+fn pop_rec_loop(ec: EmitCtx&) {
+    guard ec.rec_loops.len > 0 && ec.rec_offs.len >= 2 else { return; }
+    let _ = ec.rec_loops.pop();
+    let _ = ec.rec_rets.pop();
+    for step in 2 {
+        let _ = ec.rec_offs.pop();
+        let _ = ec.rec_lens.pop();
+    }
 }
 
 fn ec_push_mr(ec: EmitCtx&, name: const u8[:]) {

@@ -223,10 +223,12 @@ let HISS_OUTPUT_NAMES = [
     "toString",
 ];
 
-// `_h` and digits: the temporaries hiss binds (fresh_tmp, write_tmp_name).
+// `_h` and digits: the temporaries hiss binds (fresh_tmp, write_tmp_name);
+// `_loop` and digits: the `let rec` of a loop (write_rec_while).
 fn is_hiss_temp_name(s: const u8[:]) -> bool {
-    guard s.len > 2 && s[0] == '_' && s[1] == 'h' else { return false; }
-    for b in s[2..] {
+    let at: i64 = if s.len > 5 && s[..5] == "_loop" { 5 } else { 2 };
+    guard s.len > at && s[0] == '_' && (at == 5 || s[1] == 'h') else { return false; }
+    for b in s[at..] {
         if b < '0' || b > '9' { return false; }
     }
     return true;

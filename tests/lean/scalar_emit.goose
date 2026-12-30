@@ -69,7 +69,7 @@ fn main() {
     );
     check_src(
         "fn spin(n: u32) -> u32 { var x = n; while x > 0 { x--; if x == 1 { break; } } return x; }",
-        "while x > 0 do",
+        "  let rec _loop0 (x : type_of% x) : type_of% x := Id.run do\n    let mut x := x\n    if x > 0 then\n      x := x - (1)\n      if x == 1 then\n        return x\n      return _loop0 x\n    return x\n  termination_by Hiss.trips 0 x\n",
         "loop_ok",
         true,
     );
