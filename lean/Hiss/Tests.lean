@@ -83,9 +83,21 @@ namespace Hiss.Tests
 #guard Hiss.set (#[1, 2, 3] : Array UInt8) 1 9 == .ok (#[1, 9, 3] : Array UInt8)
 #guard Hiss.set (#[1, 2, 3] : Array UInt8) (-1) 9 == .error .outOfBounds
 #guard Hiss.set (#[1, 2, 3] : Array UInt8) 3 9 == .error .outOfBounds
+#guard Hiss.view (#[1, 2, 3] : Array UInt8) 1 3 == .ok ⟨1, 3⟩
+#guard Hiss.view (#[1, 2, 3] : Array UInt8) 2 4 == .error .outOfBounds
+#guard Hiss.view (#[1, 2, 3] : Array UInt8) 2 1 == .error .outOfBounds
+#guard (Hiss.View.mk 1 3).of (#[1, 2, 3, 4] : Array UInt8) == #[2, 3]
+#guard (Hiss.View.whole (#[1, 2, 3] : Array UInt8)).of (#[1, 2, 3, 4] : Array UInt8) == #[1, 2, 3]
+#guard (Hiss.View.mk 1 3).sub (#[1, 2, 3, 4] : Array UInt8) 1 2 == .ok ⟨2, 3⟩
+#guard (Hiss.View.mk 1 3).sub (#[1, 2, 3, 4] : Array UInt8) 1 3 == .error .outOfBounds
+#guard Hiss.checkIndex (#[1, 2, 3] : Array UInt8) 2 == .ok ()
+#guard Hiss.checkIndex (#[1, 2, 3] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.checkIndex (#[1, 2, 3] : Array UInt8) 3 == .error .outOfBounds
 #guard Hiss.resize (#[1, 2, 3] : Array UInt8) 2 == .ok (#[1, 2] : Array UInt8)
 #guard Hiss.resize (#[1, 2] : Array UInt8) 4 == .ok (#[1, 2, 0, 0] : Array UInt8)
 #guard Hiss.resize (#[1, 2] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.toBounded (#[1, 2] : Array UInt8) 2 == .ok (#[1, 2] : Array UInt8)
+#guard Hiss.toBounded (#[1, 2, 3] : Array UInt8) 2 == .error .outOfBounds
 #guard Hiss.read_u64le (#[1, 2, 3, 4, 5, 6, 7, 8] : Array UInt8) 0 == ((0x0807060504030201 : UInt64), true)
 #guard Hiss.read_u64le (#[1, 2, 3] : Array UInt8) 0 == ((0 : UInt64), false)
 #guard Hiss.mulhi_u64 (0xFFFFFFFFFFFFFFFF : UInt64) 2 == (1 : UInt64)

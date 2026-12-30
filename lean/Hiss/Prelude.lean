@@ -326,6 +326,44 @@ def slice {α : Type} (a : Array α) (lo hi : Int64) : Res (Array α) :=
   else
     .error .outOfBounds
 
+/-- A slice bound to a variable, held as a view of the array it was taken of
+(`docs/goose_spec.md` §2, §3.10, §4.1): the bounds `[lo, hi)` it covers in that
+array, checked where the slice was made. A slice retains its view, not a
+snapshot of its contents (§2), so a translation reads its elements out of the
+array as it is where the slice is used (`View.of`). While a view of a resizable
+array is live the array does not shrink (§5.1, §5.2), so it still holds them. -/
+structure View where
+  lo : Nat
+  hi : Nat
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The elements a view covers in the array `a` as it is now (`docs/goose_spec.md`
+§2, §3.10). -/
+def View.of {α : Type} (v : View) (a : Array α) : Array α :=
+  a.extract v.lo v.hi
+
+/-- `a[lo..hi]` bound to a variable (`docs/goose_spec.md` §3.10, §10.4): its bounds
+in `a`, checked as `Hiss.slice` checks them. -/
+def view {α : Type} (a : Array α) (lo hi : Int64) : Res View :=
+  if 0 ≤ lo.toInt ∧ lo.toInt ≤ hi.toInt ∧ hi.toInt.toNat ≤ a.size then
+    .ok ⟨lo.toInt.toNat, hi.toInt.toNat⟩
+  else
+    .error .outOfBounds
+
+/-- A whole array bound to a slice variable (`docs/goose_spec.md` §3.10): all of
+it, at the length it has now. -/
+def View.whole {α : Type} (a : Array α) : View :=
+  ⟨0, a.size⟩
+
+/-- `s[lo..hi]` of a slice variable `s` held as the view `v` of the array `a`
+(`docs/goose_spec.md` §3.10, §10.4): bounds within `v.of a`, checked as
+`Hiss.slice` checks them, as a view of `a`. -/
+def View.sub {α : Type} (v : View) (a : Array α) (lo hi : Int64) : Res View :=
+  if 0 ≤ lo.toInt ∧ lo.toInt ≤ hi.toInt ∧ hi.toInt.toNat ≤ (v.of a).size then
+    .ok ⟨v.lo + lo.toInt.toNat, v.lo + hi.toInt.toNat⟩
+  else
+    .error .outOfBounds
+
 /-- Minimum of two Goose integers (Goose `std::min`). -/
 def min {α : Type} [LT α] [DecidableLT α] (a b : α) : α :=
   if b < a then b else a
@@ -914,6 +952,32 @@ theorem size_of_set {α : Type} {a a' : Array α} {i : Int64} {v : α}
     · cases h
   · cases h
 
+/-- The bounds check of an element assignment `a[i] = v`, which Goose makes
+before the right-hand side runs (`docs/goose_spec.md` §2: assignment resolves
+the destination first; §10.4). Returns `.error .outOfBounds` if `i < 0` or
+`i >= a.size`, as `Hiss.set a i v` does. -/
+def checkIndex {α : Type} (a : Array α) (i : Int64) : Res Unit :=
+  if 0 ≤ i.toInt ∧ i.toInt.toNat < a.size then .ok () else .error .outOfBounds
+
+@[simp] theorem checkIndex_of_bounds {α : Type} (a : Array α) (i : Int64)
+    (h1 : 0 ≤ i.toInt) (h2 : i.toInt.toNat < a.size) :
+    Hiss.checkIndex a i = .ok () := by
+  unfold Hiss.checkIndex
+  rw [if_pos ⟨h1, h2⟩]
+
+@[simp] theorem checkIndex_neg {α : Type} (a : Array α) (i : Int64) (h : i.toInt < 0) :
+    Hiss.checkIndex a i = .error .outOfBounds := by
+  have hn : ¬ (0 ≤ i.toInt) := by omega
+  unfold Hiss.checkIndex
+  rw [if_neg (fun hc => hn hc.1)]
+
+@[simp] theorem checkIndex_ge {α : Type} (a : Array α) (i : Int64)
+    (h : a.size ≤ i.toInt.toNat) :
+    Hiss.checkIndex a i = .error .outOfBounds := by
+  have hn : ¬ (i.toInt.toNat < a.size) := by omega
+  unfold Hiss.checkIndex
+  rw [if_neg (fun hc => hn hc.2)]
+
 /-- Resize an array/buffer to `n` elements, truncating or zero-filling (`docs/goose_spec.md` §10.4).
 Returns `.error .outOfBounds` if `n < 0`. -/
 def resize {α : Type} [Inhabited α] (a : Array α) (n : Int64) : Res (Array α) :=
@@ -1030,6 +1094,12 @@ def appendBounded {α : Type} (a : Array α) (xs : Array α) (cap : Nat) : Res (
 `resizeFill`, and `.error .outOfBounds` past the capacity. -/
 def resizeFillBounded {α : Type} (a : Array α) (n : Int64) (v : α) (cap : Nat) : Res (Array α) :=
   if n.toInt ≤ cap then resizeFill a n v else .error .outOfBounds
+
+/-- A bounded `T[..cap]` built or assigned from an array of another kind, held as an
+`Array` (`docs/goose_spec.md` §4.2, §4.4, §5.3): its elements, or `.error .outOfBounds`
+past the capacity, as Goose aborts. -/
+def toBounded {α : Type} (xs : Array α) (cap : Nat) : Res (Array α) :=
+  if xs.size ≤ cap then .ok xs else .error .outOfBounds
 
 /-- Remove the last `n` elements (`a.pop_n(n)`, `docs/goose_spec.md` §3.3).
 Returns `.error .outOfBounds` if `n < 0` or `n > a.size`. -/
@@ -1746,6 +1816,55 @@ theorem slice_drop_eq {α : Type} (a : Array α) (lo : Int64)
   rw [Hiss.slice_of_bounds a lo (Hiss.len a) h1 (by omega) (by omega)]
   have : (Hiss.len a).toInt.toNat = a.size := by omega
   simp [*]
+
+/-- A view made where a slice is taken covers the slice's elements there
+(`docs/goose_spec.md` §3.10). -/
+theorem view_of {α : Type} (a : Array α) (lo hi : Int64) :
+    (Hiss.view a lo hi).map (·.of a) = Hiss.slice a lo hi := by
+  unfold Hiss.view Hiss.slice
+  by_cases h : 0 ≤ lo.toInt ∧ lo.toInt ≤ hi.toInt ∧ hi.toInt.toNat ≤ a.size
+  · rw [if_pos h, dif_pos h.1, dif_pos h.2.1, dif_pos h.2.2]
+    rfl
+  · rw [if_neg h]
+    by_cases h1 : 0 ≤ lo.toInt
+    · rw [dif_pos h1]
+      by_cases h2 : lo.toInt ≤ hi.toInt
+      · rw [dif_pos h2, dif_neg (fun h3 => h ⟨h1, h2, h3⟩)]
+        rfl
+      · rw [dif_neg h2]
+        rfl
+    · rw [dif_neg h1]
+      rfl
+
+/-- A whole array viewed as a slice is all of it (`docs/goose_spec.md` §3.10). -/
+@[simp] theorem View.whole_of {α : Type} (a : Array α) : (View.whole a).of a = a := by
+  simp [View.whole, View.of]
+
+/-- A slice of a view covers the slice of its elements, while the array still
+holds them (`docs/goose_spec.md` §3.10, §5.1). -/
+theorem View.sub_of {α : Type} (v : View) (a : Array α) (lo hi : Int64)
+    (hv : v.lo ≤ v.hi) (h : v.hi ≤ a.size) :
+    (v.sub a lo hi).map (·.of a) = Hiss.slice (v.of a) lo hi := by
+  unfold View.sub Hiss.slice
+  by_cases hc : 0 ≤ lo.toInt ∧ lo.toInt ≤ hi.toInt ∧ hi.toInt.toNat ≤ (v.of a).size
+  · rw [if_pos hc, dif_pos hc.1, dif_pos hc.2.1, dif_pos hc.2.2]
+    have h3 := hc.2.2
+    simp only [View.of, Array.size_extract] at h3
+    show Except.ok (a.extract (v.lo + lo.toInt.toNat) (v.lo + hi.toInt.toNat))
+      = Except.ok ((a.extract v.lo v.hi).extract lo.toInt.toNat hi.toInt.toNat)
+    rw [Array.extract_extract]
+    rw [Nat.min_eq_left h] at h3
+    rw [Nat.min_eq_left (by omega : v.lo + hi.toInt.toNat ≤ v.hi)]
+  · rw [if_neg hc]
+    by_cases h1 : 0 ≤ lo.toInt
+    · rw [dif_pos h1]
+      by_cases h2 : lo.toInt ≤ hi.toInt
+      · rw [dif_pos h2, dif_neg (fun h3 => hc ⟨h1, h2, h3⟩)]
+        rfl
+      · rw [dif_neg h2]
+        rfl
+    · rw [dif_neg h1]
+      rfl
 
 @[simp] theorem resizeShrink_neg {α : Type} (a : Array α) (n : Int64) (h : n.toInt < 0) :
     Hiss.resizeShrink a n = .error .outOfBounds := by

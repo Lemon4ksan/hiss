@@ -169,20 +169,20 @@ fn main() {
     );
     check_skip(
         "fn inc2(a: i64&, b: i64&) { a += 1; b += 1; } fn caller(x: i64) { var v = x; inc2(v, v); }",
-        "-- hiss: skipped caller: unsupported aliased mutable ref argument",
-        "aliased mutable ref argument",
+        "-- hiss: skipped caller: unsupported arguments that may overlap, one written by the callee: v and v",
+        "arguments that may overlap, one written by the callee: v and v",
         "alias_two_scalar_ref_skip_ok",
     );
     check_skip(
         "struct S { x: i32 = 0, } fn copy_x(a: S&, b: S) { a.x = b.x; } fn caller() { var s = S { .. }; copy_x(s, s); }",
-        "-- hiss: skipped caller: unsupported aliased mutable ref argument",
-        "aliased mutable ref argument",
+        "-- hiss: skipped caller: unsupported arguments that may overlap, one written by the callee: s and s",
+        "arguments that may overlap, one written by the callee: s and s",
         "alias_struct_val_skip_ok",
     );
     check_skip(
         "fn feed(out: u8[>..]&, src: const u8[:]) { out.append(src); } fn caller(out: u8[>..]&) { feed(out, out[..]); }",
-        "-- hiss: skipped caller: unsupported aliased mutable ref argument",
-        "aliased mutable ref argument",
+        "-- hiss: skipped caller: unsupported arguments that may overlap, one written by the callee: out and out[..]",
+        "arguments that may overlap, one written by the callee: out and out[..]",
         "alias_buf_slice_skip_ok",
     );
     check_skip(
