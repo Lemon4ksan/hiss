@@ -676,6 +676,11 @@ fn check_fn_header(db: const CompilerDb&, plan: FnPlan&) -> bool {
                 mark_skip(plan, "unsupported parameter type", db.nodes[child].span);
                 return false;
             }
+            if (db.nodes[child].extra_flags & PARAM_FLAG_DISTINCT) != 0 && !param_holds_storage(db, td, ty_text) {
+                let pname = trim_ascii_ws(text_of(db, db.nodes[child].span));
+                mark_skip_callee(plan, "distinct parameter whose type holds no reference or slice: ", pname, db.nodes[child].span);
+                return false;
+            }
             if is_mut_ref_param(td) {
                 mut_refs = inc_i32(mut_refs);
                 if td.kind == TyKind.ByteBuf { has_mut_byte_buf = true; }
@@ -1612,14 +1617,26 @@ fn push_arg_text(db: const CompilerDb&, arg: i32, out: u8[>..]&) {
     out.append("...");
 }
 
+// Whether a parameter's type holds a reference or a slice, storage that
+// `distinct` tells apart (goose_spec.md §7.1): a reference, a slice, a
+// struct holding one, an array of slices.
+fn param_holds_storage(db: const CompilerDb&, td: TypeDesc, ty_text: const u8[:]) -> bool {
+    if td.is_ref || td.array_kind == ArrayKind.Slice { return true; }
+    if slice_find(ty_text, "&") >= 0 || slice_find(ty_text, "[:]") >= 0 { return true; }
+    return td.kind == TyKind.Struct && struct_holds_slice(db, td.sym_id, 0);
+}
+
 // A parameter's part in the checks of a call: its argument, whether the
-// callee writes through it (a mutable reference parameter), and whether
-// its value may share storage with another argument
-// (is_alias_sensitive_param).
+// callee writes through it (a mutable reference parameter), whether its
+// value may share storage with another argument (is_alias_sensitive_param),
+// whether its type holds a reference or slice, and whether it is
+// `distinct`.
 struct CallParam {
-    arg:    i32  = -1,
-    writes: bool = false,
-    shares: bool = false,
+    arg:      i32  = -1,
+    writes:   bool = false,
+    shares:   bool = false,
+    holds:    bool = false,
+    distinct: bool = false,
 }
 
 // The parameters of the callee `fn_n` paired with the arguments of `call`.
@@ -1628,11 +1645,61 @@ fn call_params(db: const CompilerDb&, call: i32, fn_n: i32, out: CallParam[>..]&
     var a = db.nodes[call].first;
     for step in db.nodes.len {
         guard p >= 0 && a >= 0 && db.nodes[p].kind == AstKind.ParamDecl else { break; }
-        let td = parse_type_desc(db, text_of(db, db.nodes[p].aux_span), db.nodes[p].aux_span.file_id);
-        out.push(CallParam { arg: a, writes: is_mut_ref_param(td), shares: is_alias_sensitive_param(td) });
+        let ty_text = text_of(db, db.nodes[p].aux_span);
+        let td = parse_type_desc(db, ty_text, db.nodes[p].aux_span.file_id);
+        out.push(CallParam {
+            arg:      a,
+            writes:   is_mut_ref_param(td),
+            shares:   is_alias_sensitive_param(td),
+            holds:    param_holds_storage(db, td, ty_text),
+            distinct: (db.nodes[p].extra_flags & PARAM_FLAG_DISTINCT) != 0,
+        });
         p = db.nodes[p].next;
         a = db.nodes[a].next;
     }
+}
+
+// Whether two arguments' places (their positions in `reach`) lie in one
+// variable, or may lie anywhere: how goose tells a `distinct` argument
+// from another (goose_spec.md §7.1), whatever the fields or ranges.
+fn roots_meet(reach: const ArgPlace[:], i: i32, j: i32) -> bool {
+    for x in reach {
+        guard x.arg == i else { continue; }
+        for y in reach {
+            guard y.arg == j else { continue; }
+            if x.place.len == 0 || y.place.len == 0 { return true; }
+            if place_root_text(x.place[..]) == place_root_text(y.place[..]) { return true; }
+        }
+    }
+    return false;
+}
+
+// Whether `name` is a parameter of the function `fn_node` not marked
+// `distinct`.
+fn is_unmarked_param(db: const CompilerDb&, fn_node: i32, name: const u8[:]) -> bool {
+    var p = db.nodes[fn_node].first;
+    for step in db.nodes.len {
+        guard p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        if trim_ascii_ws(text_of(db, db.nodes[p].span)) == name {
+            return (db.nodes[p].extra_flags & PARAM_FLAG_DISTINCT) == 0;
+        }
+        p = db.nodes[p].next;
+    }
+    return false;
+}
+
+// Whether two arguments reach two parameters of the calling function, of
+// which neither is `distinct`: they may be one storage at some call of it.
+fn reach_unmarked_params(db: const CompilerDb&, fn_node: i32, reach: const ArgPlace[:], i: i32, j: i32) -> bool {
+    for x in reach {
+        guard x.arg == i && x.place.len > 0 && is_unmarked_param(db, fn_node, place_root_text(x.place[..])) else { continue; }
+        for y in reach {
+            guard y.arg == j && y.place.len > 0 else { continue; }
+            let ry = place_root_text(y.place[..]);
+            if ry != place_root_text(x.place[..]) && is_unmarked_param(db, fn_node, ry) { return true; }
+        }
+    }
+    return false;
 }
 
 // Skips the function for a call naming two arguments, false.
@@ -1645,18 +1712,45 @@ fn skip_for_args(db: const CompilerDb&, plan: FnPlan&, why: const u8[:], a: i32,
     return false;
 }
 
+// What goose checks of a `distinct` parameter at every call (goose_spec.md
+// §7.1, goose v2026.7): no other argument whose type holds a reference or
+// slice reaches the storage its argument reaches, which goose judges by
+// variable, so two fields or two ranges of one variable are refused too;
+// and two parameters of the calling function, one of them marked
+// `distinct` there, which moves the promise to the caller's calls. A call
+// goose refuses skips the function.
+fn check_distinct_args(db: const CompilerDb&, plan: FnPlan&, params: const CallParam[:], reach: const ArgPlace[:]) -> bool {
+    for i in params.len {
+        guard params[i].distinct && params[i].holds else { continue; }
+        for j in params.len {
+            guard j != i && params[j].holds && !(params[j].distinct && j < i) else { continue; }
+            if roots_meet(reach, i as i32, j as i32) {
+                return skip_for_args(db, plan, "distinct parameter given storage another argument reaches: ", params[i].arg, params[j].arg);
+            }
+            if reach_unmarked_params(db, plan.fn_node, reach, i as i32, j as i32) {
+                return skip_for_args(db, plan, "distinct parameter given two parameters of the caller, neither distinct: ", params[i].arg, params[j].arg);
+            }
+        }
+    }
+    return true;
+}
+
 // A call handing a callee that writes an argument (a mutable reference
 // parameter) another argument, for a parameter whose value may share its
 // storage (is_alias_sensitive_param), that may reach the same storage: skips
-// the function, naming the two, and false then.
+// the function, naming the two, and false then. A pair with a `distinct`
+// parameter is goose's to check (check_distinct_args): what that leaves is
+// apart, or a value the callee is given a copy of.
 fn check_call_overlaps(db: const CompilerDb&, st: const AnalysisState&, plan: FnPlan&, node_id: i32, fn_n: i32) -> bool {
     var params: CallParam[>..] = [];
     call_params(db, node_id, fn_n, params);
     var sharing: i32 = 0;
+    var distinct = false;
     for cp in params {
         if cp.shares { sharing = inc_i32(sharing); }
+        if cp.distinct && cp.holds { distinct = true; }
     }
-    guard sharing > 1 else { return true; }
+    guard sharing > 1 || distinct else { return true; }
     var locals:  ViewLocal[>..]   = [];
     var holders: SliceHolder[>..] = [];
     collect_view_locals(db, plan.body_node, locals);
@@ -1667,24 +1761,36 @@ fn check_call_overlaps(db: const CompilerDb&, st: const AnalysisState&, plan: Fn
     var reads:  ArgPlace[>..] = [];
     var writes: ArgPlace[>..] = [];
     for cp, i in params {
-        guard cp.shares else { continue; }
+        guard cp.shares || cp.holds else { continue; }
         let rd = ReachOut { arg: i as i32, .. };
         collect_top_reach(db, ctx, cp.arg, rd, reads);
-        if cp.writes {
+        if cp.writes && !cp.distinct {
             let wr = ReachOut { arg: i as i32, writing: true, .. };
             collect_top_reach(db, ctx, cp.arg, wr, writes);
         }
     }
+    guard !distinct || check_distinct_args(db, plan, params[..], reads[..]) else { return false; }
     for i in params.len {
-        guard params[i].writes else { continue; }
+        guard params[i].writes && !params[i].distinct else { continue; }
         for j in params.len {
-            guard j != i && params[j].shares else { continue; }
+            guard j != i && params[j].shares && !params[j].distinct else { continue; }
             if reaches_meet(writes[..], i as i32, reads[..], j as i32) {
                 return skip_for_args(db, plan, "arguments that may overlap, one written by the callee: ", params[i].arg, params[j].arg);
             }
         }
     }
     return true;
+}
+
+// Whether a function has a `distinct` parameter (goose_spec.md §7.1).
+fn fn_has_distinct_param(db: const CompilerDb&, fn_node: i32) -> bool {
+    var p = db.nodes[fn_node].first;
+    for step in db.nodes.len {
+        guard p >= 0 && p < db.nodes.len && db.nodes[p].kind == AstKind.ParamDecl else { break; }
+        if (db.nodes[p].extra_flags & PARAM_FLAG_DISTINCT) != 0 { return true; }
+        p = db.nodes[p].next;
+    }
+    return false;
 }
 
 fn check_call_mut_ref_aliasing(
@@ -1885,7 +1991,7 @@ fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, nod
         mark_skip_callee(st.plans[plan_idx], "call to unknown or stdlib fn ", name, sp);
         return;
     }
-    if st.plans[callee_idx].mut_ref_count > 0 {
+    if st.plans[callee_idx].mut_ref_count > 0 || fn_has_distinct_param(db, st.plans[callee_idx].fn_node) {
         if !check_call_mut_ref_aliasing(db, st, st.plans[plan_idx], node_id, callee_idx) {
             return;
         }

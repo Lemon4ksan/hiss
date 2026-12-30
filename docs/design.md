@@ -76,7 +76,7 @@ helpers for `--mode debug`:
   parameter taken by value that holds a slice, or through a slice in a field of
   a value that is neither a mutable reference parameter (whose writes go back
   to its callers) nor such a local.
-- **Arguments that may overlap (§2, §9.1):** Goose has no exclusivity
+- **Arguments that may overlap (§2, §7.1, §9.1):** Goose has no exclusivity
   rule, so a callee that writes through one argument changes what another
   argument viewing the same storage reads, while hiss passes each argument as
   a value of its own. A function's translation thus means what Goose means
@@ -94,6 +94,13 @@ helpers for `--mode debug`:
   `const` slice it holds; and a slice a translated function returns views
   no growable buffer it writes (slice_ret_avoids_mut_bufs). A whole slice
   `a[..]` given to a mutable slice parameter is `a`.
+  `distinct` before a parameter's type (goose v2026.7; v2026.6 refuses it)
+  promises that no other argument reaches that parameter's storage, which
+  goose checks at every call: by variable (two fields or two ranges of one
+  variable are refused too), and for two parameters of the calling function,
+  one of which must be `distinct` there. hiss skips a call goose refuses,
+  and a `distinct` parameter whose type holds no reference or slice, and
+  translates the function as it would without `distinct`.
 - **Assertions and built-ins:** `assert(c)` lowers to `Hiss.assert c : Res Unit`,
   returning `.error .assertFailed` when `c` is false. `min`, `max`, `div_euclid`,
   `rem`, `abort`, and `panic` map to `Hiss` helpers. `print` stays skipped by

@@ -22,6 +22,15 @@
 // CHECK: slice_result_kept_ok
 // CHECK: whole_slice_arg_ok
 // CHECK: whole_slice_growable_ok
+// CHECK: distinct_translated_ok
+// CHECK: distinct_same_storage_skip_ok
+// CHECK: distinct_local_skip_ok
+// CHECK: distinct_fields_skip_ok
+// CHECK: distinct_ranges_skip_ok
+// CHECK: distinct_caller_params_skip_ok
+// CHECK: distinct_caller_distinct_ok
+// CHECK: distinct_apart_ok
+// CHECK: distinct_value_skip_ok
 
 // Goose has no exclusivity rule (goose_spec.md §9.1): a callee that writes
 // one argument changes what another reads where the two overlap. hiss
@@ -32,7 +41,11 @@
 // reference locals, locals holding slices (copied, or stored in by a
 // callee), names bound together to one call's results and `for` binders.
 // A function's own parameters are apart: its callers are checked in turn.
-// A whole slice `a[..]` given to a mutable slice parameter is `a`.
+//
+// `distinct` (goose v2026.7, §7.1) promises that no other argument reaches
+// a parameter's storage, which goose checks at every call: by variable, and
+// for two parameters of the caller, one of them `distinct` there. hiss
+// checks the same and translates the function as it would without it.
 
 import std;
 import hiss from "../..";
@@ -83,6 +96,8 @@ fn main() {
     let put = "fn put(dst: u8[:], src: const u8[:]) { dst[0] = 9; dst[1] = src[0]; } ";
     let grow = "fn grow(xs: u8[>..]&, ys: const u8[:]) { xs[0] = 9; xs.push(ys[0]); } ";
     let fp = "struct P { data: u8[5], other: u8[5] } fn fp(p: P&, src: const u8[:]) { p.data[0] = 9; p.data[1] = src[0]; } ";
+    let xor = "fn xor_into(dst: distinct u8[:], src: const u8[:]) { for i in dst.len { dst[i] = dst[i] ^ src[i]; } } ";
+    let sum2 = "fn sum2(a: distinct const u8[:], b: const u8[:]) -> i64 { return a[0] * 10 + b[0]; } ";
     var src: u8[>..] = [];
 
     // A local naming the array another argument writes: an annotated
@@ -154,4 +169,29 @@ fn main() {
     check_emit(src[..], "  let _h0 ← put buf other\n  buf := _h0\n", "whole_slice_arg_ok");
     src.clear(); src.append(put); src.append("fn f() -> i64 { var b: u8[>..] = [1, 2, 3]; var other: u8[2] = [7, 8]; put(b[..], other[..]); return b.len; }");
     check_emit(src[..], "  let _h0 ← put b (← Hiss.slice other 0 (Hiss.len other))\n  b := _h0\n", "whole_slice_growable_ok");
+
+    // `distinct`: translated as without it, and checked at each call as
+    // goose v2026.7 checks it.
+    src.clear(); src.append(xor); src.append("fn f() -> u8 { var buf: u8[4] = [1, 2, 3, 4]; var key: u8[4] = [1, 1, 1, 1]; xor_into(buf, key); return buf[1]; }");
+    check_emit(src[..], "def xor_into (dst : Array UInt8) (src : Array UInt8) : Res (Array UInt8) := do\n", "distinct_translated_ok");
+    src.clear(); src.append(xor); src.append("fn f(a: u8[:]) { xor_into(a, a); }");
+    check_skip(src[..], "-- hiss: skipped f:", "distinct parameter given storage another argument reaches: a and a (in f)", "distinct_same_storage_skip_ok");
+    src.clear(); src.append(xor); src.append("fn f() -> u8 { var b: u8[>..] = [1, 2, 3, 4]; let w = b; xor_into(b, w); return b[1]; }");
+    check_skip(src[..], "-- hiss: skipped f:", "distinct parameter given storage another argument reaches: b and w (in f)", "distinct_local_skip_ok");
+    src.clear(); src.append(sum2); src.append("struct P { a: u8[4], b: u8[4] } fn f() -> i64 { var p = P { a: [1, 2, 3, 4], b: [5, 6, 7, 8] }; return sum2(p.a, p.b); }");
+    check_skip(src[..], "-- hiss: skipped f:", "distinct parameter given storage another argument reaches: p.a and p.b (in f)", "distinct_fields_skip_ok");
+    src.clear(); src.append(sum2); src.append("fn f() -> i64 { var buf: u8[4] = [1, 2, 3, 4]; return sum2(buf[0..2], buf[2..4]); }");
+    check_skip(src[..], "-- hiss: skipped f:", "distinct parameter given storage another argument reaches: buf[0..2] and buf[2..4] (in f)", "distinct_ranges_skip_ok");
+    src.clear(); src.append(xor); src.append("fn f(a: u8[:], b: const u8[:]) { let s = b[1..]; xor_into(a, s); }");
+    check_skip(src[..], "-- hiss: skipped f:", "distinct parameter given two parameters of the caller, neither distinct: a and s (in f)", "distinct_caller_params_skip_ok");
+    src.clear(); src.append(xor); src.append("fn f(a: distinct u8[:], b: const u8[:]) { let s = b[1..]; xor_into(a, s); }");
+    check_emit(src[..], "def f (a : Array UInt8) (b : Array UInt8) : Res (Array UInt8) := do\n", "distinct_caller_distinct_ok");
+    src.clear(); src.append(sum2); src.append("fn f() -> i64 { var buf: u8[4] = [1, 2, 3, 4]; var o: u8[4] = [5, 6, 7, 8]; return sum2(buf, o); }");
+    check_emit(src[..], "  return (← sum2 buf o)\n", "distinct_apart_ok");
+    check_skip(
+        "fn f(n: distinct i64) -> i64 { return n * 2; }",
+        "-- hiss: skipped f:",
+        "distinct parameter whose type holds no reference or slice: n (in f)",
+        "distinct_value_skip_ok",
+    );
 }
