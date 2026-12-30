@@ -5,6 +5,8 @@
 import Hiss.Tests
 import HissTests.Gen.Basic
 import HissTests.Props
+import HissTests.Gen.GooseForms
+import HissTests.GooseFormsProps
 import HissTests.Gen.Writes
 import HissTests.WritesProps
 import HissTests.Gen.Names
