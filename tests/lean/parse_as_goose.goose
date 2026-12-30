@@ -24,6 +24,10 @@
 // CHECK: raw_blank_lines_ok
 // CHECK: illegal_char_rejected_ok
 // CHECK: illegal_utf8_rejected_ok
+// CHECK: type_args_struct_literal_ok
+// CHECK: type_args_variant_literal_ok
+// CHECK: type_args_in_argument_list_ok
+// CHECK: type_args_in_array_literal_ok
 
 // hiss's front end takes what goose takes and reports what goose rejects as
 // an error. The verdicts are those of goose v2026.6, the goose hiss's CI
@@ -136,10 +140,24 @@ fn check_characters() {
     check_rejected("fn f() -> i64 { let é = 1; return 2; }", "illegal character: byte 0xc3", "illegal_utf8_rejected_ok");
 }
 
+// `f<` begins type arguments where `>` is followed by `(`, `{` or `.` and a
+// name (goose's TryParseTyArgs); a comma between them splits no list.
+fn check_type_args() {
+    // goose: accepted. hiss declares no instance of a generic struct, and
+    // skips the literal.
+    check_accepted("struct S<T> { a: T }\nfn f() -> i64 { let s = S<i64> { a: 1 }; return 2; }", "struct literal (good.goose:2:", "type_args_struct_literal_ok");
+    check_accepted("enum E<T> { A { x: T }, B }\nfn f() -> i64 { let e = E<i64>.A { x: 3 }; return 1; }", "struct literal (good.goose:2:", "type_args_variant_literal_ok");
+    // goose: accepted, 4.
+    check_accepted("fn pick<A, B>(a: A, b: B) -> A { return a; }\nfn add(x: i64, y: i64) -> i64 { return x + y; }\nfn f() -> i64 { return add(pick<i64, u8>(1, 2), 3); }", "return add (pick__i64_u8 1 2) 3", "type_args_in_argument_list_ok");
+    // goose: accepted, 12.
+    check_accepted("fn pick<A, B>(a: A, b: B) -> A { return a; }\nfn g() -> i64 { let xs = [pick<i64, u8>(5, 6), 7]; return xs[0] + xs[1]; }", "let xs := #[pick__i64_u8 5 6, 7]", "type_args_in_array_literal_ok");
+}
+
 fn main() {
     check_numbers();
     check_operators();
     check_chars();
     check_strings();
     check_characters();
+    check_type_args();
 }
