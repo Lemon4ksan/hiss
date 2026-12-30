@@ -178,7 +178,18 @@ fn is_generic_arg_tok(k: u8) -> bool {
     if k == TOK_DOTDOT || k == TOK_GROW || k == TOK_GROWSHRINK || k == TOK_COLON { return true; }
     if k == TOK_QUESTION || k == TOK_DOT || k == TOK_LPAREN || k == TOK_RPAREN { return true; }
     if k == TOK_LBRACKET || k == TOK_RBRACKET || k == TOK_AMP || k == TOK_MINUS { return true; }
-    return k == TOK_LT || k == TOK_GT || k == TOK_SHR;
+    return k == TOK_LT || k == TOK_GT || k == TOK_SHR || k == TOK_ARROW;
+}
+
+// Whether goose takes the `<...>` closing at `gt_idx` for type arguments:
+// `(`, `{` or `.` and a name follow it (goose's TryParseTyArgs: `f<T>(x)`,
+// `S<T> { ... }`, `E<T>.A`). Otherwise `<` is a comparison.
+fn follows_type_args(db: const CompilerDb&, gt_idx: i32, end_tok: i32) -> bool {
+    let after = inc_i32(gt_idx);
+    guard after < end_tok else { return false; }
+    let k = tok_kind(db, after);
+    if k == TOK_LPAREN || k == TOK_LCURLY { return true; }
+    return k == TOK_DOT && inc_i32(after) < end_tok && is_ident_like(tok_kind(db, inc_i32(after)));
 }
 
 fn find_generic_call_gt(db: const CompilerDb&, lt_idx: i32, end_tok: i32) -> i32 {
@@ -196,13 +207,27 @@ fn find_generic_call_gt(db: const CompilerDb&, lt_idx: i32, end_tok: i32) -> i32
             guard depth >= closes else { return -1; }
             depth = sub_i32(depth, closes);
             if depth == 0 {
-                let after = inc_i32(idx);
-                if after < end_tok && tok_kind(db, after) == TOK_LPAREN {
-                    return idx;
-                }
-                return -1;
+                return if follows_type_args(db, idx, end_tok) { idx } else { -1 };
             }
         }
+    }
+    return -1;
+}
+
+// The first comma at depth 0 in [start_tok, end_tok), past type arguments
+// (`dictionary<u64, bool> {}`): where a list of expressions splits.
+fn find_top_level_comma(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
+    var depth:      i32 = 0;
+    var skip_until: i32 = -1;
+    for step in sub_i32(end_tok, start_tok) {
+        let idx = add_i32(start_tok, step);
+        if idx <= skip_until { continue; }
+        let k = tok_kind(db, idx);
+        if depth == 0 && k == TOK_COMMA { return idx; }
+        if depth == 0 && k == TOK_LT && idx > start_tok && is_ident_like(tok_kind(db, dec_i32(idx))) {
+            skip_until = find_generic_call_gt(db, idx, end_tok);
+        }
+        depth = step_delim_depth(k, depth);
     }
     return -1;
 }
@@ -353,26 +378,15 @@ fn strip_generic_suffix(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> 
 }
 
 recursive fn parse_arg_list(db: CompilerDb&, parent_id: i32, start_tok: i32, end_tok: i32) {
-    let count = sub_i32(end_tok, start_tok);
-    guard count > 0 else { return; }
-    var depth: i32 = 0;
     var seg_start = start_tok;
-    for step in count {
-        let idx = add_i32(start_tok, step);
-        let k = tok_kind(db, idx);
-        if depth == 0 && k == TOK_COMMA {
-            if idx > seg_start {
-                let arg_id = parse_expr(db, seg_start, idx);
-                append_child(db, parent_id, arg_id);
-            }
-            seg_start = inc_i32(idx);
-        } else {
-            depth = step_delim_depth(k, depth);
+    for step in sub_i32(end_tok, start_tok) {
+        guard seg_start < end_tok else { break; }
+        let comma = find_top_level_comma(db, seg_start, end_tok);
+        let seg_end = if comma >= 0 { comma } else { end_tok };
+        if seg_end > seg_start {
+            append_child(db, parent_id, parse_expr(db, seg_start, seg_end));
         }
-    }
-    if end_tok > seg_start {
-        let last_arg = parse_expr(db, seg_start, end_tok);
-        append_child(db, parent_id, last_arg);
+        seg_start = if comma >= 0 { inc_i32(comma) } else { end_tok };
     }
 }
 
@@ -413,7 +427,7 @@ fn parse_struct_lit_fields(db: CompilerDb&, lit_id: i32, start_tok: i32, end_tok
     let bound = sub_i32(end_tok, start_tok);
     for step in bound {
         guard cur < end_tok else { break; }
-        let comma = find_top_level_tok(db, cur, end_tok, TOK_COMMA);
+        let comma = find_top_level_comma(db, cur, end_tok);
         let seg_end = if comma >= 0 { comma } else { end_tok };
         if tok_kind(db, cur) == TOK_DOTDOT {
             db.nodes[lit_id].flags = db.nodes[lit_id].flags | STRUCT_LIT_HAS_REST;
@@ -673,7 +687,7 @@ recursive fn parse_expr(db: CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
             let bound = sub_i32(inner_e, inner_s);
             for step in bound {
                 guard cur < inner_e else { break; }
-                let comma = find_top_level_tok(db, cur, inner_e, TOK_COMMA);
+                let comma = find_top_level_comma(db, cur, inner_e);
                 let seg_e = if comma >= 0 { comma } else { inner_e };
                 if cur < seg_e {
                     append_child(db, id, parse_expr(db, cur, seg_e));
@@ -989,7 +1003,7 @@ recursive fn parse_one_match_arm(db: CompilerDb&, match_id: i32, cur: i32, end_t
         append_child(db, match_id, arm);
         return inc_i32(body_end);
     }
-    let comma = find_top_level_tok(db, body_start, end_tok, TOK_COMMA);
+    let comma = find_top_level_comma(db, body_start, end_tok);
     let body_end = if comma >= 0 { comma } else { end_tok };
     let arm = new_node(db, AstKind.MatchArm, pat_span);
     db.nodes[arm].aux_span = span_of_range(db, body_start, body_end);
@@ -1548,7 +1562,7 @@ fn parse_one_typed_member(db: CompilerDb&, parent_id: i32, kind: AstKind, raw_p:
     let eq_first = find_top_level_tok(db, raw_p, end_tok, TOK_ASSIGN);
     let comma = if eq_first >= 0 {
         let c_before = find_top_level_type_tok(db, raw_p, eq_first, TOK_COMMA);
-        if c_before >= 0 { c_before } else { find_top_level_tok(db, inc_i32(eq_first), end_tok, TOK_COMMA) }
+        if c_before >= 0 { c_before } else { find_top_level_comma(db, inc_i32(eq_first), end_tok) }
     } else {
         find_top_level_type_tok(db, raw_p, end_tok, TOK_COMMA)
     };
