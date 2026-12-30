@@ -274,6 +274,8 @@ fn try_pkg_candidates(base_dir: const u8[:], pkg: const u8[:], out: u8[>..]&) ->
     return file_exists(out[..]);
 }
 
+// A package's entry, `<base>/<pkg>.goose`, its root `base` (goose's
+// PackageRoot): goose looks in no `<base>/<pkg>/`.
 fn try_pkg_candidates_with_root(
     base_dir: const u8[:],
     pkg:      const u8[:],
@@ -284,19 +286,9 @@ fn try_pkg_candidates_with_root(
     rel1.append(pkg);
     rel1.append(".goose");
     join_path_2(base_dir, rel1[..], file_out);
-    if file_exists(file_out[..]) {
-        norm_dir_clean(base_dir, pkg_out);
-        return true;
-    }
-
-    var sub_dir: u8[>..] = [];
-    join_path_2(base_dir, pkg, sub_dir);
-    join_path_2(sub_dir[..], rel1[..], file_out);
-    if file_exists(file_out[..]) {
-        norm_dir_clean(sub_dir[..], pkg_out);
-        return true;
-    }
-    return false;
+    guard file_exists(file_out[..]) else { return false; }
+    norm_dir_clean(base_dir, pkg_out);
+    return true;
 }
 
 fn dotted_to_slash(dotted: const u8[:], slash_out: u8[>..]&, last_out: u8[>..]&) {
@@ -318,25 +310,13 @@ fn dotted_to_slash(dotted: const u8[:], slash_out: u8[>..]&, last_out: u8[>..]&)
     }
 }
 
-fn try_dotted_in_base(base_dir: const u8[:], slash_rel: const u8[:], last_seg: const u8[:], out: u8[>..]&) -> bool {
+// The module `a.b` under `base_dir`: `<base>/a/b.goose`, the one file goose
+// looks for (goose_spec.md §11.1), and no `a/b/b.goose` or `a/b/mod.goose`.
+fn try_dotted_in_base(base_dir: const u8[:], slash_rel: const u8[:], out: u8[>..]&) -> bool {
     var c1: u8[>..] = [];
     c1.append(slash_rel);
     c1.append(".goose");
     join_path_2(base_dir, c1[..], out);
-    if file_exists(out[..]) { return true; }
-
-    var c2: u8[>..] = [];
-    c2.append(slash_rel);
-    c2.push('/');
-    c2.append(last_seg);
-    c2.append(".goose");
-    join_path_2(base_dir, c2[..], out);
-    if file_exists(out[..]) { return true; }
-
-    var c3: u8[>..] = [];
-    c3.append(slash_rel);
-    c3.append("/mod.goose");
-    join_path_2(base_dir, c3[..], out);
     return file_exists(out[..]);
 }
 
@@ -603,8 +583,7 @@ fn resolve_sourced_import(
         } else {
             join_path_2(cur_dir, from_text, base);
         }
-        if try_pkg_candidates_with_root(base[..], imp_text, pkg_out, file_out) { return true; }
-        return try_pkg_candidates_with_root(env.root_dir, imp_text, pkg_out, file_out);
+        return try_pkg_candidates_with_root(base[..], imp_text, pkg_out, file_out);
     }
     var url:     u8[>..] = [];
     var ref_str: u8[>..] = [];
@@ -613,10 +592,37 @@ fn resolve_sourced_import(
         compute_git_cache_key(url[..], ref_str[..], cache_key);
         return locate_git_cached_pkg(env.cache_dir, cache_key[..], imp_text, pkg_out, file_out);
     }
-    if try_pkg_candidates_with_root(from_text, imp_text, pkg_out, file_out) { return true; }
-    return try_pkg_candidates_with_root(env.root_dir, imp_text, pkg_out, file_out);
+    // Neither a path nor a git source: goose rejects it.
+    return false;
 }
 
+// `import a.b;` in a package that declares `a`, which is not the
+// importing file's own: the declared package's `b.goose` (`a.goose` for
+// `import a;`), as goose resolves it.
+fn try_declared_pkg_module(
+    ienv:     const ImportEnv&,
+    eff_pkg:  const u8[:],
+    imp_text: const u8[:],
+    pkg_out:  u8[>..]&,
+    file_out: u8[>..]&,
+) -> bool {
+    let first_seg, rest_dot, has_dot = split_at_str(imp_text, ".");
+    var dep_root: u8[>..] = [];
+    guard find_declared_pkg_root(ienv.pkgs, first_seg, dep_root) && dep_root[..] != eff_pkg else { return false; }
+    guard has_dot else { return try_pkg_candidates_with_root(dep_root[..], first_seg, pkg_out, file_out); }
+    var sub_slash: u8[>..] = [];
+    var sub_last:  u8[>..] = [];
+    dotted_to_slash(rest_dot, sub_slash, sub_last);
+    guard try_dotted_in_base(dep_root[..], sub_slash[..], file_out) else { return false; }
+    norm_dir_clean(dep_root[..], pkg_out);
+    return true;
+}
+
+// An import without a source, as goose resolves it (ParseProgram): one with
+// a leading dot in the importing file's directory; any other in the package
+// its first name declares, else under the importing file's package root,
+// else in the standard library (GOOSE_STDLIB). Goose looks nowhere else:
+// not in the importing file's directory or its parents.
 fn resolve_unsourced_import(
     ienv:          const ImportEnv&,
     cur_dir:       const u8[:],
@@ -626,62 +632,25 @@ fn resolve_unsourced_import(
     file_out:      u8[>..]&,
 ) -> bool {
     let eff_pkg = if file_pkg_root.len > 0 { file_pkg_root } else { ienv.root_dir };
-    if slice_starts_with(imp_text, ".") {
-        var sib_slash: u8[>..] = [];
-        var sib_last:  u8[>..] = [];
-        dotted_to_slash(imp_text[1..], sib_slash, sib_last);
-        if try_dotted_in_base(cur_dir, sib_slash[..], sib_last[..], file_out) {
-            norm_dir_clean(eff_pkg, pkg_out);
-            return true;
-        }
-        return false;
-    }
     var slash_rel: u8[>..] = [];
     var last_seg:  u8[>..] = [];
+    if slice_starts_with(imp_text, ".") {
+        dotted_to_slash(imp_text[1..], slash_rel, last_seg);
+        guard try_dotted_in_base(cur_dir, slash_rel[..], file_out) else { return false; }
+        norm_dir_clean(eff_pkg, pkg_out);
+        return true;
+    }
+    if try_declared_pkg_module(ienv, eff_pkg, imp_text, pkg_out, file_out) { return true; }
     dotted_to_slash(imp_text, slash_rel, last_seg);
-    let is_main_pkg = eff_pkg == ienv.root_dir;
-    if try_dotted_in_base(eff_pkg, slash_rel[..], last_seg[..], file_out) {
+    if try_dotted_in_base(eff_pkg, slash_rel[..], file_out) {
         norm_dir_clean(eff_pkg, pkg_out);
         return true;
-    }
-    if is_main_pkg && try_dotted_in_base(cur_dir, slash_rel[..], last_seg[..], file_out) {
-        norm_dir_clean(eff_pkg, pkg_out);
-        return true;
-    }
-    let first_seg, rest_dot, has_dot = split_at_str(imp_text, ".");
-    var dep_root: u8[>..] = [];
-    if find_declared_pkg_root(ienv.pkgs, first_seg, dep_root) && dep_root[..] != eff_pkg {
-        if !has_dot {
-            if try_pkg_candidates_with_root(dep_root[..], first_seg, pkg_out, file_out) { return true; }
-        } else {
-            var sub_slash: u8[>..] = [];
-            var sub_last:  u8[>..] = [];
-            dotted_to_slash(rest_dot, sub_slash, sub_last);
-            if try_dotted_in_base(dep_root[..], sub_slash[..], sub_last[..], file_out) {
-                norm_dir_clean(dep_root[..], pkg_out);
-                return true;
-            }
-        }
-    }
-    if is_main_pkg {
-        let parent = parent_of_dir(cur_dir);
-        if try_dotted_in_base(parent, slash_rel[..], last_seg[..], file_out) {
-            norm_dir_clean(eff_pkg, pkg_out);
-            return true;
-        }
     }
     var stdlib_dir: u8[>..] = [];
-    if env("GOOSE_STDLIB", stdlib_dir) && stdlib_dir.len > 0 {
-        if try_dotted_in_base(stdlib_dir[..], slash_rel[..], last_seg[..], file_out) {
-            norm_dir_clean(stdlib_dir[..], pkg_out);
-            return true;
-        }
-    }
-    if is_main_pkg && try_dotted_in_base("../..", slash_rel[..], last_seg[..], file_out) {
-        norm_dir_clean(eff_pkg, pkg_out);
-        return true;
-    }
-    return false;
+    guard env("GOOSE_STDLIB", stdlib_dir) && stdlib_dir.len > 0 else { return false; }
+    guard try_dotted_in_base(stdlib_dir[..], slash_rel[..], file_out) else { return false; }
+    norm_dir_clean(stdlib_dir[..], pkg_out);
+    return true;
 }
 
 fn push_umbrella_allow(allow: u8[..64][>..]&, name: const u8[:]) {
