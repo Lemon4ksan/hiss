@@ -1150,6 +1150,20 @@ fn check_buf_ufcs_node(db: const CompilerDb&, plan: FnPlan&, node_id: i32, name:
     return true;
 }
 
+// Whether a call gives all its results: to `let a, b = f()` or `a, b =
+// f()`, or to `return f()` (goose_spec.md §7.1). Anywhere else its value
+// is used, it is the first.
+fn call_gives_all_results(db: const CompilerDb&, node_id: i32) -> bool {
+    let p = db.nodes[node_id].parent;
+    guard p >= 0 && p < db.nodes.len else { return false; }
+    let pk = db.nodes[p].kind;
+    let lhs = trim_ascii_ws(text_of(db, db.nodes[p].span));
+    if pk == AstKind.ReturnStmt && db.nodes[p].first == node_id && db.nodes[node_id].next < 0 { return true; }
+    if pk == AstKind.LetDecl && ((db.nodes[p].extra_flags & LET_FLAG_MULTI) != 0 || slice_find(lhs, ",") >= 0) { return true; }
+    if pk == AstKind.AssignStmt && ((db.nodes[p].flags & ASSIGN_FLAG_MULTI) != 0 || slice_find(lhs, ",") >= 0) { return true; }
+    return false;
+}
+
 fn check_call_node(db: const CompilerDb&, st: AnalysisState&, plan_idx: i32, node_id: i32) {
     let name = trim_ascii_ws(text_of(db, db.nodes[node_id].span));
     let sp = db.nodes[node_id].span;
