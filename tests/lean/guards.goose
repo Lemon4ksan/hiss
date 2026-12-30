@@ -31,6 +31,8 @@
 // CHECK: bounded_step_after_ok
 // CHECK: bounded_else_write_ok
 // CHECK: bounded_step_before_ok
+// CHECK: block_break_skip_ok
+// CHECK: scope_break_ok
 
 // A guard guards the rest of the block it is in (goose_spec.md §6.4):
 // `guard c; rest` is `if c { rest }`, and `guard c else { s } rest` is
@@ -71,6 +73,17 @@ fn check_emit_opts(src: const u8[:], needle: const u8[:], label: const u8[:], op
 fn check_emit(src: const u8[:], needle: const u8[:], label: const u8[:]) {
     let opts = hiss::default_emit_options();
     check_emit_opts(src, needle, label, opts);
+}
+
+fn check_skip(src: const u8[:], out_needle: const u8[:], label: const u8[:]) {
+    var out:   u8[>..] = [];
+    var diags: u8[>..] = [];
+    let clean = hiss::lean_of_source("bad.goose", src, "", out, diags);
+    if clean || !has_sub(out[..], out_needle) {
+        print(label, " mismatch\nOUT:\n", out[..], "\nDIAGS:\n", diags[..]);
+        exit(1);
+    }
+    print(label);
 }
 
 fn main() {
@@ -239,5 +252,19 @@ fn main() {
         "  for _h0 in [0 : Hiss.rangeCount (i) (n)] do\n    if !(i < n) then\n      break\n    i := i + (1)\n    if i != 2 then\n      s := s + (i)",
         "bounded_step_before_ok",
         bl,
+    );
+    // A `break` binds to the innermost loop or `block`: one leaving a
+    // `block` is skipped, since hiss writes the block's statements in line
+    // where Lean's `break` would leave the loop around it. A plain scope
+    // takes no `break`.
+    check_skip(
+        "fn f(c: bool) -> i64 { var x: i64 = 0; for i in 3 { x += 10; block { guard !c else { break; } x += 1; } } return x; }",
+        "-- hiss: skipped f: unsupported break out of a block expression",
+        "block_break_skip_ok",
+    );
+    check_emit(
+        "fn f(c: bool) -> i64 { var x: i64 = 0; for i in 3 { x += 10; { guard !c else { break; } x += 1; } } return x; }",
+        "    if !(!c) then\n      break\n    x := x + (1)",
+        "scope_break_ok",
     );
 }
