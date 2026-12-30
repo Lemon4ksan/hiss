@@ -1189,7 +1189,8 @@ fn write_call_inline(
     };
     let is_mon_builtin = is_assert || bname == "Hiss.div_euclid" || bname == "Hiss.rem" || bname == "Hiss.abort";
     let monadic = is_mon_builtin || (bname.len == 0 && is_abort_callee_node(db, st, node_id));
-    if monadic { out.append("(← "); } else if paren { out.append("("); }
+    let first = is_first_of_pair(db, node_id, bname);
+    if monadic { out.append("(← "); } else if paren || first { out.append("("); }
     if is_assert {
         out.append("Hiss.assert");
     } else if bname.len > 0 {
@@ -1216,7 +1217,15 @@ fn write_call_inline(
         child = db.nodes[child].next;
     }
     if !is_assert && bname.len == 0 { write_default_args(db, st, node_id, pidx, out); }
-    if monadic || paren { out.append(")"); }
+    if monadic || paren || first { out.append(")"); }
+    if first { out.append(".1"); }
+}
+
+// Whether a call writes the builtin `read_u64le`, whose Hiss model gives
+// both of its results (`UInt64 × Bool`), where Goose takes the first
+// (call_gives_all_results): `(Hiss.read_u64le b 0).1`.
+fn is_first_of_pair(db: const CompilerDb&, node_id: i32, bname: const u8[:]) -> bool {
+    return bname == "Hiss.read_u64le" && !call_gives_all_results(db, node_id);
 }
 
 fn slice_bound_nodes(db: const CompilerDb&, node_id: i32) -> i32, i32, i32 {
@@ -2424,7 +2433,7 @@ recursive fn lower_call_expr(
     val.clear();
     bapp(ec, val, "(");
     bapp(ec, val, call_buf[..]);
-    bapp(ec, val, ")");
+    bapp(ec, val, if is_first_of_pair(db, node_id, bname) { ").1" } else { ")" });
 }
 
 recursive fn emit_lower_match_body(
