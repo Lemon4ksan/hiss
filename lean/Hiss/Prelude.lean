@@ -2140,4 +2140,200 @@ theorem forIn_array_res_inv {α σ : Type} (xs : Array α) (init : σ) (P : Nat 
     intro i hi s hs
     exact hstep i (by simpa [Array.length_toList] using hi) s hs)
 
+-- ---------------------------------------------------------------------------
+-- Terminating loops and recursion: the trip counts and measures of counted
+-- `while` loops and decreasing recursive functions, and their termination
+-- proofs
+-- ---------------------------------------------------------------------------
+
+/-- The trips of a counter that goes from `lo` up to `hi`, or from `hi` down to `lo`, one at a
+time: `hi - lo` as a natural, `0` when `hi ≤ lo` (`docs/goose_spec.md` §6.2, §6.4). The trip count
+of a counted `while` loop written as a `for` over a range, and the measure of one written as a
+recursion, or of a recursive function that counts an argument down (§7.8). -/
+def trips {α : Type} [GooseInt α] (lo hi : α) : Nat :=
+  (GooseInt.toInt hi - GooseInt.toInt lo).toNat
+
+/-- The bits of a Goose integer read as an unsigned number (`docs/goose_spec.md` §3.1, §6.2): the
+measure of a recursive function (§7.8) whose argument goes down by one to zero, through the wrap
+for a negative signed one, or is replaced by a remainder by it. -/
+def bits {α : Type} [GooseInt α] (x : α) : Nat :=
+  (GooseInt.toInt x % (2 ^ GooseInt.width α : Nat)).toNat
+
+@[simp] theorem trips_eq_rangeCount (lo hi : Int64) : trips lo hi = rangeCount lo hi := by
+  simp only [trips, rangeCount, goose_int_toInt_i64]
+  split <;> omega
+
+@[simp] theorem trips_u64 (lo hi : UInt64) : trips lo hi = hi.toNat - lo.toNat := by
+  simp only [trips, goose_int_toInt_u64]
+  omega
+
+/-- What the termination proofs of hiss's loops and recursive functions need of a Goose integer
+type (`docs/goose_spec.md` §3.1, §6.2): a step by one that the bound it was compared with keeps
+from wrapping lowers the trips left, a step down by one from a value other than zero lowers its
+bits, and so does a remainder by it (§6.2: `a % b` lies in `[0, |b|)`). -/
+class Step (α : Type) [GooseInt α] [LT α] [Add α] [Sub α] [OfNat α 0] [OfNat α 1] : Prop where
+  up {i n : α} : i < n → trips (i + 1) n < trips i n
+  down {lo i : α} : lo < i → trips lo (i - 1) < trips lo i
+  toBits {x : α} : x ≠ 0 → bits (x - 1) < bits x
+  emodBits {a b r : α} : emod a b = .ok r → bits r < bits b
+
+/-- The `Step` instance of the signed type `T` of width `w`, whose `toInt` wraps by `Int.bmod`. -/
+local macro "signed_step" T:ident w:num : command => do
+  let l (s : String) := Lean.mkIdent (T.getId ++ Lean.Name.mkSimple s)
+  `(instance : Step $T where
+      up {i n} h := by
+        simp only [trips, GooseInt.toInt]
+        have := $(l "lt_iff_toInt_lt").mp h
+        have := $(l "le_toInt") i
+        have := $(l "toInt_lt") n
+        have e := $(l "toInt_add") i 1
+        have := $(l "toInt_one")
+        rw [Int.bmod_def] at e
+        split at e <;> omega
+      down {lo i} h := by
+        simp only [trips, GooseInt.toInt]
+        have := $(l "lt_iff_toInt_lt").mp h
+        have := $(l "le_toInt") lo
+        have := $(l "toInt_lt") i
+        have e := $(l "toInt_sub") i 1
+        have := $(l "toInt_one")
+        rw [Int.bmod_def] at e
+        split at e <;> omega
+      toBits {x} h := by
+        simp only [bits, GooseInt.toInt, GooseInt.width]
+        have z := $(l "toInt_zero")
+        have : x.toInt ≠ 0 := fun e => h ($(l "toInt_inj").mp (e.trans z.symm))
+        have := $(l "le_toInt") x
+        have := $(l "toInt_lt") x
+        have e := $(l "toInt_sub") x 1
+        have := $(l "toInt_one")
+        rw [Int.bmod_def] at e
+        split at e <;> omega
+      emodBits {a b r} h := by
+        unfold emod at h
+        simp only [GooseInt.toInt] at h
+        split at h
+        · cases h
+        · rename_i hb
+          simp only [Except.ok.injEq] at h
+          subst h
+          have hb' : b.toInt ≠ 0 := by simpa using hb
+          have := $(l "le_toInt") b
+          have := $(l "toInt_lt") b
+          have := Int.emod_nonneg a.toInt hb'
+          have := Int.emod_lt a.toInt hb'
+          have e := $(l "toInt_ofBitVec") (BitVec.ofInt $w (a.toInt.emod b.toInt))
+          rw [BitVec.toInt_ofInt] at e
+          simp only [bits, GooseInt.toInt, GooseInt.width, GooseInt.ofIntWrap, e, Int.bmod_emod]
+          show ((a.toInt % b.toInt) % ((2 ^ $w : Nat) : Int)).toNat < (b.toInt % ((2 ^ $w : Nat) : Int)).toNat
+          omega)
+
+/-- The `Step` instance of the unsigned type `T` of width `w`, whose `toNat` wraps by `%`. -/
+local macro "unsigned_step" T:ident w:num : command => do
+  let l (s : String) := Lean.mkIdent (T.getId ++ Lean.Name.mkSimple s)
+  `(instance : Step $T where
+      up {i n} h := by
+        simp only [trips, GooseInt.toInt]
+        have := $(l "lt_iff_toNat_lt").mp h
+        have := $(l "toNat_lt_size") n
+        have := $(l "toNat_add") i 1
+        have := $(l "toNat_one")
+        have : $(l "size") = 2 ^ $w := rfl
+        omega
+      down {lo i} h := by
+        simp only [trips, GooseInt.toInt]
+        have := $(l "lt_iff_toNat_lt").mp h
+        have := $(l "toNat_one")
+        have := $(l "toNat_sub_of_le") i 1 ($(l "le_iff_toNat_le").mpr (by omega))
+        omega
+      toBits {x} h := by
+        simp only [bits, GooseInt.toInt, GooseInt.width]
+        have z := $(l "toNat_zero")
+        have : x.toNat ≠ 0 := fun e => h ($(l "toNat_inj").mp (e.trans z.symm))
+        have := $(l "toNat_lt_size") x
+        have := $(l "toNat_one")
+        have := $(l "toNat_sub_of_le") x 1 ($(l "le_iff_toNat_le").mpr (by omega))
+        have : $(l "size") = 2 ^ $w := rfl
+        omega
+      emodBits {a b r} h := by
+        unfold emod at h
+        simp only [GooseInt.toInt] at h
+        split at h
+        · cases h
+        · rename_i hb
+          simp only [Except.ok.injEq] at h
+          subst h
+          have hb' : (b.toNat : Int) ≠ 0 := by simpa using hb
+          have := $(l "toNat_lt_size") b
+          have := Int.emod_nonneg (a.toNat : Int) hb'
+          have := Int.emod_lt (a.toNat : Int) hb'
+          have : $(l "size") = 2 ^ $w := rfl
+          have e := $(l "toNat_ofBitVec") (a := BitVec.ofInt $w ((a.toNat : Int) % (b.toNat : Int)))
+          rw [BitVec.toNat_ofInt] at e
+          have m : (a.toNat : Int).emod (b.toNat : Int) = (a.toNat : Int) % (b.toNat : Int) := rfl
+          simp only [bits, GooseInt.toInt, GooseInt.width, GooseInt.ofIntWrap, m]
+          rw [e]
+          omega)
+
+signed_step Int8 8
+signed_step Int16 16
+signed_step Int32 32
+signed_step Int64 64
+unsigned_step UInt8 8
+unsigned_step UInt16 16
+unsigned_step UInt32 32
+unsigned_step UInt64 64
+
+/-- `x >>= f`, `f` given the proof that `x` gave the value (`docs/goose_spec.md` §6.2: an
+operation either aborts or gives a value): the bind of `Res` as the termination proofs of hiss's
+recursive definitions read it, so that the value a recursive call is given is known to be what the
+operation before it gave (`Hiss.emod a b = .ok r`). -/
+@[inline] def bindOk {ε α β : Type} :
+    (x : Except ε α) → ((a : α) → x = .ok a → Except ε β) → Except ε β
+  | .ok a, f => f a rfl
+  | .error e, _ => .error e
+
+/-- Before Lean builds a definition by well-founded recursion, each bind of `Res` becomes
+`bindOk`, which puts what each operation gave into the termination proof's context; the
+definition's equations keep the bind. Scoped: the modules hiss writes open `Hiss`. -/
+@[scoped wf_preprocess] theorem bind_eq_bindOk {ε α β : Type} {x : Except ε α}
+    {f : α → Except ε β} :
+    x >>= f = bindOk x (fun a h => binderNameHint a f <| binderNameHint h () <| f a) := by
+  cases x <;> rfl
+
+/-- Proves `a < b`, `a ≤ b`, `a ≠ 0` and the like for Goose integers from the conditions in
+context, by their `toInt` and `toNat` (`docs/goose_spec.md` §3.1, §6.1): the guard a decreasing
+call is under, as hiss wrote it (`¬(n ≤ 0)`, `¬(n == 0) = true`, `(n != 0) = true`). -/
+macro "hiss_compare" : tactic => `(tactic| (
+  simp (config := { zetaDelta := true }) only [Int8.lt_iff_toInt_lt, Int16.lt_iff_toInt_lt, Int32.lt_iff_toInt_lt,
+    Int64.lt_iff_toInt_lt, Int8.le_iff_toInt_le, Int16.le_iff_toInt_le, Int32.le_iff_toInt_le,
+    Int64.le_iff_toInt_le, UInt8.lt_iff_toNat_lt, UInt16.lt_iff_toNat_lt, UInt32.lt_iff_toNat_lt,
+    UInt64.lt_iff_toNat_lt, UInt8.le_iff_toNat_le, UInt16.le_iff_toNat_le, UInt32.le_iff_toNat_le,
+    UInt64.le_iff_toNat_le, ← Int8.toInt_inj, ← Int16.toInt_inj, ← Int32.toInt_inj,
+    ← Int64.toInt_inj, ← UInt8.toNat_inj, ← UInt16.toNat_inj, ← UInt32.toNat_inj,
+    ← UInt64.toNat_inj, ne_eq, beq_iff_eq, bne_iff_ne, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true, Bool.not_eq_false,
+    Bool.not_eq_true', decide_eq_true_eq, decide_eq_false_iff_not, Bool.not_not,
+    Decidable.not_not, GT.gt, GE.ge, Int8.toInt_ofNat, Int16.toInt_ofNat, Int32.toInt_ofNat,
+    Int64.toInt_ofNat, Int8.toInt_neg, Int16.toInt_neg, Int32.toInt_neg, Int64.toInt_neg,
+    Int8.size, Int16.size, Int32.size, Int64.size, Int.reduceBmod, Int.reduceNeg,
+    Int.reduceNatCast, Int.cast_ofNat_Int, Nat.reducePow, Int.reducePow, UInt8.toNat_ofNat, UInt16.toNat_ofNat,
+    UInt32.toNat_ofNat, UInt64.toNat_ofNat] at *
+  omega))
+
+/-- The termination proof of a step up by one against a bound: `trips (i + 1) n < trips i n`
+under `i < n`, or a guard that implies it (`docs/goose_spec.md` §6.4, §7.8). -/
+macro "hiss_up" : tactic => `(tactic| exact Hiss.Step.up (by hiss_compare))
+
+/-- The termination proof of a step down by one against a bound: `trips lo (i - 1) < trips lo i`
+under `lo < i`, or a guard that implies it (`docs/goose_spec.md` §6.4, §7.8). -/
+macro "hiss_down" : tactic => `(tactic| exact Hiss.Step.down (by hiss_compare))
+
+/-- The termination proof of a step down by one toward zero: `bits (n - 1) < bits n` under a
+guard that `n` is not zero (`docs/goose_spec.md` §6.2, §7.8). -/
+macro "hiss_to_zero" : tactic => `(tactic| exact Hiss.Step.toBits (by hiss_compare))
+
+/-- The termination proof of a remainder by the measure: `bits r < bits b` where `Hiss.emod a b`
+gave `r` (`docs/goose_spec.md` §6.2, §7.8). -/
+macro "hiss_remainder" : tactic => `(tactic| exact Hiss.Step.emodBits (by assumption))
+
 end Hiss

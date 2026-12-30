@@ -138,4 +138,21 @@ namespace Hiss.Tests
 #guard Hiss.resizeCap (⟨#[7]⟩ : CapArray UInt8 2) 2 0 == .ok ⟨#[7, 0]⟩
 #guard Hiss.resizeCap (⟨#[7]⟩ : CapArray UInt8 2) 3 0 == .error .outOfBounds
 
+-- Trips and bits (§6.2, §6.4): a counter's distance to its bound as a natural,
+-- 0 past it; an integer's bits read unsigned
+#guard Hiss.trips (2 : Int64) 7 == 5 && Hiss.trips (7 : Int64) 2 == 0
+#guard Hiss.trips Int64.minValue Int64.maxValue == 2 ^ 64 - 1
+#guard Hiss.trips (250 : UInt8) 255 == 5 && Hiss.trips (-3 : Int8) 3 == 6
+#guard Hiss.bits (-1 : Int32) == 2 ^ 32 - 1 && Hiss.bits (5 : UInt16) == 5 && Hiss.bits (0 : Int8) == 0
+
+-- The termination proofs of counted loops and decreasing recursion (§6.4, §7.8)
+example (i n : Int64) (h : i < n) : Hiss.trips (i + 1) n < Hiss.trips i n := by hiss_up
+example (i : UInt8) (h : i ≤ 9) : Hiss.trips (i + 1) 10 < Hiss.trips i 10 := by hiss_up
+example (lo i : UInt32) (h : ¬(i ≤ lo)) : Hiss.trips lo (i - 1) < Hiss.trips lo i := by hiss_down
+example (k : Int32) (h : k ≥ 0) : Hiss.trips (-1) (k - 1) < Hiss.trips (-1) k := by hiss_down
+example (n : Int16) (h : ¬(n == 0) = true) : Hiss.bits (n - 1) < Hiss.bits n := by hiss_to_zero
+example (n : UInt64) (h : ¬(!(n != 0)) = true) : Hiss.bits (n - 1) < Hiss.bits n := by hiss_to_zero
+example (a b r : Int8) (h : Hiss.emod a b = .ok r) : Hiss.bits r < Hiss.bits b := by hiss_remainder
+example (a b r : UInt32) (h : Hiss.emod a b = .ok r) : Hiss.bits r < Hiss.bits b := by hiss_remainder
+
 end Hiss.Tests
