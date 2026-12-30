@@ -2248,11 +2248,14 @@ recursive fn write_stmt(
     }
 }
 
+// Whether a block's last statement leaves it, so that its end is not
+// reached: `return`, `break`, `continue`, a `loop` no `break` leaves
+// (loop_falls).
 fn stmt_is_exit(db: const CompilerDb&, node_id: i32) -> bool {
     guard node_id >= 0 && node_id < db.nodes.len else { return false; }
     let k = db.nodes[node_id].kind;
-    return k == AstKind.ReturnStmt || k == AstKind.BreakStmt
-        || k == AstKind.ContinueStmt || k == AstKind.LoopStmt;
+    if k == AstKind.LoopStmt { return !loop_falls(db, node_id); }
+    return k == AstKind.ReturnStmt || k == AstKind.BreakStmt || k == AstKind.ContinueStmt;
 }
 
 // wb_end: a `for &x` body, the write-back entry to run when control falls
@@ -2423,13 +2426,16 @@ fn write_ret_tuple_type(
     return total;
 }
 
+// Whether a function's last statement never reaches its end, for the
+// `return default` Lean's `do` needs after it: a `loop`, or `while true`,
+// that no `break` leaves (loop_falls), or an `if` whose branches end so.
 recursive fn stmt_always_diverges(db: const CompilerDb&, node_id: i32) -> bool {
     guard node_id >= 0 && node_id < db.nodes.len else { return false; }
     let k = db.nodes[node_id].kind;
-    if k == AstKind.LoopStmt { return true; }
+    if k == AstKind.LoopStmt { return !loop_falls(db, node_id); }
     if k == AstKind.WhileStmt {
         let c = db.nodes[node_id].first;
-        return c >= 0 && db.nodes[c].kind == AstKind.BoolLit && db.nodes[c].const_val != 0;
+        return c >= 0 && db.nodes[c].kind == AstKind.BoolLit && db.nodes[c].const_val != 0 && !loop_falls(db, node_id);
     }
     if k == AstKind.IfStmt {
         let c = db.nodes[node_id].first;
