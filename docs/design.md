@@ -41,6 +41,14 @@ helpers for `--mode debug`:
   checks equal lengths and preserves `src` (`Hiss.moveFrom`). Negative slice
   bounds (`val[^k..]`) emit `(Hiss.len base) - k`. `buf.cap` on growable buffers
   is skipped because `Array UInt8` has no static capacity.
+- **Limited arrays `T[..k]` (§4.2, §4.4, §5.3):** also an `Array`. Growing one,
+  a variable or a field, emits `Hiss.pushBounded`, `Hiss.appendBounded` or
+  `Hiss.resizeFillBounded` with its capacity `k`. A value of another kind that
+  builds or is assigned one (a `let`, an assignment, a by-value argument, a
+  literal's field, a result) and may be longer than `k` is checked with
+  `Hiss.toBounded`: `.error .outOfBounds` past the capacity, as Goose aborts. A
+  `T[..]` takes its capacity from its first value, which its type does not give:
+  assigning one is skipped.
 - **Assertions and built-ins:** `assert(c)` lowers to `Hiss.assert c : Res Unit`,
   returning `.error .assertFailed` when `c` is false. `min`, `max`, `div_euclid`,
   `rem`, `abort`, and `panic` map to `Hiss` helpers. `print` stays skipped by

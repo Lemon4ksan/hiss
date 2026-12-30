@@ -1031,6 +1031,12 @@ def appendBounded {α : Type} (a : Array α) (xs : Array α) (cap : Nat) : Res (
 def resizeFillBounded {α : Type} (a : Array α) (n : Int64) (v : α) (cap : Nat) : Res (Array α) :=
   if n.toInt ≤ cap then resizeFill a n v else .error .outOfBounds
 
+/-- A bounded `T[..cap]` built or assigned from an array of another kind, held as an
+`Array` (`docs/goose_spec.md` §4.2, §4.4, §5.3): its elements, or `.error .outOfBounds`
+past the capacity, as Goose aborts. -/
+def toBounded {α : Type} (xs : Array α) (cap : Nat) : Res (Array α) :=
+  if xs.size ≤ cap then .ok xs else .error .outOfBounds
+
 /-- Remove the last `n` elements (`a.pop_n(n)`, `docs/goose_spec.md` §3.3).
 Returns `.error .outOfBounds` if `n < 0` or `n > a.size`. -/
 def popN {α : Type} (a : Array α) (n : Int64) : Res (Array α) :=

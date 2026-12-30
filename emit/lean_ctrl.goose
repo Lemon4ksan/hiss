@@ -765,13 +765,14 @@ fn write_rest_fields(
     return count;
 }
 
-// The value of the `k`-th field a struct or variant literal writes: the
-// `k`-th of `vals` where the caller lowered the values first
-// (lower_struct_lit), else the value written inline.
+// The value of the `k`-th field a struct or variant literal `lit` writes,
+// its field `f`: the `k`-th of `vals` where the caller lowered the values
+// first (lower_struct_lit), else the value written inline.
 fn write_lit_field_value(
     db:    const CompilerDb&,
     st:    const AnalysisState&,
-    val_n: i32,
+    lit:   i32,
+    f:     i32,
     k:     i32,
     vbuf:  const u8[:],
     voffs: const i32[:],
@@ -782,7 +783,11 @@ fn write_lit_field_value(
         out.append(get_str_list(vbuf, voffs, vlens, k));
         return;
     }
-    write_inline_expr(db, st, val_n, out, false);
+    // A limited array field checks the value against its capacity.
+    let cap = lit_field_fit_cap(db, lit, f);
+    if cap >= 0 { write_fit_open(out); }
+    write_inline_expr(db, st, db.nodes[f].first, out, false);
+    if cap >= 0 { write_fit_close(out, cap); }
 }
 
 // A variant literal (`Shape.Circle { r: 1 }`, goose_spec.md §4.2) is its
@@ -812,7 +817,7 @@ fn write_variant_lit_vals(
             out.append(" (");
             write_lean_ident(out, text_of(db, db.nodes[cur].span));
             out.append(" := ");
-            write_lit_field_value(db, st, db.nodes[cur].first, k, vbuf, voffs, vlens, out);
+            write_lit_field_value(db, st, node_id, cur, k, vbuf, voffs, vlens, out);
             out.append(")");
             k = inc_i32(k);
         }
@@ -879,7 +884,7 @@ fn write_struct_lit_vals(
             if !first { out.append(", "); }
             write_lean_member_ident(out, text_of(db, db.nodes[cur].span));
             out.append(" := ");
-            write_lit_field_value(db, st, db.nodes[cur].first, k, vbuf, voffs, vlens, out);
+            write_lit_field_value(db, st, node_id, cur, k, vbuf, voffs, vlens, out);
             first = false;
             k = inc_i32(k);
         }
@@ -1195,10 +1200,19 @@ fn write_call_inline(
         write_lean_ident(out, name);
     }
     var child = if is_abort_builtin_call(db, st, node_id, pidx) { -1 } else { db.nodes[node_id].first };
+    var ai: i32 = 0;
     for step in db.nodes.len {
         guard child >= 0 && child < db.nodes.len else { break; }
         out.append(" ");
-        write_inline_expr(db, st, child, out, true);
+        let cap = call_arg_fit_cap(db, st, node_id, child, ai);
+        if cap >= 0 {
+            write_fit_open(out);
+            write_inline_expr(db, st, child, out, false);
+            write_fit_close(out, cap);
+        } else {
+            write_inline_expr(db, st, child, out, true);
+        }
+        ai = inc_i32(ai);
         child = db.nodes[child].next;
     }
     if !is_assert && bname.len == 0 { write_default_args(db, st, node_id, pidx, out); }
@@ -1917,6 +1931,56 @@ fn hold_operand_dyn(
     }
 }
 
+// `(← Hiss.toBounded (v) k)`: a value a limited array `T[..k]` is built or
+// assigned from, checked against its capacity (bounded_fit_cap), written
+// around the value (write_fit_open, the value, write_fit_close).
+fn write_fit_open(out: u8[>..]&) {
+    out.append("(← Hiss.toBounded (");
+}
+
+fn write_fit_close(out: u8[>..]&, cap: i32) {
+    out.append(") ");
+    format_int(out, cap);
+    out.append(")");
+}
+
+fn write_fit_check(out: u8[>..]&, val: const u8[:], cap: i32) {
+    write_fit_open(out);
+    out.append(val);
+    write_fit_close(out, cap);
+}
+
+// The check of write_fit_check as a statement, `let _hN ← Hiss.toBounded
+// (v) k`, where the value is lowered; `val` then holds `_hN`.
+fn fit_lowered(ec: EmitCtx&, depth: i32, out: u8[>..]&, cap: i32, val: u8[..4096]&) {
+    guard cap >= 0 else { return; }
+    var act: u8[..4096] = [];
+    bapp(ec, act, "Hiss.toBounded (");
+    bapp(ec, act, val[..]);
+    bapp(ec, act, ") ");
+    var num: u8[>..] = [];
+    format_int(num, cap);
+    bapp(ec, act, num[..]);
+    finish_lowered(out, ec, depth, act[..], val);
+}
+
+// fit_lowered on a value in a growable buffer.
+fn fit_lowered_dyn(ec: EmitCtx&, depth: i32, out: u8[>..]&, cap: i32, val: u8[>..]&) {
+    guard cap >= 0 else { return; }
+    var tmp: u8[..64] = [];
+    write_tmp_name(ec, tmp);
+    write_indent(out, depth);
+    out.append("let ");
+    out.append(tmp[..]);
+    out.append(" ← Hiss.toBounded (");
+    out.append(val[..]);
+    out.append(") ");
+    format_int(out, cap);
+    out.append("\n");
+    val.clear();
+    val.append(tmp[..]);
+}
+
 fn finish_lowered(
     out:    u8[>..]&,
     ec:     EmitCtx&,
@@ -2317,6 +2381,7 @@ recursive fn lower_call_expr(
         lower_expr_buf(db, st, ec, child, depth, out, av);
         let view = call_arg_is_view(db, st, node_id, child, ai);
         hold_operand_buf(db, st, ec, child, db.nodes[child].next, true, view, depth, out, av);
+        fit_lowered(ec, depth, out, call_arg_fit_cap(db, st, node_id, child, ai), av);
         bapp(ec, call_buf, " (");
         bapp(ec, call_buf, av[..]);
         bapp(ec, call_buf, ")");
@@ -2644,6 +2709,7 @@ recursive fn lower_struct_lit(
             lower_expr_buf(db, st, ec, db.nodes[cur].first, depth, out, fv);
             let view = dest_is_view(lit_field_desc(db, node_id, cur));
             hold_operand_buf(db, st, ec, db.nodes[cur].first, db.nodes[cur].next, true, view, depth, out, fv);
+            fit_lowered(ec, depth, out, lit_field_fit_cap(db, node_id, cur), fv);
             if voffs.len < voffs.cap {
                 voffs.push(vbuf.len as i32);
                 vlens.push(fv.len as i32);

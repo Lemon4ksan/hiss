@@ -86,6 +86,8 @@ namespace Hiss.Tests
 #guard Hiss.resize (#[1, 2, 3] : Array UInt8) 2 == .ok (#[1, 2] : Array UInt8)
 #guard Hiss.resize (#[1, 2] : Array UInt8) 4 == .ok (#[1, 2, 0, 0] : Array UInt8)
 #guard Hiss.resize (#[1, 2] : Array UInt8) (-1) == .error .outOfBounds
+#guard Hiss.toBounded (#[1, 2] : Array UInt8) 2 == .ok (#[1, 2] : Array UInt8)
+#guard Hiss.toBounded (#[1, 2, 3] : Array UInt8) 2 == .error .outOfBounds
 #guard Hiss.read_u64le (#[1, 2, 3, 4, 5, 6, 7, 8] : Array UInt8) 0 == ((0x0807060504030201 : UInt64), true)
 #guard Hiss.read_u64le (#[1, 2, 3] : Array UInt8) 0 == ((0 : UInt64), false)
 #guard Hiss.mulhi_u64 (0xFFFFFFFFFFFFFFFF : UInt64) 2 == (1 : UInt64)
