@@ -8,6 +8,7 @@
 // CHECK: results 1 2 0 1
 // CHECK: assignments 1 2099 301 34
 // CHECK: conditions 2 5 10 true
+// CHECK: loops 10 41 10
 
 // Goose evaluates operands, arguments, fields and results left to right,
 // and reads a by-value operand before the operands after it run
@@ -179,6 +180,34 @@ fn and_left() -> bool {
     return a + bumpi(a) == 1 && a == 1;
 }
 
+// A range's start is read once, before its end (goose_spec.md §6.5).
+fn range_start() -> i64 {
+    var a: i64 = 0;
+    var s: i64 = 0;
+    for i in a..5 {
+        a += 10;
+        s += i;
+    }
+    return s;
+}
+
+fn range_start_call() -> i64 {
+    var a: i64 = 0;
+    var n: i64 = 0;
+    for i in a..bumpi(a) + 3 { n += 1; }
+    return n * 10 + a;
+}
+
+fn range_start_u64() -> u64 {
+    var a: u64 = 0;
+    var s: u64 = 0;
+    for i in a..5 {
+        a += 10;
+        s += i;
+    }
+    return s;
+}
+
 fn main() {
     print("operands ", left_operand(), " ", right_operand(), " ", two_calls(), " ", len_operand(), " ", field_operand(), " ", pop_operand(), " ", call_operand());
     print("arguments ", by_value_arg(), " ", builtin_arg(), " ", slice_arg(), " ", struct_fields(), " ", array_elems());
@@ -187,4 +216,5 @@ fn main() {
     print("results ", r1, " ", r2, " ", s1, " ", s2);
     print("assignments ", compound(), " ", field_compound(), " ", element_dest(), " ", self_assign());
     print("conditions ", if_cond(), " ", while_cond(), " ", match_scrut(), " ", and_left());
+    print("loops ", range_start(), " ", range_start_call(), " ", range_start_u64());
 }

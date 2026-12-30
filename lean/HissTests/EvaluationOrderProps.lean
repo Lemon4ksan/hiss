@@ -31,4 +31,8 @@ open HissTests.Gen.EvaluationOrder
 -- Conditions (goose run: `conditions 2 5 10 true`).
 #guard if_cond == 2 && while_cond == 5 && match_scrut == 10 && and_left == true
 
+-- A range's start is read once, before its end, where hiss reads it in
+-- each iteration (goose run: `loops 10 41 10`).
+#guard range_start == 10 && range_start_call == 41 && range_start_u64 == 10
+
 end HissTests.EvaluationOrderProps

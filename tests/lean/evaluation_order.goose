@@ -25,6 +25,13 @@
 // CHECK: growable_element_dest_skip_ok
 // CHECK: buf_method_recv_ok
 // CHECK: fixed_index_ok
+// CHECK: range_start_held_ok
+// CHECK: range_start_end_held_ok
+// CHECK: range_start_unwritten_ok
+// CHECK: bounded_while_push_bound_ok
+// CHECK: bounded_while_ref_bound_ok
+// CHECK: bounded_while_field_bound_ok
+// CHECK: bounded_while_ref_counter_ok
 
 // Goose evaluates operands, arguments, fields and results left to right,
 // and reads a by-value operand before the operands after it run
@@ -170,4 +177,47 @@ fn main() {
     check_emit(src[..], "  b := _h0\n  b := b.push ((Hiss.cast (_h1) : UInt8))", "buf_method_recv_ok", rel);
     src.clear(); src.append(setx); src.append("fn f() -> i64 { var xs: i64[2] = [1, 2]; return xs[setx(xs)]; }");
     check_emit(src[..], "  let _h2 ← Hiss.get (xs) (_h1)", "fixed_index_ok", rel);
+
+    // A range's start is read once, before its end (goose_spec.md §6.5):
+    // held where the body or the end writes what it reads, since hiss
+    // reads it again in each iteration.
+    check_emit(
+        "fn f() -> i64 { var a: i64 = 0; var s: i64 = 0; for i in a..5 { a += 10; s += i; } return s; }",
+        "  let _h0 := (a)\n  for _h1 in [0 : Hiss.rangeCount (_h0) (5)] do\n    let i : Int64 := (_h0) + Int64.ofNat _h1",
+        "range_start_held_ok",
+        rel,
+    );
+    src.clear(); src.append(bumpi); src.append("fn f() -> i64 { var a: i64 = 0; var n: i64 = 0; for i in a..bumpi(a) { n += 1; } return n; }");
+    check_emit(src[..], "  let _h0 := (a)\n  let (_h2, _h1) := bumpi (a)", "range_start_end_held_ok", rel);
+    check_lacks(
+        "fn f(a: i64) -> i64 { var s: i64 = 0; for i in a..5 { s += i; } return s; }",
+        "let _h0 := (a)",
+        "range_start_unwritten_ok",
+        rel,
+    );
+    // --bounded-loops reads a `while` bound once: not one the body writes,
+    // through a buffer method, a mutable reference argument or a field, nor
+    // a counter the body writes by reference.
+    var bld = hiss::default_emit_options();
+    bld.bounded_loops = true;
+    check_lacks(
+        "fn f() -> i64 { var xs: i64[>..] = []; xs.push(1); var i: i64 = 0; while i < xs.len { if xs.len < 5 { xs.push(2); } i += 1; } return i; }",
+        "rangeCount",
+        "bounded_while_push_bound_ok",
+        bld,
+    );
+    src.clear(); src.append(bumpi); src.append("fn f() -> i64 { var n: i64 = 1; var i: i64 = 0; while i < n { if n < 5 { bumpi(n); } i += 1; } return i; }");
+    check_lacks(src[..], "rangeCount", "bounded_while_ref_bound_ok", bld);
+    check_lacks(
+        "struct C { n: i64 } fn f() -> i64 { var c = C { n: 1 }; var i: i64 = 0; while i < c.n { if c.n < 5 { c.n += 1; } i += 1; } return i; }",
+        "rangeCount",
+        "bounded_while_field_bound_ok",
+        bld,
+    );
+    check_lacks(
+        "fn back(x: i64&) { x -= 2; } fn f(n: i64) -> i64 { var i: i64 = 0; var k: i64 = 0; while i < n { i += 1; if k < 3 { back(i); k += 1; } } return i; }",
+        "rangeCount",
+        "bounded_while_ref_counter_ok",
+        bld,
+    );
 }
