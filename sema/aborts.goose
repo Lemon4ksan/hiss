@@ -2178,8 +2178,8 @@ fn check_node_constraints(db: const CompilerDb&, st: AnalysisState&, plan: FnPla
     let sp = db.nodes[node_id].span;
     if k == AstKind.IfExpr && !check_if_expr_return(plan, db, node_id) { return false; }
     if k == AstKind.ReturnStmt && (db.nodes[node_id].flags & RET_FLAG_FROM) != 0 {
-        plan.uses_long_return = true;
-        return true;
+        mark_skip(plan, "return ... from target", sp);
+        return false;
     }
     if k == AstKind.FloatLit || is_float_ty(db.nodes[node_id].ty_kind) { plan.has_float = true; }
     if k == AstKind.StringLit { return true; }

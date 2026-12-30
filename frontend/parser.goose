@@ -661,9 +661,7 @@ recursive fn parse_if_expr_branch(db: CompilerDb&, s: i32, e: i32) -> i32 {
         let after_semi = if tok_kind(db, semi) == TOK_SEMI { inc_i32(semi) } else { semi };
         if after_semi >= e {
             let id = new_node(db, AstKind.ReturnStmt, span_of_range(db, inc_i32(s), semi));
-            if semi > inc_i32(s) {
-                parse_arg_list(db, id, inc_i32(s), semi);
-            }
+            parse_return_values(db, id, inc_i32(s), semi);
             return id;
         }
         return parse_block_range(db, s, e);
@@ -1273,27 +1271,53 @@ recursive fn parse_loop_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok
     return inc_i32(rcurly);
 }
 
+// The function a `return ... from` leaves, in [p, end): `f`, `::f` or
+// `ns::f`.
+fn is_return_target(db: const CompilerDb&, p: i32, end: i32) -> bool {
+    let n = sub_i32(end, p);
+    if n == 1 { return is_ident_like(tok_kind(db, p)); }
+    if n == 2 { return tok_kind(db, p) == TOK_COLONCOLON && is_ident_like(tok_kind(db, inc_i32(p))); }
+    guard n == 3 && tok_kind(db, inc_i32(p)) == TOK_COLONCOLON else { return false; }
+    return is_ident_like(tok_kind(db, p)) && is_ident_like(tok_kind(db, add_i32(p, 2)));
+}
+
+// The `from` of `return ... from f` in [start_tok, end_tok), the values'
+// end: `from` before the function's name ends the values, if any, as in
+// goose (AtReturnFrom); elsewhere `from` is a name. -1 if there is none.
+fn find_return_from(db: const CompilerDb&, start_tok: i32, end_tok: i32) -> i32 {
+    var depth: i32 = 0;
+    for step in sub_i32(end_tok, start_tok) {
+        let idx = add_i32(start_tok, step);
+        let k = tok_kind(db, idx);
+        let after_values = idx == start_tok || is_operand_end_tok(tok_kind(db, dec_i32(idx)));
+        if depth == 0 && k == TOK_FROM && after_values && is_return_target(db, inc_i32(idx), end_tok) {
+            return idx;
+        }
+        depth = step_delim_depth(k, depth);
+    }
+    return -1;
+}
+
+// A return's values and target, in [start_tok, end_tok).
+fn parse_return_values(db: CompilerDb&, id: i32, start_tok: i32, end_tok: i32) {
+    let from_idx = find_return_from(db, start_tok, end_tok);
+    guard from_idx >= 0 else {
+        if end_tok > start_tok { parse_arg_list(db, id, start_tok, end_tok); }
+        return;
+    }
+    var rflags: u8 = RET_FLAG_FROM;
+    if tok_kind(db, inc_i32(from_idx)) == TOK_COLONCOLON {
+        rflags = rflags | RET_FLAG_FROM_GLOBAL;
+    }
+    db.nodes[id].flags = rflags;
+    db.nodes[id].aux_span = span_of_range(db, inc_i32(from_idx), end_tok);
+    if from_idx > start_tok { parse_arg_list(db, id, start_tok, from_idx); }
+}
+
 fn parse_return_stmt(db: CompilerDb&, block_id: i32, cur: i32, limit_tok: i32) -> i32 {
     let semi_idx = find_stmt_semi_or_sync(db, inc_i32(cur), limit_tok);
     let id = new_node(db, AstKind.ReturnStmt, span_of_range(db, inc_i32(cur), semi_idx));
-    let from_idx = find_top_level_tok(db, inc_i32(cur), semi_idx, TOK_FROM);
-    let rem_after = sub_i32(semi_idx, inc_i32(from_idx));
-    let valid_target = (rem_after == 1 && is_ident_like(tok_kind(db, inc_i32(from_idx))))
-        || (rem_after == 2 && tok_kind(db, inc_i32(from_idx)) == TOK_COLONCOLON && is_ident_like(tok_kind(db, add_i32(from_idx, 2))))
-        || (rem_after == 3 && is_ident_like(tok_kind(db, inc_i32(from_idx))) && tok_kind(db, add_i32(from_idx, 2)) == TOK_COLONCOLON && is_ident_like(tok_kind(db, add_i32(from_idx, 3))));
-    let is_ret_from = from_idx > inc_i32(cur) && valid_target
-        && is_operand_end_tok(tok_kind(db, dec_i32(from_idx)));
-    if is_ret_from {
-        var rflags: u8 = RET_FLAG_FROM;
-        if tok_kind(db, inc_i32(from_idx)) == TOK_COLONCOLON {
-            rflags = rflags | RET_FLAG_FROM_GLOBAL;
-        }
-        db.nodes[id].flags = rflags;
-        db.nodes[id].aux_span = span_of_range(db, inc_i32(from_idx), semi_idx);
-        parse_arg_list(db, id, inc_i32(cur), from_idx);
-    } else if semi_idx > inc_i32(cur) {
-        parse_arg_list(db, id, inc_i32(cur), semi_idx);
-    }
+    parse_return_values(db, id, inc_i32(cur), semi_idx);
     append_child(db, block_id, id);
     return if tok_kind(db, semi_idx) == TOK_SEMI { inc_i32(semi_idx) } else { semi_idx };
 }
