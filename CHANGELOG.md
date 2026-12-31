@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.8.0](https://github.com/Lemon4ksan/hiss/compare/v0.7.3...v0.8.0) (2026-12-31)
+
+
+### Features
+
+* **emit:** declare every declaration hiss translates, used or not ([23b8d45](https://github.com/Lemon4ksan/hiss/commit/23b8d45f7327c30ae1621d815da2934ab951d224))
+* **frontend,sema,emit:** declare extern fns opaque instead of skipping them ([d4e286a](https://github.com/Lemon4ksan/hiss/commit/d4e286a7a44effcf8e1b4db4fd20de4cf987c538))
+* **sema:** translate a function whose result is a growable byte array ([aad2e30](https://github.com/Lemon4ksan/hiss/commit/aad2e308a4394a89a70d3e3ee468360ac8382531))
+
+
+### Bug Fixes
+
+* **cli,sema,frontend:** name what diagnostics are about, exit 1 on errors ([3ed82c9](https://github.com/Lemon4ksan/hiss/commit/3ed82c9d15cb26be883bdd0a4b7c6882b35d93dc))
+* **emit,sema:** a name two kinds of declaration share, and an enum without variants ([212c38c](https://github.com/Lemon4ksan/hiss/commit/212c38c42ff3ec94924edd61d10da188d5c5c507))
+* **emit,sema:** read operands left to right around calls that write a variable ([d060981](https://github.com/Lemon4ksan/hiss/commit/d060981858060d3e7cf5bd7ca114fb1d64f840b3))
+* **emit,sema:** skip the rest of the block after a guard that does not leave ([5bf2a00](https://github.com/Lemon4ksan/hiss/commit/5bf2a007bd31d043b3c491cb198ad4a16be67d61))
+* **emit:** count a --bounded-loops while only where no guard skips its step ([f1ed687](https://github.com/Lemon4ksan/hiss/commit/f1ed687fccc0bb36253c3e48f91cb66439d0b32a))
+* **emit:** declare the constants a declared structure's defaults name ([17dab12](https://github.com/Lemon4ksan/hiss/commit/17dab1271833d5030a77c0aec1d1f61d93984f32))
+* **emit:** read a range's start once, and a bounded while's bound where Goose does ([ab43e66](https://github.com/Lemon4ksan/hiss/commit/ab43e66ad9690ba7e51290b8803cfac599f31997))
+* **emit:** three expressions written at a type hiss did not have ([fe30d0a](https://github.com/Lemon4ksan/hiss/commit/fe30d0ae6e7ba2c1fcff144517fe1345b590cb99))
+* **emit:** write abort(msg) without its message where it gives a value ([bb3cf63](https://github.com/Lemon4ksan/hiss/commit/bb3cf637717c3c927a23a0e5226bb81bcc41e1b3))
+* **frontend,emit:** lex numbers, operators, characters and strings as goose does ([7555e03](https://github.com/Lemon4ksan/hiss/commit/7555e03bb37ef674c3965901536811d781ca3032))
+* **frontend,sema:** read `return from f;`, and skip returns from a function ([f94289c](https://github.com/Lemon4ksan/hiss/commit/f94289c91891a0af5ba1cdb2ae2ff75c6ac820a7))
+* **frontend:** find a git package in goose's newer cache layout too ([47d3dd0](https://github.com/Lemon4ksan/hiss/commit/47d3dd074bab696af447b39c54991cb2311188c3))
+* **frontend:** goose's keywords are no names ([a7401a7](https://github.com/Lemon4ksan/hiss/commit/a7401a7b4f1e674e75622ca1ec04d7715f7b452c))
+* **frontend:** look for an import where goose does, and nowhere else ([6fea3fd](https://github.com/Lemon4ksan/hiss/commit/6fea3fd4636e5885dd9e5068d7a8aa301333f9c8))
+* **frontend:** read function qualifiers in goose's order and combinations ([116183e](https://github.com/Lemon4ksan/hiss/commit/116183e9c7c6e25b9203b7854dd7268403a0bc29))
+* **frontend:** take type arguments before { and .name, as goose does ([064802b](https://github.com/Lemon4ksan/hiss/commit/064802be46e1ec2c828d94d8ea532805bace1005))
+* **hir,sema,emit:** resolve type aliases, and declare them as abbrev ([6f928fb](https://github.com/Lemon4ksan/hiss/commit/6f928fbedffe94de640a997219d91103c612126b))
+* **sema,emit,cli:** report every declaration hiss leaves out ([a4710c6](https://github.com/Lemon4ksan/hiss/commit/a4710c609bf6aa4a8749e216210b926bc78ba88b))
+* **sema,emit:** a loop that a break leaves reaches the end of its block ([6fe7dcd](https://github.com/Lemon4ksan/hiss/commit/6fe7dcd84f5e4e744c73c9220f7a73b31bb9f5c4))
+* **sema,emit:** check a limited array's capacity where it is built or assigned ([cc0624c](https://github.com/Lemon4ksan/hiss/commit/cc0624cf8f787068e4b29689cab83483d8b77775))
+* **sema,emit:** decide emit-time skips before callers are planned ([cad6e49](https://github.com/Lemon4ksan/hiss/commit/cad6e49aca16a1d9aa06d0ffc7d01e951132dbbc))
+* **sema,emit:** declare a constant at its initializer's type, or skip its users ([49a73ec](https://github.com/Lemon4ksan/hiss/commit/49a73ec903f0557d246b2ff6a378d2e7b9a46730))
+* **sema,emit:** put callers of --io functions in IO too ([d989e21](https://github.com/Lemon4ksan/hiss/commit/d989e2189967f6f640f3f0b2cfbb50b05fc8b6c6))
+* **sema,emit:** translate format, str and exit under --io, or skip them ([f3f1a4a](https://github.com/Lemon4ksan/hiss/commit/f3f1a4ac0bbf33fb2c8a11fe1f7055a5636f776e))
+* **sema,emit:** write read_u64le's first result where one value goes ([47b4cc7](https://github.com/Lemon4ksan/hiss/commit/47b4cc79593c8ca48f9adbf5f5b42a1b06e31b80))
+* **sema:** name the cause in skip reasons that named another ([2ed4757](https://github.com/Lemon4ksan/hiss/commit/2ed475786afd5bd27fef6e95f8713a6c3f34357e))
+* **sema:** skip a break hiss writes wrong, and const for or const if arms ([8d3339d](https://github.com/Lemon4ksan/hiss/commit/8d3339df1b3675cd49bf2aa589bb51c7381f4d9b))
+* **sema:** skip a coroutine, and statements the emitter would drop ([77afa34](https://github.com/Lemon4ksan/hiss/commit/77afa34af01215feaef1ad1773c6eb2ba3558d81))
+* **sema:** skip what the emitter would write at a type it does not have ([a91f726](https://github.com/Lemon4ksan/hiss/commit/a91f72608a46de96d441da720dbe796f527d06ed))
+
 ## [0.7.3](https://github.com/Lemon4ksan/hiss/compare/v0.7.2...v0.7.3) (2026-12-29)
 
 
